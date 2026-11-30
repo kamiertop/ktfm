@@ -269,12 +269,13 @@ impl App {
     }
 
     fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.panes[self.pane_target].tabs.len()
-            && index != self.panes[self.pane_target].active_tab
-        {
+        if index >= self.panes[self.pane_target].tabs.len() {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        if index != self.panes[self.pane_target].active_tab {
             self.remember_active_tab(cx);
             self.panes[self.pane_target].active_tab = index;
-            window.focus(&self.focus, cx);
             self.activate_tab(window, cx);
         }
     }
@@ -370,9 +371,9 @@ impl App {
                 .read(cx)
                 .value()
                 .to_string();
-            let state = self.take_tab_browse_state(search);
             let pane = &mut self.panes[self.pane_target];
-            pane.tabs[pane.active_tab].browse_state = Some(state);
+            pane.tabs[pane.active_tab].browse_state =
+                Some(pane.browser.take_tab_browse_state(search));
         }
     }
 
@@ -411,14 +412,18 @@ impl App {
         self.close_path_editor(window, cx);
         self.panes[self.pane_target].navigation_revision += 1;
         let search = saved.as_ref().map_or("", |state| state.search.as_str());
-        self.panes[self.pane_target].browser.query = search.trim().to_lowercase();
+        let browser = &mut self.panes[self.pane_target].browser;
+        let options = saved
+            .as_ref()
+            .map_or(browser.search_options, |state| state.search_options);
+        browser.set_search_pattern(search, options);
         self.panes[self.pane_target].search.update(cx, |input, cx| {
             input.set_value(search, window, cx);
         });
         self.panes[self.pane_target].browser.tab_restore = match (saved, scroll) {
             // 标签页切换的完整状态优先；历史导航只恢复滚动位置。
             (Some(mut state), scroll) => {
-                state.scroll = state.scroll.or(scroll);
+                state.position.scroll = state.position.scroll.or(scroll);
                 Some(state)
             }
             (None, Some(scroll)) => Some(TabBrowseState::from_scroll(scroll)),

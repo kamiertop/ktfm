@@ -620,7 +620,9 @@ impl App {
 
                 let affected = match this.current_location() {
                     Some(Location::Directory { path }) => paths.iter().any(|changed| {
-                        changed.parent() == Some(path.0.as_path()) || path.0.starts_with(changed)
+                        changed.parent() == Some(path.0.as_path())
+                            || path.0.starts_with(changed)
+                            || (this.recursive_search() && changed.starts_with(&path.0))
                     }),
                     Some(Location::Tag { .. }) => true,
                     None => false,
@@ -637,7 +639,7 @@ impl App {
             return;
         };
         let contents = match &self.pane().browser.state {
-            DirectoryState::Ready(snapshot) => Some((
+            DirectoryState::Ready(snapshot) if !self.recursive_search() => Some((
                 snapshot.directory.entries.len(),
                 snapshot.directory.read_errors,
             )),

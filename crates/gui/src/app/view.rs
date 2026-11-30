@@ -10,6 +10,7 @@ use settings::config::tab::{Location, SplitLayout};
 use settings::config::workspace::Workspace;
 
 use super::bookmarks::{BookmarkProperties, BookmarkRename};
+use super::browser::FileSelectionDirection;
 use super::file_operations::{FileAction, FileClipboard, FileJobs, FileNameEditor, FileProperties};
 use super::io_queue::IoQueue;
 use super::keymap;
@@ -133,6 +134,7 @@ impl App {
                 tracing::warn!(%error, "无法加载配置");
                 AppConfig::default()
             });
+            keymap::resolve_search_shortcut(&mut config.shortcuts);
             if let Err(error) = keymap::bind_all(&config.shortcuts, cx) {
                 // 键位无效时退回默认配置，保证窗口按键始终可用。
                 tracing::warn!(%error, "无法加载快捷键");
@@ -309,10 +311,11 @@ impl Render for App {
         v_flex()
             .id("file-manager")
             .font_family(cx.theme().font_family.clone())
-            .key_context(if pending_cut {
-                "FileManager PendingFileCut"
-            } else {
-                "FileManager"
+            .key_context(match (pending_cut, self.recursive_search()) {
+                (true, true) => "FileManager PendingFileCut SearchingDirectory",
+                (true, false) => "FileManager PendingFileCut",
+                (false, true) => "FileManager SearchingDirectory",
+                (false, false) => "FileManager",
             })
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &keymap::CancelCut, window, cx| {
@@ -323,6 +326,20 @@ impl Render for App {
             }))
             .on_action(cx.listener(|this, action: &FileAction, window, cx| {
                 this.file_shortcut(*action, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keymap::FocusSearch, window, cx| {
+                if this.pane_changes_allowed() {
+                    let search = &this.panes[this.active_pane].search;
+                    search.update(cx, |input, cx| {
+                        input.focus(window, cx);
+                        input.select_all(window, cx);
+                    });
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &keymap::CancelSearch, window, cx| {
+                this.cancel_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::ZoomIn, window, cx| {
                 this.file_zoom_shortcut(1, window, cx);
@@ -382,9 +399,28 @@ impl Render for App {
             .on_action(cx.listener(|this, _: &PaneDown, window, cx| {
                 this.focus_split_pane(SplitLayout::Stacked, true, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &keymap::SelectFileUp, window, cx| {
+                this.move_file_selection(FileSelectionDirection::Up, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keymap::SelectFileDown, window, cx| {
+                this.move_file_selection(FileSelectionDirection::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keymap::SelectFileLeft, window, cx| {
+                this.move_file_selection(FileSelectionDirection::Left, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::SelectFileRight, window, cx| {
+                    this.move_file_selection(FileSelectionDirection::Right, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 this.close_split(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &keymap::OpenSelectedEntry, window, cx| {
+                    this.open_selected_entry(window, cx);
+                }),
+            )
             .relative()
             .size_full()
             .rounded(radius)

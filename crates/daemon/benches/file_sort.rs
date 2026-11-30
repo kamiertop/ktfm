@@ -80,8 +80,16 @@ fn benchmark_directory(pool: &ThreadPool, path: &std::path::Path) -> std::io::Re
             FileSort::new(SortColumn::Size, SortDirection::Ascending),
         ),
     ] {
-        let filter =
-            || snapshot.visible_entries(hint::black_box("driver"), true, sort, &counts, &cancelled);
+        let matcher = browse::NameMatcher::new("driver", false, false).unwrap();
+        let filter = || {
+            snapshot.visible_entries(
+                Some(hint::black_box(&matcher)),
+                true,
+                sort,
+                &counts,
+                &cancelled,
+            )
+        };
         let matches = filter().len();
         let mut samples = (0..21)
             .map(|_| {

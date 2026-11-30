@@ -113,7 +113,9 @@ impl FileSort {
                 direction,
             ),
         };
-        ordered.then_with(|| left.cmp(&right))
+        ordered
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
     }
 }
 
@@ -126,7 +128,8 @@ pub fn type_sort_key(
     bool,
     Option<&'static str>,
     Option<Reverse<&'static str>>,
-    usize,
+    &std::ffi::OsStr,
+    &std::path::Path,
 ) {
     let entry = &entries[index];
     let kind = file_type(entry.kind, &entry.path).label();
@@ -139,7 +142,8 @@ pub fn type_sort_key(
         entry.kind != EntryKind::Directory,
         ascending,
         descending,
-        index,
+        &entry.name,
+        &entry.path,
     )
 }
 
@@ -164,6 +168,25 @@ fn compare_optional<T: Ord>(a: Option<T>, b: Option<T>, direction: SortDirection
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn identical_names_sort_by_full_path() {
+        let entries = ["/root/z/hit", "/root/a/hit"].map(|path| Entry {
+            name: "hit".into(),
+            path: path.into(),
+            kind: EntryKind::File,
+            size: None,
+            modified: None,
+            created: None,
+            accessed: None,
+            access: None,
+        });
+        for column in [SortColumn::Name, SortColumn::Kind] {
+            let mut visible = [0, 1];
+            FileSort::new(column, SortDirection::Ascending).order(&entries, &mut visible, |_| None);
+            assert_eq!(visible, [1, 0]);
+        }
+    }
     #[test]
     fn size_sort_uses_cached_directory_counts() {
         let entries = ["first", "second", "unknown"].map(|name| Entry {

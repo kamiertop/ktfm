@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
+
 /// 全部可配置快捷键，使用 GPUI 的按键格式存储。
 ///
 /// 每个字段对应 gui crate `keymap::SHORTCUTS` 注册表中的一条记录；
 /// 空字符串表示未绑定。容器级 `serde(default)` 让旧配置文件缺字段时
-/// 自动落到默认值，新增字段无需迁移。
+/// 自动落到默认值。搜索快捷键缺失时由 GUI 按占用情况补齐。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShortcutConfig {
@@ -21,6 +23,9 @@ pub struct ShortcutConfig {
     pub close_pane: String,
     pub open_terminal: String,
     pub open_preferences: String,
+    /// 聚焦当前窗格的搜索框，默认 Ctrl+F。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_search: Option<String>,
     pub zoom_in: String,
     pub zoom_out: String,
     /// 切换到网格视图，默认 Alt+1。
@@ -61,6 +66,7 @@ impl Default for ShortcutConfig {
             close_pane: "shift-f3".into(),
             open_terminal: "ctrl-`".into(),
             open_preferences: "ctrl-p".into(),
+            focus_search: Some(DEFAULT_FOCUS_SEARCH.into()),
             zoom_in: "ctrl-=".into(),
             zoom_out: "ctrl--".into(),
             view_grid: "alt-1".into(),
@@ -78,5 +84,18 @@ impl Default for ShortcutConfig {
             terminal_copy: "ctrl-c".into(),
             terminal_paste: "ctrl-v".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShortcutConfig;
+
+    #[test]
+    fn omitted_search_shortcut_is_distinct_from_an_explicit_unbind() {
+        let old = toml::from_str::<ShortcutConfig>("rename = 'ctrl-f'").unwrap();
+        let unbound = toml::from_str::<ShortcutConfig>("focus_search = ''").unwrap();
+        assert_eq!(old.focus_search, None);
+        assert_eq!(unbound.focus_search.as_deref(), Some(""));
     }
 }
