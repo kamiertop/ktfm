@@ -107,7 +107,7 @@ impl PreferenceValues {
                 (entry.get)(&baseline.shortcuts),
             );
             if draft != base {
-                *(entry.get_mut)(&mut config.shortcuts) = draft.to_owned();
+                (entry.set)(&mut config.shortcuts, draft.to_owned());
             }
         }
         if self.terminal.mode != baseline.terminal.mode {
@@ -361,6 +361,7 @@ impl Preferences {
                     return Err(settings::Error::InvalidExternalTerminal(program.clone()));
                 }
                 AppConfig::update_file(|config| {
+                    super::keymap::resolve_search_shortcut(&mut config.shortcuts);
                     draft.merge_into(baseline, config);
                     validate(&config.shortcuts).map_err(settings::Error::InvalidShortcuts)
                 })
@@ -480,7 +481,7 @@ impl Preferences {
                 self.error = None;
             } else if key.key == "backspace" && !key.modifiers.modified() {
                 // 退格清除绑定，空串即未绑定。
-                *((entry.get_mut)(&mut self.draft.shortcuts)) = String::new();
+                (entry.set)(&mut self.draft.shortcuts, String::new());
                 self.recording = None;
                 self.focus_after_capture(window, cx);
                 self.save(window, cx);
@@ -488,7 +489,7 @@ impl Preferences {
             } else {
                 let value = key.unparse(shortcut_os());
                 let mut shortcuts = self.draft.shortcuts.clone();
-                *(entry.get_mut)(&mut shortcuts) = value;
+                (entry.set)(&mut shortcuts, value);
                 if let Err(error) = validate(&shortcuts) {
                     // 无效按键只提示不退出录制，直接重按即可。
                     self.error = Some(error);

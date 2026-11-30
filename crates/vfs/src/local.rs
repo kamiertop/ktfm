@@ -15,7 +15,7 @@ pub enum EntryKind {
     Missing,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// 路径及其已知元数据。无法读取的元数据保留为空。
 pub struct Entry {
     pub name: OsString,
@@ -110,21 +110,40 @@ pub fn read_directory(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<D
 pub fn read_references(paths: Vec<PathBuf>, cancelled: impl Fn() -> bool) -> io::Result<Directory> {
     let mut entries = Vec::with_capacity(paths.len());
     let mut read_errors = 0;
-    let mut access = AccessReader::default();
+    let mut reader = PathEntryReader::default();
     for path in paths {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        let entry = reader.read(path);
+        read_errors += usize::from(entry.kind == EntryKind::Missing);
+        entries.push(entry);
+    }
+    entries.sort_unstable_by(|a, b| {
+        (a.kind != EntryKind::Directory, &a.name, &a.path).cmp(&(
+            b.kind != EntryKind::Directory,
+            &b.name,
+            &b.path,
+        ))
+    });
+    Ok(Directory {
+        entries,
+        read_errors,
+    })
+}
+
+/// 按路径读取条目，在同一个任务中复用所有者与所属组缓存。
+#[derive(Default)]
+pub struct PathEntryReader(AccessReader);
+
+impl PathEntryReader {
+    pub fn read(&mut self, path: PathBuf) -> Entry {
         let metadata = fs::symlink_metadata(&path).ok();
-        let kind = metadata.as_ref().map_or_else(
-            || {
-                read_errors += 1;
-                EntryKind::Missing
-            },
-            |metadata| entry_kind(metadata.file_type()),
-        );
+        let kind = metadata.as_ref().map_or(EntryKind::Missing, |metadata| {
+            entry_kind(metadata.file_type())
+        });
         let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
-        entries.push(Entry {
+        Entry {
             name,
             path,
             kind,
@@ -138,21 +157,10 @@ pub fn read_references(paths: Vec<PathBuf>, cancelled: impl Fn() -> bool) -> io:
             created: metadata
                 .as_ref()
                 .and_then(|metadata| metadata.created().ok()),
-            access: metadata.as_ref().and_then(|metadata| access.read(metadata)),
+            access: metadata.as_ref().and_then(|metadata| self.0.read(metadata)),
             accessed: metadata.and_then(|metadata| metadata.accessed().ok()),
-        });
+        }
     }
-    entries.sort_unstable_by(|a, b| {
-        (a.kind != EntryKind::Directory, &a.name, &a.path).cmp(&(
-            b.kind != EntryKind::Directory,
-            &b.name,
-            &b.path,
-        ))
-    });
-    Ok(Directory {
-        entries,
-        read_errors,
-    })
 }
 
 /// 只统计目录的直接项目；无法完整读取时返回 None。

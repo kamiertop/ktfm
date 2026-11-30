@@ -11,7 +11,12 @@ use gpui_kit::*;
 use settings::config::tab::Location;
 use vfs::{DirectoryWatch, Entry, EntryKind};
 
-use daemon::browse::{ChildCount, ChildCountMonitor, DirectorySnapshot, FileSort, ReadSource};
+use daemon::browse::{
+    ChildCount, ChildCountMonitor, DirectorySnapshot, FileSort, NameMatcher, ReadSource,
+};
+
+mod search;
+pub(super) use search::SearchOptions;
 
 const ESTIMATED_GRID_ROW_PADDING: Pixels = px(60.);
 
@@ -82,6 +87,12 @@ struct ReadTask {
     _task: Task<()>,
 }
 
+struct DirectoryWatchTask {
+    _task: Task<()>,
+    recursive: bool,
+    ready: async_channel::Receiver<()>,
+}
+
 pub(super) enum SelectedSize {
     Loading,
     Ready(u64),
@@ -111,6 +122,13 @@ pub(super) struct RowRestore {
 #[derive(Default)]
 pub(super) struct TabBrowseState {
     pub(super) search: String,
+    pub(super) search_options: SearchOptions,
+    pub(super) position: BrowsePosition,
+    before_search: Option<BrowsePosition>,
+}
+
+#[derive(Default)]
+pub(super) struct BrowsePosition {
     selection: Selection,
     pub(super) scroll: Option<ScrollAnchor>,
 }
@@ -119,9 +137,11 @@ impl TabBrowseState {
     /// 历史导航返回时只需要恢复滚动位置。
     pub(super) fn from_scroll(scroll: ScrollAnchor) -> Self {
         Self {
-            search: String::new(),
-            selection: Selection::default(),
-            scroll: Some(scroll),
+            position: BrowsePosition {
+                scroll: Some(scroll),
+                ..BrowsePosition::default()
+            },
+            ..Self::default()
         }
     }
 }
@@ -169,6 +189,8 @@ pub(super) enum FilterPhase {
 pub(super) struct Browser {
     pub(super) state: DirectoryState,
     pub(super) query: String,
+    pub(super) search_options: SearchOptions,
+    matcher: Result<NameMatcher, String>,
     pub(super) show_hidden: bool,
     pub(super) visible: Vec<usize>,
     sort: FileSort,
@@ -182,19 +204,80 @@ pub(super) struct Browser {
     pub(super) scroll_layout: Option<(usize, Pixels)>,
     pub(super) grid_scroll: ListState,
     grid_layout: Option<GridScrollLayout>,
+    grid_entry_count: usize,
+    search_base: Option<search::BrowseBeforeSearch>,
+    search_origin: Option<BrowsePosition>,
     pub(super) restore_row: Option<RowRestore>,
     pub(super) tab_restore: Option<TabBrowseState>,
     pub(super) action_error: Option<String>,
     pub(super) filtering: FilterPhase,
     pub(super) snapshot_revision: u64,
     read_task: Option<ReadTask>,
-    directory_watch: Option<Task<()>>,
+    directory_watch: Option<DirectoryWatchTask>,
+    watch_show_hidden: Arc<AtomicBool>,
     refresh_pending: bool,
     filter_task: Option<ReadTask>,
     size_read: Option<SizeRead>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FileSelectionDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl FileSelectionDirection {
+    fn target(
+        self,
+        position: Option<usize>,
+        count: usize,
+        columns: Option<usize>,
+    ) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        let width = columns.unwrap_or(1);
+        if columns.is_none() && matches!(self, Self::Left | Self::Right) {
+            return None;
+        }
+        let Some(position) = position else {
+            return Some(if matches!(self, Self::Up | Self::Left) {
+                last
+            } else {
+                0
+            });
+        };
+        match self {
+            Self::Up => position.checked_sub(width),
+            Self::Down if position / width < last / width => Some((position + width).min(last)),
+            Self::Left if !position.is_multiple_of(width) => Some(position - 1),
+            Self::Right if position < last && position % width < width - 1 => Some(position + 1),
+            _ => None,
+        }
+    }
+}
+
 impl Browser {
+    pub(super) fn take_tab_browse_state(&mut self, search: String) -> TabBrowseState {
+        TabBrowseState {
+            search,
+            search_options: self.search_options,
+            position: self.take_browse_position(),
+            before_search: self.search_origin.take(),
+        }
+    }
+
+    fn take_browse_position(&mut self) -> BrowsePosition {
+        // 快速切换时，保留还没应用到视图的选区和滚动位置。
+        if let Some(saved) = self.tab_restore.take() {
+            return saved.position;
+        }
+        BrowsePosition {
+            scroll: self.scroll_anchor(),
+            selection: std::mem::take(&mut self.selection),
+        }
+    }
+
     fn snapshot(&self) -> Option<&DirectorySnapshot> {
         match &self.state {
             DirectoryState::Ready(snapshot) => Some(snapshot),
@@ -250,6 +333,7 @@ impl Browser {
 
     pub(super) fn select_all(&mut self) {
         self.clear_selection();
+        self.tab_restore = None;
         let paths: BTreeSet<_> = self
             .visible
             .iter()
@@ -267,6 +351,7 @@ impl Browser {
         let Some(path) = self.entry(index).map(|entry| entry.path.clone()) else {
             return;
         };
+        self.tab_restore = None;
         self.reveal_path = None;
         self.reveal_row = None;
         if modifiers.shift
@@ -296,6 +381,35 @@ impl Browser {
             self.selection.paths.insert(path.clone());
         }
         self.selection.anchor = Some(path);
+    }
+
+    fn move_selection(
+        &mut self,
+        direction: FileSelectionDirection,
+        columns: Option<usize>,
+    ) -> bool {
+        let current = if self.selection.paths.is_empty() {
+            None
+        } else {
+            self.selection
+                .anchor
+                .as_deref()
+                .filter(|path| self.is_selected(path))
+                .and_then(|path| self.visible_position(path))
+                .or_else(|| {
+                    self.visible.iter().position(|&index| {
+                        self.entry(index)
+                            .is_some_and(|entry| self.is_selected(&entry.path))
+                    })
+                })
+        };
+        let Some(target) = direction.target(current, self.visible.len(), columns) else {
+            return false;
+        };
+        self.select_entry(self.visible[target], Modifiers::default());
+        self.restore_row = None;
+        self.reveal_row = Some(target);
+        true
     }
 
     pub(super) fn select_for_context_menu(&mut self, index: usize) -> bool {
@@ -357,6 +471,9 @@ impl Browser {
         if self.visible != visible {
             let anchor = self.scroll_anchor();
             self.visible = visible;
+            if self.grid_layout.is_some() {
+                self.reset_grid_scroll();
+            }
             if let Some(anchor) = anchor {
                 self.restore_scroll(&anchor);
             }
@@ -416,7 +533,18 @@ impl Browser {
             revision: self.snapshot_revision,
         };
         let rows = self.visible.len().div_ceil(columns);
-        if self.grid_layout.as_ref() != Some(&layout) || self.grid_scroll.item_count() != rows {
+        let previous_rows = self.grid_scroll.item_count();
+        if self.grid_layout.as_ref() == Some(&layout) && self.visible.len() > self.grid_entry_count
+        {
+            if previous_rows > 0 && !self.grid_entry_count.is_multiple_of(columns) {
+                self.grid_scroll
+                    .remeasure_items(previous_rows - 1..previous_rows);
+            }
+            if rows > previous_rows {
+                self.grid_scroll
+                    .splice(previous_rows..previous_rows, rows - previous_rows);
+            }
+        } else if self.grid_layout.as_ref() != Some(&layout) || rows != previous_rows {
             if let Some(previous) = &self.grid_layout
                 && previous.columns == columns
                 && previous.revision == layout.revision
@@ -440,17 +568,21 @@ impl Browser {
             }
             self.grid_layout = Some(layout);
         }
+        self.grid_entry_count = self.visible.len();
     }
 
     pub(super) fn reset_grid_scroll(&mut self) {
         self.grid_scroll.reset(0);
         self.grid_layout = None;
+        self.grid_entry_count = 0;
     }
 
     pub(super) fn new(show_hidden: bool) -> Self {
         Self {
             state: DirectoryState::Unavailable,
             query: String::new(),
+            search_options: SearchOptions::default(),
+            matcher: Ok(NameMatcher::All),
             show_hidden,
             visible: Vec::new(),
             sort: FileSort::default(),
@@ -464,6 +596,9 @@ impl Browser {
             scroll_layout: None,
             grid_scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             grid_layout: None,
+            grid_entry_count: 0,
+            search_base: None,
+            search_origin: None,
             restore_row: None,
             tab_restore: None,
             action_error: None,
@@ -471,6 +606,7 @@ impl Browser {
             snapshot_revision: 0,
             read_task: None,
             directory_watch: None,
+            watch_show_hidden: Arc::new(AtomicBool::new(show_hidden)),
             refresh_pending: false,
             filter_task: None,
             size_read: None,
@@ -480,8 +616,14 @@ impl Browser {
 
 impl App {
     pub(super) fn sort_directory(&mut self, sort: FileSort, cx: &mut Context<Self>) {
-        self.panes[self.pane_target].browser.sort = sort;
-        self.filter_directory(false, true, cx);
+        let searching = self.recursive_search();
+        let browser = &mut self.panes[self.pane_target].browser;
+        browser.sort = sort;
+        // 扫描期间按批追加，结束后按最新选择排序。
+        if !searching || browser.read_task.is_none() {
+            self.filter_directory(false, true, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn update_child_count_scope(
@@ -673,20 +815,16 @@ impl App {
                 None => DirectoryState::Loading { show_message: true },
             });
         let browser = &mut self.panes[self.pane_target].browser;
-        browser.snapshot_revision += 1;
-        browser.stop_child_counts();
-        browser.child_counts.clear();
-        browser.read_task = None;
+        browser.reset_entries();
+        browser.search_base = None;
+        browser.search_origin = browser
+            .tab_restore
+            .as_mut()
+            .and_then(|saved| saved.before_search.take());
         browser.directory_watch = None;
-        browser.refresh_pending = false;
-        browser.filter_task = None;
         browser.filtering = FilterPhase::Idle;
-        browser.visible = Vec::new();
         browser.clear_selection();
         browser.action_error = None;
-        browser.scroll = UniformListScrollHandle::new();
-        browser.reset_grid_scroll();
-        browser.restore_row = None;
         let Some(source) = source else {
             browser.state = DirectoryState::Unavailable;
             cx.notify();
@@ -702,42 +840,88 @@ impl App {
             show_message: false,
         };
         if let ReadSource::Directory(path) = &source {
-            if let Some((snapshot, visible)) = self.recent_directories.get(path, browser) {
-                self.replace_snapshot(snapshot, visible);
+            if self.recursive_search() {
+                self.start_directory_search(search::SearchUpdate::Navigation, cx);
+                return;
             }
             self.watch_directory(path, cx);
+            self.restore_cached_directory(path);
         }
         self.read_snapshot(source, cx);
     }
 
+    fn restore_cached_directory(&mut self, path: &Path) {
+        if let Some((snapshot, visible)) = self
+            .recent_directories
+            .get(path, &self.panes[self.pane_target].browser)
+        {
+            self.replace_snapshot(snapshot, visible);
+        }
+    }
+
     fn watch_directory(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let watch = match DirectoryWatch::new(path) {
-            Ok(watch) => watch,
-            Err(error) => {
-                tracing::warn!(%error, "无法监听目录");
-                return;
-            }
-        };
-        let pane_id = self.panes[self.pane_target].id;
+        let recursive = self.recursive_search() && self.pane().browser.search_error().is_none();
+        let pane = &mut self.panes[self.pane_target];
+        if pane
+            .browser
+            .directory_watch
+            .as_ref()
+            .is_some_and(|watch| watch.recursive == recursive)
+        {
+            return;
+        }
+        let pane_id = pane.id;
+        let path = path.to_owned();
+        let show_hidden = pane.browser.watch_show_hidden.clone();
         let executor = cx.background_executor().clone();
-        self.panes[self.pane_target].browser.directory_watch =
-            Some(cx.spawn(async move |this, cx| {
-                while watch.changed().await {
-                    // 合并复制、解压等短时间内连续产生的文件系统事件。
-                    executor.timer(Duration::from_millis(120)).await;
-                    watch.coalesce();
-                    if this
-                        .update(cx, |this, cx| {
-                            this.with_pane(pane_id, |this| this.refresh_directory(cx))
-                        })
-                        .ok()
-                        .flatten()
-                        .is_none()
-                    {
-                        break;
+        let (watch_started, ready) = async_channel::bounded(1);
+        let task = cx.spawn(async move |this, cx| {
+            let watch = executor
+                .spawn(async move {
+                    if recursive {
+                        match DirectoryWatch::for_search(&path, true, show_hidden.clone()) {
+                            Ok(watch) => return Ok(watch),
+                            Err(error) => tracing::warn!(%error, "无法递归监听搜索目录"),
+                        }
+                        return DirectoryWatch::for_search(&path, false, show_hidden);
                     }
+                    DirectoryWatch::new(&path)
+                })
+                .await;
+            watch_started.close();
+            let watch = match watch {
+                Ok(watch) => watch,
+                Err(error) => {
+                    tracing::warn!(%error, "无法监听目录");
+                    let _ = this.update(cx, |this, _| {
+                        this.with_pane(pane_id, |this| {
+                            this.panes[this.pane_target].browser.directory_watch = None;
+                        });
+                    });
+                    return;
                 }
-            }));
+            };
+            while watch.changed().await {
+                // 合并复制、解压等短时间内连续产生的文件系统事件。
+                executor.timer(Duration::from_millis(120)).await;
+                watch.coalesce();
+                if this
+                    .update(cx, |this, cx| {
+                        this.with_pane(pane_id, |this| this.refresh_directory(cx))
+                    })
+                    .ok()
+                    .flatten()
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        });
+        pane.browser.directory_watch = Some(DirectoryWatchTask {
+            _task: task,
+            recursive,
+            ready,
+        });
     }
 
     pub(super) fn refresh_after_file_operation(
@@ -771,15 +955,14 @@ impl App {
         let Some(source) = self.read_source(cx) else {
             return;
         };
-        if let ReadSource::Directory(path) = &source
-            && self.panes[self.pane_target]
-                .browser
-                .directory_watch
-                .is_none()
-        {
+        if let ReadSource::Directory(path) = &source {
             self.watch_directory(path, cx);
         }
-        self.read_snapshot(source, cx);
+        if self.recursive_search() {
+            self.refresh_directory_search(cx);
+        } else {
+            self.read_snapshot(source, cx);
+        }
     }
 
     fn read_snapshot(&mut self, source: ReadSource, cx: &mut Context<Self>) {
@@ -800,12 +983,22 @@ impl App {
         let cancelled = Arc::new(AtomicBool::new(false));
         let read_cancelled = cancelled.clone();
         let query = browser.query.clone();
+        let options = browser.search_options;
+        let matcher = browser.matcher.clone().ok();
         let sort = browser.sort;
         let show_hidden = browser.show_hidden;
+        let watch_ready = browser
+            .directory_watch
+            .as_ref()
+            .map(|watch| watch.ready.clone());
         let read = cx.background_spawn(async move {
+            if let Some(ready) = watch_ready {
+                // 先注册监听再读快照，避免两者之间的变更漏报。
+                let _ = ready.recv().await;
+            }
             let directory = DirectorySnapshot::read(source, &read_cancelled)?;
             let visible = directory.visible_entries(
-                &query,
+                matcher.as_ref(),
                 show_hidden,
                 sort,
                 &HashMap::new(),
@@ -827,6 +1020,7 @@ impl App {
                         Ok((directory, visible, query)) => {
                             let filter_matches = query
                                 == this.panes[this.pane_target].browser.query
+                                && options == this.panes[this.pane_target].browser.search_options
                                 && show_hidden == this.panes[this.pane_target].browser.show_hidden
                                 && sort == this.panes[this.pane_target].browser.sort;
                             if filter_matches {
@@ -921,27 +1115,12 @@ impl App {
         self.restore_snapshot_position();
     }
 
-    pub(super) fn take_tab_browse_state(&mut self, search: String) -> TabBrowseState {
-        let browser = &mut self.panes[self.pane_target].browser;
-        // 快速切换时，新快照可能还没到，继续保留未恢复的状态。
-        if let Some(mut pending) = browser.tab_restore.take() {
-            pending.search = search;
-            return pending;
-        }
-        let scroll = browser.scroll_anchor();
-        TabBrowseState {
-            search,
-            selection: std::mem::take(&mut browser.selection),
-            scroll,
-        }
-    }
-
     fn restore_snapshot_position(&mut self) {
         let browser = &mut self.panes[self.pane_target].browser;
         if let Some(saved) = browser.tab_restore.take() {
-            browser.selection = saved.selection;
+            browser.selection = saved.position.selection;
             browser.prune_selection(true);
-            if let Some(anchor) = saved.scroll {
+            if let Some(anchor) = saved.position.scroll {
                 browser.restore_scroll(&anchor);
             }
         }
@@ -955,22 +1134,26 @@ impl App {
         }
     }
 
-    pub(super) fn search_directory(&mut self, query: String, cx: &mut Context<Self>) {
-        if self.panes[self.pane_target].browser.query != query {
-            self.panes[self.pane_target].browser.query = query;
-            self.filter_directory(true, false, cx);
-        }
-    }
-
     pub(super) fn set_show_hidden_files(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.panes[self.pane_target].browser.show_hidden != show {
-            self.panes[self.pane_target].browser.show_hidden = show;
-            self.filter_directory(false, false, cx);
-            cx.notify();
+        let browser = &mut self.panes[self.pane_target].browser;
+        if browser.show_hidden == show {
+            return;
         }
+        browser.show_hidden = show;
+        browser.watch_show_hidden.store(show, Relaxed);
+        if self.recursive_search() {
+            if !show {
+                self.hide_search_results();
+            }
+            self.refresh_directory_search(cx);
+        } else {
+            self.filter_directory(false, false, cx);
+        }
+        cx.notify();
     }
 
     fn filter_directory(&mut self, debounce: bool, preserve_scroll: bool, cx: &mut Context<Self>) {
+        let recursive = self.recursive_search();
         let pane_id = self.panes[self.pane_target].id;
         let browser = &mut self.panes[self.pane_target].browser;
         let DirectoryState::Ready(directory) = &browser.state else {
@@ -978,9 +1161,17 @@ impl App {
         };
         let directory = directory.clone();
         let snapshot_revision = browser.snapshot_revision;
-        let query = browser.query.clone();
+        let matcher = if recursive && browser.matcher.is_ok() {
+            Some(NameMatcher::All)
+        } else {
+            browser.matcher.clone().ok()
+        };
         let show_hidden = browser.show_hidden;
-        let sort = browser.sort;
+        let sort = if recursive {
+            browser.search_sort()
+        } else {
+            browser.sort
+        };
         let counts = if sort.by_size() {
             browser.child_counts.clone()
         } else {
@@ -1004,7 +1195,13 @@ impl App {
             }
             let visible = executor
                 .spawn(async move {
-                    directory.visible_entries(&query, show_hidden, sort, &counts, &filter_cancelled)
+                    directory.visible_entries(
+                        matcher.as_ref(),
+                        show_hidden,
+                        sort,
+                        &counts,
+                        &filter_cancelled,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1033,6 +1230,49 @@ impl App {
             _task: task,
         });
         cx.notify();
+    }
+
+    pub(super) fn move_file_selection(
+        &mut self,
+        direction: FileSelectionDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus.is_focused(window) || !self.pane_changes_allowed() {
+            cx.propagate();
+            return;
+        }
+        let pane = &mut self.panes[self.active_pane];
+        let columns = (pane.view_mode == settings::config::view::ViewMode::Grid).then(|| {
+            pane.browser
+                .grid_layout
+                .as_ref()
+                .map_or(1, |layout| layout.columns)
+        });
+        if pane.browser.move_selection(direction, columns) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn open_selected_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || !self.pane_changes_allowed() {
+            cx.propagate();
+            return;
+        }
+        let pane_id = self.panes[self.active_pane].id;
+        self.with_pane(pane_id, |this| {
+            let Some(entry) = this.pane().browser.single_selected_entry() else {
+                return;
+            };
+            let kind = entry.kind;
+            match kind {
+                EntryKind::Directory => this.navigate(entry.path.clone(), window, cx),
+                EntryKind::File | EntryKind::Symlink => {
+                    this.open_file_target(entry.path.clone(), kind, window, cx);
+                }
+                _ => {}
+            }
+        });
     }
 
     pub(super) fn entry_target(&self, index: usize) -> Option<(PathBuf, EntryKind)> {
@@ -1171,6 +1411,70 @@ mod tests {
     }
 
     #[test]
+    fn tab_switch_keeps_search_and_pre_search_positions_separate() {
+        let mut browser = browser_with_entries();
+        browser.visible = vec![0, 2, 5, 8];
+        browser.select_entry(2, Modifiers::default());
+        browser.restore_row = Some(super::RowRestore {
+            position: 1,
+            offset_in_item: px(6.),
+        });
+        browser.search_origin = Some(browser.take_browse_position());
+        browser.select_entry(5, Modifiers::default());
+        browser.restore_row = Some(super::RowRestore {
+            position: 2,
+            offset_in_item: px(0.),
+        });
+
+        let state = browser.take_tab_browse_state("query".into());
+        assert_eq!(state.search, "query");
+        assert_eq!(
+            state.position.selection.paths.first().unwrap(),
+            Path::new("/5")
+        );
+        assert_eq!(state.position.scroll.unwrap().path, Path::new("/5"));
+        let before = state.before_search.unwrap();
+        assert_eq!(before.selection.paths.first().unwrap(), Path::new("/2"));
+        let before_scroll = before.scroll.unwrap();
+        assert_eq!(before_scroll.path, Path::new("/2"));
+        assert_eq!(before_scroll.offset_in_item, px(6.));
+    }
+
+    #[test]
+    fn arrow_selection_follows_visible_order_and_reveals_the_target() {
+        use super::FileSelectionDirection::{Down, Left, Up};
+
+        let mut browser = browser_with_entries();
+        browser.visible = vec![5, 2, 8, 0];
+        assert!(browser.move_selection(Down, None));
+        assert_eq!(selected_names(&browser), ["5"]);
+        assert_eq!(browser.reveal_row, Some(0));
+
+        assert!(browser.move_selection(Down, None));
+        assert_eq!(selected_names(&browser), ["2"]);
+        assert_eq!(browser.reveal_row, Some(1));
+
+        assert!(!browser.move_selection(Left, None));
+        assert!(browser.move_selection(Up, None));
+        assert!(!browser.move_selection(Up, None));
+        assert_eq!(selected_names(&browser), ["5"]);
+    }
+
+    #[test]
+    fn grid_arrows_keep_the_column_and_clamp_to_the_last_card() {
+        use super::FileSelectionDirection::{Down, Left, Right, Up};
+
+        assert_eq!(Down.target(None, 0, Some(3)), None);
+        assert_eq!(Up.target(None, 5, Some(3)), Some(4));
+        assert_eq!(Down.target(Some(2), 5, Some(3)), Some(4));
+        assert_eq!(Up.target(Some(4), 5, Some(3)), Some(1));
+        assert_eq!(Left.target(Some(3), 5, Some(3)), None);
+        assert_eq!(Right.target(Some(2), 5, Some(3)), None);
+        assert_eq!(Right.target(Some(3), 5, Some(3)), Some(4));
+        assert_eq!(Down.target(Some(4), 5, Some(3)), None);
+    }
+
+    #[test]
     fn reuses_recent_directory_only_with_matching_view_and_fresh_snapshot() {
         let mut browser = browser_with_entries();
         let DirectoryState::Ready(snapshot) = &browser.state else {
@@ -1214,6 +1518,23 @@ mod tests {
             browser.visible_position(std::path::Path::new("/0")),
             Some(1)
         );
+    }
+
+    #[test]
+    fn grid_appends_search_rows_without_moving_the_scroll_anchor() {
+        let mut browser = browser_with_entries();
+        browser.visible = vec![0, 1, 2, 3, 4];
+        browser.prepare_grid_scroll(3, px(100.), px(80.));
+        browser.grid_scroll.scroll_to(gpui_kit::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(12.),
+        });
+        browser.visible.extend([5, 6, 7, 8]);
+        browser.prepare_grid_scroll(3, px(100.), px(80.));
+        assert_eq!(browser.grid_scroll.item_count(), 3);
+        let top = browser.grid_scroll.logical_scroll_top();
+        assert_eq!(top.item_ix, 1);
+        assert_eq!(top.offset_in_item, px(12.));
     }
 
     #[test]

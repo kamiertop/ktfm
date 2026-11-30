@@ -2,10 +2,14 @@ use settings::config::bookmark::BookmarkKind;
 use settings::config::tab::SplitLayout;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Disableable, Icon, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::browser::SearchOptions;
 use super::preferences::ActivePreferences;
 use crate::app::App;
 use crate::components::{icon_button, title_bar, with_tooltip};
@@ -83,10 +87,12 @@ impl App {
                     .min_w_0()
                     .max_w(SEARCH_MAX_WIDTH)
                     .ml_2()
+                    .key_context("SearchField")
                     .child(
                         Input::new(&self.pane().search)
                             .prefix(Icon::new(IconName::Search).size(TITLE_ICON_SIZE))
-                            .cleanable(true),
+                            .cleanable(true)
+                            .suffix(self.search_options(cx)),
                     ),
             );
 
@@ -153,5 +159,69 @@ impl App {
             [title_drag, toolbar_drag],
             cx,
         )
+    }
+
+    fn search_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browser = &self.pane().browser;
+        let options = browser.search_options;
+        let button = |id, label, title, enabled, next| {
+            Button::new(id)
+                .ghost()
+                .compact()
+                .xsmall()
+                .label(label)
+                .accessibility_label(title)
+                .tooltip(title)
+                .selected(enabled)
+                .toggled(enabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let search = this.pane().search.clone();
+                    let query = search.read(cx).value();
+                    this.update_search(&query, next, cx);
+                    search.update(cx, |input, cx| input.focus(window, cx));
+                }))
+        };
+        let error = browser.search_error().map(|error| {
+            SharedString::from(
+                error
+                    .lines()
+                    .next_back()
+                    .unwrap_or(error)
+                    .trim_start_matches("error: ")
+                    .to_owned(),
+            )
+        });
+        h_flex()
+            .flex_shrink_0()
+            .gap_0p5()
+            .when_some(error, |suffix, error| {
+                suffix.child(
+                    div()
+                        .id("search-regex-error")
+                        .aria_label("正则表达式无效")
+                        .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
+                        .child(div().px_1().text_color(cx.theme().danger).child("!")),
+                )
+            })
+            .child(button(
+                "search-case-sensitive",
+                "Aa",
+                "区分大小写",
+                options.case_sensitive,
+                SearchOptions {
+                    case_sensitive: !options.case_sensitive,
+                    ..options
+                },
+            ))
+            .child(button(
+                "search-regex",
+                ".*",
+                "使用正则表达式",
+                options.regex,
+                SearchOptions {
+                    regex: !options.regex,
+                    ..options
+                },
+            ))
     }
 }

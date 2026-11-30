@@ -83,9 +83,9 @@ impl BrowserPane {
         let id = Uuid::new_v4();
         let view = &cx.global::<ActivePreferences>().0.view;
         let (view_mode, show_hidden) = (view.view_mode, view.show_hidden_files);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前页"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件名"));
         cx.observe(&search, move |app, search, cx| {
-            let query = search.read(cx).value().trim().to_lowercase();
+            let query = search.read(cx).value().to_string();
             app.with_pane(id, |app| app.search_directory(query, cx));
         })
         .detach();

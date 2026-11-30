@@ -10,7 +10,7 @@
 //! 终端视图自己处理（见 `ShortcutScope::Terminal`）。
 
 use gpui_kit::*;
-use settings::config::shortcuts::ShortcutConfig;
+use settings::config::shortcuts::{DEFAULT_FOCUS_SEARCH, ShortcutConfig};
 
 use super::file_operations::FileAction;
 
@@ -27,6 +27,8 @@ actions!(
         PreviousPathSuggestion,
         OpenTerminal,
         OpenPreferences,
+        FocusSearch,
+        CancelSearch,
         ZoomIn,
         ZoomOut,
         ViewGrid,
@@ -39,7 +41,12 @@ actions!(
         PaneRight,
         PaneUp,
         PaneDown,
-        ClosePane
+        ClosePane,
+        SelectFileUp,
+        SelectFileDown,
+        SelectFileLeft,
+        SelectFileRight,
+        OpenSelectedEntry,
     ]
 );
 // 内嵌终端聚焦时由终端视图处理的剪贴板动作。
@@ -49,6 +56,7 @@ const CANCEL_CUT_KEY: &str = "escape";
 const CANCEL_CUT_LABEL: &str = "取消剪切";
 
 pub(super) fn bind_fixed_keys(cx: &mut App) {
+    let file_selection = Some("FileManager && !EmbeddedTerminal && !PathEditor && !Input");
     cx.bind_keys([
         KeyBinding::new(
             CANCEL_CUT_KEY,
@@ -56,9 +64,20 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
             Some("PendingFileCut && !EmbeddedTerminal && !PathEditor"),
         ),
         KeyBinding::new("escape", CancelPathEdit, Some("PathEditor")),
+        KeyBinding::new("escape", CancelSearch, Some("SearchField > Input")),
+        KeyBinding::new(
+            "escape",
+            CancelSearch,
+            Some("SearchingDirectory && !PendingFileCut && !EmbeddedTerminal && !PathEditor"),
+        ),
         KeyBinding::new("enter", SubmitPathEdit, Some("PathEditor > Input")),
         KeyBinding::new("down", NextPathSuggestion, Some("PathEditor > Input")),
         KeyBinding::new("up", PreviousPathSuggestion, Some("PathEditor > Input")),
+        KeyBinding::new("up", SelectFileUp, file_selection),
+        KeyBinding::new("down", SelectFileDown, file_selection),
+        KeyBinding::new("left", SelectFileLeft, file_selection),
+        KeyBinding::new("right", SelectFileRight, file_selection),
+        KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
 }
 
@@ -121,7 +140,7 @@ pub(super) struct ShortcutEntry {
     /// 从配置读取按键，空串表示未绑定。
     pub(super) get: fn(&ShortcutConfig) -> &str,
     /// 写入偏好设置草稿。
-    pub(super) get_mut: fn(&mut ShortcutConfig) -> &mut String,
+    pub(super) set: fn(&mut ShortcutConfig, String),
     /// 偏好设置页展示的名称。
     pub(super) label: &'static str,
     /// 偏好设置页的分组。
@@ -130,14 +149,18 @@ pub(super) struct ShortcutEntry {
 }
 
 macro_rules! shortcut_entries {
-    ($(($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr)),* $(,)?) => {
+    (@get $config:ident, $field:ident) => { &$config.$field };
+    (@get $config:ident, $field:ident, optional) => { $config.$field.as_deref().unwrap_or_default() };
+    (@set $config:ident, $field:ident, $value:ident) => { $config.$field = $value };
+    (@set $config:ident, $field:ident, $value:ident, optional) => { $config.$field = Some($value) };
+    ($(($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr $(, $kind:ident)?)),* $(,)?) => {
         /// 全部可配置快捷键，顺序即偏好设置页的展示顺序（按分组排列）。
         pub(super) const SHORTCUTS: &[ShortcutEntry] = &[
             $(
                 ShortcutEntry {
                     action: || Box::new($action),
-                    get: |config| &config.$field,
-                    get_mut: |config| &mut config.$field,
+                    get: |config| shortcut_entries!(@get config, $field $(, $kind)?),
+                    set: |config, value| shortcut_entries!(@set config, $field, value $(, $kind)?),
                     label: $label,
                     group: $group,
                     scope: $scope,
@@ -161,6 +184,7 @@ shortcut_entries! {
     (PaneDown, pane_down, ShortcutGroup::Tabs, "向下切换活动栏", ShortcutScope::FileArea),
     (ClosePane, close_pane, ShortcutGroup::Tabs, "关闭分栏", ShortcutScope::FileArea),
     // 文件操作
+    (FocusSearch, focus_search, ShortcutGroup::Files, "搜索文件", ShortcutScope::FileArea, optional),
     (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
     (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
@@ -181,6 +205,24 @@ shortcut_entries! {
     (TerminalPaste, terminal_paste, ShortcutGroup::Terminal, "内置终端粘贴", ShortcutScope::Terminal),
     // 应用
     (OpenPreferences, open_preferences, ShortcutGroup::App, "偏好设置", ShortcutScope::FileArea),
+}
+
+/// 旧配置缺少搜索快捷键时，仅在默认键空闲时补上。
+pub(super) fn resolve_search_shortcut(shortcuts: &mut ShortcutConfig) {
+    if shortcuts.focus_search.is_some() {
+        return;
+    }
+    let default_key = parse_shortcut(DEFAULT_FOCUS_SEARCH, "搜索文件").ok();
+    let occupied = SHORTCUTS.iter().any(|entry| {
+        entry.scope.overlaps(ShortcutScope::FileArea)
+            && parse_shortcut((entry.get)(shortcuts), entry.label)
+                .is_ok_and(|key| Some(&key) == default_key.as_ref())
+    });
+    shortcuts.focus_search = Some(if occupied {
+        String::new()
+    } else {
+        DEFAULT_FOCUS_SEARCH.into()
+    });
 }
 
 /// 校验整份快捷键配置：逐条解析非空按键，并检查生效范围相交的重复。
@@ -283,7 +325,31 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{ShortcutConfig, parse_shortcut, validate};
+    use super::{ShortcutConfig, parse_shortcut, resolve_search_shortcut, validate};
+
+    #[test]
+    fn missing_search_shortcut_respects_existing_bindings_and_explicit_unbind() {
+        let mut occupied = ShortcutConfig {
+            focus_search: None,
+            rename: "  CTRL-f  ".into(),
+            ..ShortcutConfig::default()
+        };
+        resolve_search_shortcut(&mut occupied);
+        assert_eq!(occupied.focus_search.as_deref(), Some(""));
+        assert_eq!(occupied.rename, "  CTRL-f  ");
+        assert!(validate(&occupied).is_ok());
+
+        let mut free = ShortcutConfig {
+            focus_search: None,
+            ..ShortcutConfig::default()
+        };
+        resolve_search_shortcut(&mut free);
+        assert_eq!(free.focus_search.as_deref(), Some("ctrl-f"));
+
+        free.focus_search = Some(String::new());
+        resolve_search_shortcut(&mut free);
+        assert_eq!(free.focus_search.as_deref(), Some(""));
+    }
 
     #[test]
     fn default_shortcuts_are_valid() {

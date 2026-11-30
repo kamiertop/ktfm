@@ -319,7 +319,7 @@ impl TableDelegate for FileTableDelegate {
 
     fn visible_rows_changed(
         &mut self,
-        _: Range<usize>,
+        rows: Range<usize>,
         window: &mut Window,
         cx: &mut Context<FileTable>,
     ) {
@@ -332,8 +332,11 @@ impl TableDelegate for FileTableDelegate {
             return;
         }
         let owner = self.owner.clone();
+        let pane_id = self.pane_id;
         window.defer(cx, move |_, cx| {
-            let _ = owner.update(cx, |_, cx| cx.notify());
+            let _ = owner.update(cx, |app, cx| {
+                app.with_pane(pane_id, |app| app.update_child_count_scope(rows, true, cx));
+            });
         });
     }
 
@@ -633,10 +636,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = cx.weak_entity();
-        let show_source = matches!(
-            self.current_location(),
-            Some(settings::config::tab::Location::Tag { .. })
-        );
+        let show_source = self.show_entry_location();
         let columns: Vec<_> = cx
             .global::<FileColumnPreferences>()
             .0

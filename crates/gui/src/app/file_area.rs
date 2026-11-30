@@ -225,6 +225,12 @@ impl App {
         });
 
         let filtering_search = browser.filtering == FilterPhase::Search;
+        let recursive_search = self.recursive_search();
+        let search_label = if recursive_search {
+            "正在搜索…"
+        } else {
+            "正在筛选…"
+        };
         let (message, status) = match &self.panes[self.pane_target].browser.state {
             DirectoryState::Unavailable => (Some("无法定位主文件夹".to_owned()), String::new()),
             DirectoryState::Loading { show_message } => (
@@ -232,12 +238,19 @@ impl App {
                 String::new(),
             ),
             DirectoryState::Failed(error) => {
-                (Some(format!("无法读取目录：{error}")), String::new())
+                let message = if recursive_search {
+                    "无法搜索目录"
+                } else {
+                    "无法读取目录"
+                };
+                (Some(format!("{message}：{error}")), String::new())
             }
             DirectoryState::Ready(snapshot) => {
                 let directory = &snapshot.directory;
-                let message = if filtering_search && count == 0 {
-                    Some("正在筛选…")
+                let message = if browser.search_error().is_some() {
+                    Some("正则表达式无效")
+                } else if filtering_search && count == 0 {
+                    Some(search_label)
                 } else if count == 0 && self.panes[self.pane_target].browser.query.is_empty() {
                     Some("没有可显示的项目")
                 } else if count == 0 {
@@ -245,7 +258,11 @@ impl App {
                 } else {
                     None
                 };
-                let mut status = format!("{count} 个项目");
+                let mut status = if recursive_search {
+                    format!("{count} 个结果")
+                } else {
+                    format!("{count} 个项目")
+                };
                 if selected > 1 {
                     status.push_str(&format!(" · 已选中 {selected} 项"));
                 }
@@ -263,7 +280,8 @@ impl App {
                     });
                 }
                 if filtering_search {
-                    status.push_str(" · 正在筛选…");
+                    status.push_str(" · ");
+                    status.push_str(search_label);
                 }
                 if directory.read_errors > 0 {
                     status.push_str(&format!(" · {} 项读取失败", directory.read_errors));
@@ -772,13 +790,11 @@ impl App {
             icon_size,
             ..
         } = layout;
-        let source = matches!(
-            self.current_location(),
-            Some(settings::config::tab::Location::Tag { .. })
-        )
-        .then(|| file.path.parent())
-        .flatten()
-        .map(|parent| parent.to_string_lossy().into_owned());
+        let source = self
+            .show_entry_location()
+            .then(|| file.path.parent())
+            .flatten()
+            .map(|parent| parent.to_string_lossy().into_owned());
         let pane_id = self.panes[self.pane_target].id;
         let snapshot_revision = self.panes[self.pane_target].browser.snapshot_revision;
         let name = SharedString::from(file.name.to_string_lossy().into_owned());
