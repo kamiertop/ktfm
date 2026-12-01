@@ -354,6 +354,7 @@ mod tests {
         let config = AppConfig::load_from(&dir).unwrap();
 
         assert!(config.view.show_hidden_files, "应读到用户配置的值");
+        assert_eq!(config.general.theme, general::ThemePreference::System);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -377,10 +378,12 @@ mod tests {
 
         let mut config = AppConfig::default();
         config.view.show_hidden_files = true;
+        config.general.theme = general::ThemePreference::Dark;
         config.save_to(&dir).unwrap();
 
         let reloaded = AppConfig::load_from(&dir).unwrap();
         assert!(reloaded.view.show_hidden_files, "保存后应能读回修改的值");
+        assert_eq!(reloaded.general.theme, general::ThemePreference::Dark);
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 }

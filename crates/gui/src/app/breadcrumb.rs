@@ -74,7 +74,6 @@ impl App {
             .min_w_0()
             .px_2()
             .pb(SCROLLBAR_HEIGHT)
-            .when(self.show_tab_bar(), |bar| bar.pt_1())
             .gap_1()
             .when(compact, |bar| {
                 bar.flex_col().items_stretch().px_1().gap(SCROLLBAR_HEIGHT)

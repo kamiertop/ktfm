@@ -112,15 +112,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_config_format_icons_match_and_render() {
+    fn bundled_file_icons_match_and_render() {
         let renderer = gpui_kit::SvgRenderer::new(std::sync::Arc::new(()));
+        let mut icons = Overrides::load();
+        icons.user.clear();
         for (name, icon) in [
             ("a.json", "json.svg"),
             ("settings.ini", "ini.svg"),
             ("compose.yaml", "yaml.svg"),
             ("compose.yml", "yml.svg"),
+            ("README.md", "md.svg"),
+            ("script.py", "py.svg"),
+            ("main.c", "c.svg"),
+            ("main.cpp", "cpp.svg"),
+            ("index.html", "html.svg"),
+            ("Cargo.toml", "toml.svg"),
         ] {
-            let matched = file_icon_overrides(OsStr::new(name), None);
+            let matched = matching_icons(&icons, OsStr::new(name), None);
             assert_eq!(
                 matched,
                 [IconOverride::Bundled(icon.into())],
@@ -128,9 +136,16 @@ mod tests {
             );
             let (extension, bytes) = matched[0].load().expect("图标应可加载");
             assert_eq!(extension, "svg");
-            renderer
+            let svg = renderer
                 .parse_svg(&bytes)
                 .unwrap_or_else(|error| panic!("{icon} 解析失败: {error}"));
+            let dimension = gpui_kit::DevicePixels(32);
+            renderer
+                .render_parsed(
+                    &svg,
+                    gpui_kit::SvgSize::Size(gpui_kit::size(dimension, dimension)),
+                )
+                .unwrap_or_else(|error| panic!("{icon} 渲染失败: {error}"));
         }
     }
 

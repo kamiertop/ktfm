@@ -13,6 +13,7 @@ use gpui_kit::*;
 use settings::config::action::{
     BlankDoubleClickAction, FolderMiddleClickAction, TabMiddleClickAction,
 };
+use settings::config::general::ThemePreference;
 use settings::config::shortcuts::ShortcutConfig;
 use settings::config::terminal::{
     DEFAULT_FONT_SIZE, FONT_SIZE_RANGE, TerminalConfig, TerminalCursorShape, TerminalMode,
@@ -28,7 +29,7 @@ use super::keymap::{
 };
 use super::{App, window_resize};
 use crate::components::preferences_title_bar;
-use crate::style::{APP_ID, WINDOW_RADIUS, preferences_palette};
+use crate::style::{APP_ID, WINDOW_RADIUS, apply_theme, preferences_palette};
 
 pub(super) struct ActivePreferences(pub AppConfig);
 
@@ -38,6 +39,7 @@ const PREFERENCES_SIDEBAR_WIDTH: Pixels = px(176.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Appearance,
     View,
     Behavior,
     Shortcuts,
@@ -49,6 +51,7 @@ enum Page {
 
 impl Page {
     const ALL: &[Self] = &[
+        Self::Appearance,
         Self::View,
         Self::Behavior,
         Self::Terminal,
@@ -60,6 +63,7 @@ impl Page {
 
     fn appearance(self) -> (&'static str, IconName) {
         match self {
+            Self::Appearance => ("外观", IconName::Sun),
             Self::View => ("文件视图", IconName::LayoutGrid),
             Self::Behavior => ("操作行为", IconName::Mouse),
             Self::Terminal => ("终端", IconName::Terminal),
@@ -73,6 +77,7 @@ impl Page {
 
 #[derive(Clone, PartialEq)]
 struct PreferenceValues {
+    theme: ThemePreference,
     shortcuts: ShortcutConfig,
     terminal: TerminalConfig,
     view: ViewConfig,
@@ -84,6 +89,7 @@ struct PreferenceValues {
 impl From<&AppConfig> for PreferenceValues {
     fn from(config: &AppConfig) -> Self {
         Self {
+            theme: config.general.theme,
             shortcuts: config.shortcuts.clone(),
             terminal: config.terminal.clone(),
             view: config.view.clone(),
@@ -101,6 +107,9 @@ impl PreferenceValues {
     /// 设置窗口时的旧快照覆盖。快捷键逐字段比较由 `SHORTCUTS`
     /// 注册表驱动，新增字段无需改这里。
     fn merge_into(self, baseline: Self, config: &mut AppConfig) {
+        if self.theme != baseline.theme {
+            config.general.theme = self.theme;
+        }
         for entry in SHORTCUTS {
             let (draft, base) = (
                 (entry.get)(&self.shortcuts),
@@ -209,6 +218,17 @@ impl App {
         self.preferences = match cx.open_window(options, move |window, cx| {
             let handle = window.window_handle();
             cx.new(|cx| {
+                cx.observe_global::<ActivePreferences>(|this: &mut Preferences, cx| {
+                    let theme = cx.global::<ActivePreferences>().0.general.theme;
+                    if this.baseline.theme != theme {
+                        if this.draft.theme == this.baseline.theme {
+                            this.draft.theme = theme;
+                        }
+                        this.baseline.theme = theme;
+                        cx.notify();
+                    }
+                })
+                .detach();
                 cx.observe_release(&owner, move |_, _, cx| {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 })
@@ -298,6 +318,33 @@ impl App {
     }
 }
 
+pub(super) fn save_theme_preference(theme: ThemePreference, cx: &mut Context<App>) {
+    let owner = cx.weak_entity();
+    IoQueue::submit(
+        cx,
+        move || {
+            AppConfig::update_file(|config| {
+                config.general.theme = theme;
+                Ok(())
+            })
+        },
+        move |result, cx| match result {
+            Ok(_) => {
+                if cx.global::<ActivePreferences>().0.general.theme != theme {
+                    cx.global_mut::<ActivePreferences>().0.general.theme = theme;
+                    apply_theme(theme, cx.window_appearance(), cx);
+                }
+            }
+            Err(error) => {
+                let _ = owner.update(cx, |app, cx| {
+                    app.workspace_error = Some(format!("无法保存主题：{error}"));
+                    cx.notify();
+                });
+            }
+        },
+    );
+}
+
 fn install_preferences(config: AppConfig, cx: &mut gpui_kit::App) -> Result<(), String> {
     if config.shortcuts != cx.global::<ActivePreferences>().0.shortcuts {
         validate(&config.shortcuts)?;
@@ -306,6 +353,9 @@ fn install_preferences(config: AppConfig, cx: &mut gpui_kit::App) -> Result<(), 
         let old = cx.global::<ActivePreferences>().0.shortcuts.clone();
         unbind_all(&old, cx);
         bind_all(&config.shortcuts, cx)?;
+    }
+    if config.general.theme != cx.global::<ActivePreferences>().0.general.theme {
+        apply_theme(config.general.theme, cx.window_appearance(), cx);
     }
     cx.set_global(ActivePreferences(config));
     Ok(())
@@ -779,6 +829,28 @@ impl Preferences {
                     .child(Icon::new(icon).size(px(17.)))
                     .child(div().text_sm().child(label))
             }))
+    }
+
+    fn appearance_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex().child(preference_row(
+            "主题",
+            preference_segments(
+                cx,
+                [
+                    (ThemePreference::System, "系统"),
+                    (ThemePreference::Light, "明亮"),
+                    (ThemePreference::Dark, "黑暗"),
+                ]
+                .into_iter()
+                .map(|(theme, label)| {
+                    preference_choice(label, label, self.draft.theme == theme, cx)
+                        .disabled(self.busy())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change(window, cx, |draft| draft.theme = theme);
+                        }))
+                }),
+            ),
+        ))
     }
 
     fn view_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1308,6 +1380,7 @@ impl Render for Preferences {
         let (foreground, danger) = (theme.foreground, theme.danger);
         let (title, _) = self.page.appearance();
         let content = match self.page {
+            Page::Appearance => self.appearance_page(cx).into_any_element(),
             Page::View => self.view_page(cx).into_any_element(),
             Page::Behavior => self.behavior_page(cx).into_any_element(),
             Page::Terminal => self.terminal_page(cx).into_any_element(),
@@ -1678,8 +1751,8 @@ mod tests {
     }
 
     use super::{
-        AppConfig, BlankDoubleClickAction, Keystroke, Modifiers, PreferenceValues, ShortcutConfig,
-        ViewConfig, ViewMode, quote_program_path,
+        AppConfig, BlankDoubleClickAction, Keystroke, Modifiers, PreferenceValues, ThemePreference,
+        ViewMode, quote_program_path,
     };
 
     #[test]
@@ -1738,17 +1811,12 @@ mod tests {
 
     #[test]
     fn preference_draft_does_not_overwrite_unedited_fields() {
-        let baseline = PreferenceValues {
-            shortcuts: ShortcutConfig::default(),
-            terminal: Default::default(),
-            view: ViewConfig::default(),
-            middle_click_tab: AppConfig::default().actions.middle_click_tab,
-            middle_click_folder: AppConfig::default().actions.middle_click_folder,
-            blank_double_click: BlankDoubleClickAction::GoUp,
-        };
+        let mut baseline = PreferenceValues::from(&AppConfig::default());
+        baseline.blank_double_click = BlankDoubleClickAction::GoUp;
         let mut draft = baseline.clone();
         draft.view.show_hidden_files = true;
         let mut latest = AppConfig::default();
+        latest.general.theme = ThemePreference::Dark;
         latest.shortcuts.new_tab = "ctrl-shift-t".to_owned();
         latest.view.view_mode = ViewMode::Grid;
         latest.actions.blank_double_click = BlankDoubleClickAction::Refresh;
@@ -1756,11 +1824,25 @@ mod tests {
         draft.merge_into(baseline, &mut latest);
 
         assert_eq!(latest.shortcuts.new_tab, "ctrl-shift-t");
+        assert_eq!(latest.general.theme, ThemePreference::Dark);
         assert_eq!(latest.view.view_mode, ViewMode::Grid);
         assert!(latest.view.show_hidden_files);
         assert_eq!(
             latest.actions.blank_double_click,
             BlankDoubleClickAction::Refresh
         );
+    }
+
+    #[test]
+    fn preference_draft_saves_a_changed_theme() {
+        let mut config = AppConfig::default();
+        let baseline = PreferenceValues::from(&config);
+        let mut draft = baseline.clone();
+        draft.theme = ThemePreference::Light;
+        config.general.theme = ThemePreference::Dark;
+
+        draft.merge_into(baseline, &mut config);
+
+        assert_eq!(config.general.theme, ThemePreference::Light);
     }
 }

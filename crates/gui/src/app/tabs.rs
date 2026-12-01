@@ -17,9 +17,6 @@ use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
 use crate::components::{icon_button, truncated_text, with_tooltip};
 
-const TAB_BAR_PADDING: Pixels = px(8.);
-const TAB_OUTLINE_WIDTH: Pixels = px(1.5);
-
 /// 历史条目：位置 + 离开该位置时的滚动锚点，返回时恢复。
 struct HistoryEntry {
     location: Location,
@@ -500,203 +497,118 @@ impl App {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (foreground, muted) = (theme.foreground, theme.muted_foreground);
-        let outline = rgb(if theme.mode.is_dark() {
-            0x94839e
-        } else {
-            0xa391af
-        });
-        let available = width - TAB_BAR_PADDING * 2.;
-        let share = available.max(px(0.)) / self.panes[self.pane_target].tabs.len() as f32;
+        let pane = &self.panes[self.pane_target];
+        let pane_is_active = self.pane_target == self.active_pane;
+        let share = width / pane.tabs.len() as f32;
         let show_icon = share >= px(68.);
         let show_close = share >= px(116.);
-        let divider = rgb(if theme.mode.is_dark() {
-            0x74697e
-        } else {
-            0xb2a6ba
-        })
-        .into();
         let active_text = rgb(if theme.mode.is_dark() {
             0xe0c5f5
         } else {
             0x65417c
         });
+        let active_background = active_text.opacity(if theme.mode.is_dark() { 0.32 } else { 0.23 });
         h_flex()
             .id("browser-tabs")
-            .relative()
             .flex_shrink_0()
             .min_w_0()
-            .px(TAB_BAR_PADDING)
+            .pb_1()
             .overflow_hidden()
-            .child(tab_outline(
-                self.panes[self.pane_target].active_tab,
-                self.panes[self.pane_target].tabs.len(),
-                outline,
-                divider,
-            ))
-            .children(
-                self.panes[self.pane_target]
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, tab)| {
-                        let (name, icon) = self.location_appearance(tab.location(), cx);
-                        let tooltip: SharedString = match tab.location() {
-                            Some(Location::Directory { path }) => {
-                                path.0.to_string_lossy().into_owned().into()
-                            }
-                            _ => name.clone().into(),
-                        };
-                        let selected = index == self.panes[self.pane_target].active_tab;
-                        let id = tab.id;
-                        h_flex()
-                            .id(SharedString::from(id.to_string()))
-                            .relative()
-                            .h_9()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_color(if selected { foreground } else { muted })
-                            .when(!selected, |tab| {
-                                tab.hover(|style| style.text_color(foreground).font_semibold())
-                            })
-                            .when(selected, |tab| tab.text_color(active_text).font_semibold())
-                            .on_mouse_up(
-                                MouseButton::Middle,
-                                cx.listener(move |this, _, window, cx| {
-                                    match cx
-                                        .global::<ActivePreferences>()
-                                        .0
-                                        .actions
-                                        .middle_click_tab
-                                        .to_command()
+            .children(pane.tabs.iter().enumerate().map(|(index, tab)| {
+                let (name, icon) = self.location_appearance(tab.location(), cx);
+                let tooltip: SharedString = match tab.location() {
+                    Some(Location::Directory { path }) => {
+                        path.0.to_string_lossy().into_owned().into()
+                    }
+                    _ => name.clone().into(),
+                };
+                let selected = index == pane.active_tab;
+                let highlighted = pane_is_active && selected;
+                let id = tab.id;
+                h_flex()
+                    .id(SharedString::from(id.to_string()))
+                    .relative()
+                    .h_7()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(if selected { foreground } else { muted })
+                    .when(!highlighted, |tab| {
+                        tab.hover(|style| style.text_color(foreground))
+                    })
+                    .when(highlighted, |tab| {
+                        tab.bg(active_background)
+                            .text_color(active_text)
+                            .font_semibold()
+                    })
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            match cx
+                                .global::<ActivePreferences>()
+                                .0
+                                .actions
+                                .middle_click_tab
+                                .to_command()
+                            {
+                                Some(AppCommand::CloseCurrentTab) => {
+                                    this.close_tab(index, window, cx)
+                                }
+                                Some(AppCommand::DuplicateCurrentTab) => {
+                                    if let Some(tab) = this.panes[this.pane_target].tabs.get(index)
                                     {
-                                        Some(AppCommand::CloseCurrentTab) => {
-                                            this.close_tab(index, window, cx)
-                                        }
-                                        Some(AppCommand::DuplicateCurrentTab) => {
-                                            if let Some(tab) =
-                                                this.panes[this.pane_target].tabs.get(index)
-                                            {
-                                                this.new_tab(tab.location().cloned(), window, cx);
-                                            }
-                                        }
-                                        _ => {}
+                                        this.new_tab(tab.location().cloned(), window, cx);
                                     }
-                                }),
-                            )
-                            .child(
-                                h_flex()
-                                    .id("select-tab")
-                                    .size_full()
-                                    .min_w_0()
-                                    .justify_center()
-                                    .px(if show_close { px(38.) } else { px(7.) })
-                                    .gap_1p5()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.switch_tab(index, window, cx);
-                                    }))
-                                    .when(show_icon, |label| {
-                                        label.child(Icon::new(icon).size(px(15.)).flex_shrink_0())
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .child(truncated_text(name.into(), tooltip)),
-                                    ),
-                            )
-                            .when(show_close, |tab| {
-                                tab.child(
-                                    h_flex()
-                                        .id("close-tab")
-                                        .absolute()
-                                        .right(px(15.))
-                                        .top(px(7.))
-                                        .size(px(22.))
-                                        .justify_center()
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .hover(move |style| {
-                                            style
-                                                .bg(active_text.opacity(0.13))
-                                                .text_color(active_text)
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.close_tab(index, window, cx);
-                                        }))
-                                        .child(Icon::new(IconName::X).size(px(14.))),
-                                )
+                                }
+                                _ => {}
+                            }
+                        }),
+                    )
+                    .child(
+                        h_flex()
+                            .id("select-tab")
+                            .size_full()
+                            .min_w_0()
+                            .justify_center()
+                            .px(if show_close { px(38.) } else { px(7.) })
+                            .gap_1p5()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.switch_tab(index, window, cx);
+                            }))
+                            .when(show_icon, |label| {
+                                label.child(Icon::new(icon).size(px(15.)).flex_shrink_0())
                             })
-                    }),
-            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(truncated_text(name.into(), tooltip)),
+                            ),
+                    )
+                    .when(show_close, |tab| {
+                        tab.child(
+                            h_flex()
+                                .id("close-tab")
+                                .absolute()
+                                .right(px(15.))
+                                .top(px(3.))
+                                .size(px(22.))
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(move |style| {
+                                    style.bg(active_text.opacity(0.13)).text_color(active_text)
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_tab(index, window, cx);
+                                }))
+                                .child(Icon::new(IconName::X).size(px(14.))),
+                        )
+                    })
+            }))
     }
-}
-
-fn tab_outline(active: usize, count: usize, outline: Rgba, divider: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let width = bounds.size.width;
-            let share = (width - TAB_BAR_PADDING * 2.) / count as f32;
-            if share <= px(0.) {
-                return;
-            }
-            let left = TAB_BAR_PADDING + share * active as f32;
-            let right = left + share;
-            let top = px(1.); // 距离顶部 1px，避免与标题栏边框重叠
-            let bottom = bounds.size.height - TAB_OUTLINE_WIDTH / 2.;
-            let radius = px(9.).min(share / 4.).min((bottom - top) / 2.);
-            let radii = point(radius, radius);
-            let at = |x, y| bounds.origin + point(x, y);
-
-            let mut path = PathBuilder::stroke(TAB_OUTLINE_WIDTH);
-            if active == 0 {
-                path.move_to(at(px(0.), top));
-            } else {
-                path.move_to(at(px(0.), bottom));
-                path.line_to(at(left, bottom));
-                path.arc_to(
-                    radii,
-                    px(0.),
-                    false,
-                    false,
-                    at(left + radius, bottom - radius),
-                );
-                path.line_to(at(left + radius, top + radius));
-                path.arc_to(radii, px(0.), false, true, at(left + radius * 2., top));
-            }
-
-            if active + 1 == count {
-                path.line_to(at(width, top));
-            } else {
-                path.line_to(at(right - radius * 2., top));
-                path.arc_to(radii, px(0.), false, true, at(right - radius, top + radius));
-                path.line_to(at(right - radius, bottom - radius));
-                path.arc_to(radii, px(0.), false, false, at(right, bottom));
-                path.line_to(at(width, bottom));
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, outline);
-            }
-
-            let middle = bounds.size.height / 2.;
-            let mut separators = PathBuilder::stroke(px(1.));
-            for boundary in 1..count {
-                if boundary != active && boundary != active + 1 {
-                    let x = TAB_BAR_PADDING + share * boundary as f32;
-                    separators.move_to(at(x, middle - px(9.)));
-                    separators.line_to(at(x, middle + px(9.)));
-                }
-            }
-            if let Ok(path) = separators.build() {
-                window.paint_path(path, divider);
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
 }
 
 #[cfg(test)]

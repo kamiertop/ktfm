@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Pixels, px, rgb};
+use gpui_kit::{App, Hsla, Pixels, WindowAppearance, px, rgb};
+use settings::config::general::ThemePreference;
 
 pub const APP_ID: &str = "io.github.kamiertop.ktfm";
 
@@ -75,6 +76,17 @@ pub fn install_themes(cx: &mut App) {
         }
     });
     Theme::change(mode, None, cx);
+}
+
+pub fn apply_theme(preference: ThemePreference, appearance: WindowAppearance, cx: &mut App) {
+    let mode = match preference {
+        ThemePreference::System => appearance.into(),
+        ThemePreference::Light => ThemeMode::Light,
+        ThemePreference::Dark => ThemeMode::Dark,
+    };
+    if mode != cx.theme().mode {
+        Theme::change(mode, None, cx);
+    }
 }
 
 pub fn sidebar_divider_color(mode: ThemeMode) -> Hsla {

@@ -1,6 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, StyledExt};
-use gpui_kit::component::{ActiveTheme, Icon, Theme, ThemeMode, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -13,18 +13,13 @@ use crate::style::{
 
 pub fn title_bar(
     navigation: impl IntoElement,
-    split_controls: impl IntoElement,
+    toolbar_controls: impl IntoElement,
     radius: Pixels,
     toggle_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &Window,
     [title_drag, toolbar_drag]: [Entity<bool>; 2],
     cx: &App,
 ) -> impl IntoElement {
-    let mode = cx.theme().mode;
-    let (next_mode, theme_icon, theme_label) = match mode {
-        ThemeMode::Light => (ThemeMode::Dark, IconName::Moon, "切换为深色"),
-        ThemeMode::Dark => (ThemeMode::Light, IconName::Sun, "切换为浅色"),
-    };
     let client = matches!(window.window_decorations(), Decorations::Client { .. });
 
     let theme = cx.theme();
@@ -47,7 +42,7 @@ pub fn title_bar(
                 .child(
                     Icon::new(IconName::Folder)
                         .size(TITLE_ICON_SIZE)
-                        .text_color(icon_color(IconName::Folder, mode)),
+                        .text_color(icon_color(IconName::Folder, theme.mode)),
                 )
                 .child("ktfm"),
             "title-drag",
@@ -69,13 +64,7 @@ pub fn title_bar(
                     window,
                     &toolbar_drag,
                 ))
-                .child(h_flex().flex_shrink_0().child(split_controls))
-                .child(with_tooltip(
-                    icon_button("theme", theme_icon, theme_label).on_click(move |_, window, cx| {
-                        Theme::change(next_mode, Some(window), cx);
-                    }),
-                    theme_label,
-                ))
+                .child(toolbar_controls)
                 .child(with_tooltip(
                     icon_button("settings", IconName::Settings, "设置").on_click(toggle_settings),
                     "设置 (Ctrl+P)",
