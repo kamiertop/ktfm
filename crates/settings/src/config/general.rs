@@ -7,6 +7,16 @@ use std::path::PathBuf;
 pub struct GeneralConfig {
     pub activation_policy: ActivationPolicy,
     pub startup_behavior: StartupBehavior,
+    pub theme: ThemePreference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]

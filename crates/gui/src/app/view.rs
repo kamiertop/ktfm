@@ -27,8 +27,8 @@ use super::window_geometry::{self, GeometrySaver};
 use super::workspace::WorkspaceWriter;
 use crate::app::window_resize;
 use crate::model::{default_bookmarks, home_directory};
-use crate::style::{APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_RADIUS};
-use settings::config::general::StartupBehavior;
+use crate::style::{APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_RADIUS, apply_theme};
+use settings::config::general::{StartupBehavior, ThemePreference};
 use settings::config::view::ViewMode;
 
 /// 文件管理器主视图，持有导航历史、搜索输入和显示设置。
@@ -141,8 +141,16 @@ impl App {
                 config.shortcuts = Default::default();
                 let _ = keymap::bind_all(&config.shortcuts, cx);
             }
+            apply_theme(config.general.theme, window.appearance(), cx);
             cx.set_global(ActivePreferences(config));
         }
+        window
+            .observe_window_appearance(|window, cx| {
+                if cx.global::<ActivePreferences>().0.general.theme == ThemePreference::System {
+                    apply_theme(ThemePreference::System, window.appearance(), cx);
+                }
+            })
+            .detach();
         let (mut workspace, workspace_error) = match workspace {
             Ok(workspace) => (workspace, None),
             Err(error) if !persist_session => {

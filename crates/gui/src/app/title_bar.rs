@@ -1,16 +1,18 @@
 use settings::config::bookmark::BookmarkKind;
+use settings::config::general::ThemePreference;
 use settings::config::tab::SplitLayout;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::browser::SearchOptions;
-use super::preferences::ActivePreferences;
+use super::preferences::{ActivePreferences, save_theme_preference};
 use crate::app::App;
 use crate::components::{icon_button, title_bar, with_tooltip};
 use crate::style::{SEARCH_MAX_WIDTH, TITLE_ICON_SIZE};
@@ -152,13 +154,54 @@ impl App {
         let toolbar_drag = window.use_state(cx, |_, _| false);
         title_bar(
             navigation,
-            split_controls,
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .child(split_controls)
+                .child(self.theme_menu(cx)),
             radius,
             cx.listener(|this, _, _, cx| this.open_preferences(cx)),
             window,
             [title_drag, toolbar_drag],
             cx,
         )
+    }
+
+    fn theme_menu(&self, cx: &Context<Self>) -> Popover {
+        let selected = cx.global::<ActivePreferences>().0.general.theme;
+        let (icon, label) = theme_appearance(selected);
+        let owner = cx.weak_entity();
+        Popover::new("theme-menu")
+            .anchor(Anchor::TopCenter)
+            .p_1()
+            .trigger(icon_button("theme-trigger", icon, "主题").tooltip(format!("主题 · {label}")))
+            .content(move |_, _, cx| {
+                let selected = cx.global::<ActivePreferences>().0.general.theme;
+                v_flex().items_center().gap_1().children(
+                    [
+                        ThemePreference::System,
+                        ThemePreference::Light,
+                        ThemePreference::Dark,
+                    ]
+                    .into_iter()
+                    .map(|theme| {
+                        let (icon, label) = theme_appearance(theme);
+                        let owner = owner.clone();
+                        icon_button(label, icon, label)
+                            .small()
+                            .tooltip(label)
+                            .selected(selected == theme)
+                            .toggled(selected == theme)
+                            .on_click(cx.listener(move |popup, _, window, cx| {
+                                popup.dismiss(window, cx);
+                                let _ = owner.update(cx, |_, cx| {
+                                    save_theme_preference(theme, cx);
+                                    cx.notify();
+                                });
+                            }))
+                    }),
+                )
+            })
     }
 
     fn search_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -223,5 +266,13 @@ impl App {
                     ..options
                 },
             ))
+    }
+}
+
+fn theme_appearance(mode: ThemePreference) -> (IconName, &'static str) {
+    match mode {
+        ThemePreference::System => (IconName::Monitor, "系统"),
+        ThemePreference::Light => (IconName::Sun, "明亮"),
+        ThemePreference::Dark => (IconName::Moon, "黑暗"),
     }
 }
