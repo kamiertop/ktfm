@@ -453,7 +453,7 @@ impl Browser {
         Some(self.visible[self.visible_position(path)?])
     }
 
-    fn visible_position(&self, path: &Path) -> Option<usize> {
+    pub(super) fn visible_position(&self, path: &Path) -> Option<usize> {
         let index = *self.snapshot()?.indices.get(path)?;
         self.visible.iter().position(|&entry| entry == index)
     }

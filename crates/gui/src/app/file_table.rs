@@ -3,7 +3,7 @@ use std::ops::Range;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use daemon::browse::{FileSort, SortColumn, SortDirection};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Disableable as _;
+use gpui_kit::base::{Disableable as _, ElementExt as _};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::scroll::Scrollbar;
@@ -27,6 +27,7 @@ use super::file_area::{PENDING_CUT_OPACITY, format_size};
 use super::file_icon::file_icon;
 use super::file_operations::FileClipboard;
 use super::io_queue::IoQueue;
+use super::menu::file_menu_trigger;
 use crate::components::{icon_button, truncated_text};
 use crate::model::entry_appearance;
 use crate::style::file_selection_color;
@@ -372,11 +373,9 @@ impl TableDelegate for FileTableDelegate {
             // 表身保持无横线，表头的列宽手柄使用主题分隔线。
             .border_color(transparent_black())
             .relative()
-            .child(
-                div().absolute().inset_0().context_menu(move |menu, window, cx| {
-                    App::build_file_item_menu(pane_id, revision, index, menu, &menu_owner, window, cx)
-                }),
-            )
+            .child(file_menu_trigger(move |menu, window, cx| {
+                App::build_file_item_menu(pane_id, revision, index, menu, &menu_owner, window, cx)
+            }))
             // 选中背景绘制在组件的悬停背景上方、单元格文字下方。
             .when(selected, |row| {
                 row.child(div().absolute().inset_0().bg(selection))
@@ -465,6 +464,10 @@ impl TableDelegate for FileTableDelegate {
                                 .child(source.to_string_lossy().into_owned()),
                         )
                     },
+                )
+                .when_some(
+                    owner.read(cx).file_rename_anchor(self.pane_id, &path),
+                    |name, anchor| name.on_prepaint(anchor),
                 );
             cell.gap_2()
                 .child(h_flex().flex_shrink_0().child(icon))

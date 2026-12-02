@@ -21,6 +21,7 @@ actions!(
         NewTab,
         CloseTab,
         CancelCut,
+        CancelFileName,
         CancelPathEdit,
         SubmitPathEdit,
         NextPathSuggestion,
@@ -61,14 +62,17 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new(
             CANCEL_CUT_KEY,
             CancelCut,
-            Some("PendingFileCut && !EmbeddedTerminal && !PathEditor"),
+            Some("PendingFileCut && !EmbeddedTerminal && !PathEditor && !FileNameEditor"),
         ),
+        KeyBinding::new("escape", CancelFileName, Some("FileNameEditor")),
         KeyBinding::new("escape", CancelPathEdit, Some("PathEditor")),
         KeyBinding::new("escape", CancelSearch, Some("SearchField > Input")),
         KeyBinding::new(
             "escape",
             CancelSearch,
-            Some("SearchingDirectory && !PendingFileCut && !EmbeddedTerminal && !PathEditor"),
+            Some(
+                "SearchingDirectory && !PendingFileCut && !EmbeddedTerminal && !PathEditor && !FileNameEditor",
+            ),
         ),
         KeyBinding::new("enter", SubmitPathEdit, Some("PathEditor > Input")),
         KeyBinding::new("down", NextPathSuggestion, Some("PathEditor > Input")),

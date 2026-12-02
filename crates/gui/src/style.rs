@@ -9,7 +9,8 @@ pub const APP_ID: &str = "io.github.kamiertop.ktfm";
 
 pub const WINDOW_WIDTH: Pixels = px(1200.);
 pub const WINDOW_HEIGHT: Pixels = px(900.);
-pub const MIN_WINDOW_WIDTH: Pixels = px(640.);
+// 给单行标题栏里的搜索输入和匹配按钮留出空间。
+pub const MIN_WINDOW_WIDTH: Pixels = px(880.);
 pub const MIN_WINDOW_HEIGHT: Pixels = px(400.);
 pub const TITLE_BAR_HEIGHT: Pixels = px(48.);
 pub const SEARCH_MAX_WIDTH: Pixels = px(320.);
@@ -28,6 +29,7 @@ struct Palette {
     sidebar: &'static str,
     selection: &'static str,
     hover: &'static str,
+    accent: &'static str,
     table_header: &'static str,
     table_column_divider: &'static str,
 }
@@ -36,6 +38,7 @@ const LIGHT: Palette = Palette {
     sidebar: "#edf3fa",
     selection: "#d4e6fc",
     hover: "#dce7f4",
+    accent: "#cbdff7",
     table_header: "#f3f6fa",
     table_column_divider: "#d6dee8",
 };
@@ -44,6 +47,7 @@ const DARK: Palette = Palette {
     sidebar: "#1b2534",
     selection: "#2b4567",
     hover: "#30435d",
+    accent: "#3a5271",
     table_header: "#202936",
     table_column_divider: "#3c4a5c",
 };
@@ -70,6 +74,7 @@ pub fn install_themes(cx: &mut App) {
             config.colors.sidebar_accent = Some(palette.selection.into());
             config.colors.sidebar_accent_foreground = config.colors.sidebar_foreground.clone();
             config.colors.list_hover = Some(palette.hover.into());
+            config.colors.accent = Some(palette.accent.into());
             config.colors.table_head = Some(palette.table_header.into());
             // DataTable 的列宽手柄使用这个颜色绘制表头竖线。
             config.colors.table_row_border = Some(palette.table_column_divider.into());

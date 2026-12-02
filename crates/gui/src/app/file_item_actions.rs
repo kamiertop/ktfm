@@ -1,8 +1,6 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::prelude::*;
-use gpui_kit::{Context, WeakEntity, Window};
+use gpui_kit::{Context, WeakEntity, Window, px};
 use settings::command::AppCommand;
 use settings::config::bookmark::BookmarkKind;
 use settings::config::tab::Location;
@@ -13,7 +11,7 @@ use super::browser::DirectoryState;
 use super::file_operations::{FileAction, FileMenuTarget};
 use super::preferences::ActivePreferences;
 
-use super::menu::{MENU_ICON_EXTRA_GAP, app_menu_item};
+use super::menu::app_menu_item;
 
 impl App {
     pub(super) fn middle_click_folder(
@@ -82,45 +80,11 @@ impl App {
             navigation_revision: app.pane().navigation_revision,
             path: Some(path.clone()),
         };
-        let paste_target = (kind == EntryKind::Directory).then_some(index);
-        let mut menu = [
-            ("剪切", IconName::Scissors, FileAction::Cut, unavailable),
-            ("复制", IconName::Copy, FileAction::Copy, unavailable),
-            (
-                if paste_target.is_some() {
-                    "粘贴到此文件夹"
-                } else {
-                    "粘贴"
-                },
-                IconName::ClipboardPaste,
-                FileAction::Paste,
-                !app.can_paste_into(paste_target, cx),
-            ),
-            (
-                "重命名",
-                IconName::PenLine,
-                FileAction::Rename,
-                unavailable || multiple,
-            ),
-            (
-                "移到回收站",
-                IconName::Trash,
-                FileAction::Trash,
-                unavailable,
-            ),
-        ]
-        .into_iter()
-        .fold(menu, |menu, (label, icon, action, disabled)| {
-            menu.item(file_menu_item(
-                label,
-                icon,
-                action,
-                target.clone(),
-                disabled,
-                owner,
-            ))
-        });
-        menu = menu.separator();
+        let item = |label, action, disabled| {
+            file_menu_item(label, None, action, target.clone(), disabled, owner)
+                .action(Box::new(action))
+        };
+        let mut menu = menu.min_w(px(224.));
         if kind == EntryKind::Directory {
             let location = Location::directory(path.clone());
             let revision = target.navigation_revision;
@@ -128,16 +92,34 @@ impl App {
                 .item(app_menu_item(
                     owner,
                     "在新标签页打开",
-                    IconName::FolderOpen,
+                    None,
                     move |app, window, cx| {
                         if app.pane().id == pane_id && app.pane().navigation_revision == revision {
                             app.new_tab(Some(location.clone()), window, cx);
                         }
                     },
                 ))
-                .item(external_terminal_item(path.clone(), owner))
+                .item(external_terminal_item(path.clone(), None, owner))
                 .separator();
         }
+
+        let paste_target = (kind == EntryKind::Directory).then_some(index);
+        let paste_label = if paste_target.is_some() {
+            "粘贴到此文件夹"
+        } else {
+            "粘贴"
+        };
+        menu = menu
+            .item(item("剪切", FileAction::Cut, unavailable))
+            .item(item("复制", FileAction::Copy, unavailable))
+            .item(item(
+                paste_label,
+                FileAction::Paste,
+                !app.can_paste_into(paste_target, cx),
+            ))
+            .separator()
+            .item(item("重命名", FileAction::Rename, unavailable || multiple));
+
         let bookmark_kind = match kind {
             EntryKind::Directory => Some(BookmarkKind::Directory),
             EntryKind::File | EntryKind::Symlink => Some(BookmarkKind::File),
@@ -145,13 +127,13 @@ impl App {
         };
         if let Some(bookmark_kind) = bookmark_kind {
             let bookmarked = app.bookmarks.read(cx).find(&path).is_some();
-            let (label, icon) = if bookmarked {
-                ("从侧栏书签移除", IconName::BookmarkMinus)
+            let label = if bookmarked {
+                "从侧栏书签移除"
             } else {
-                ("添加到侧栏书签", IconName::BookmarkPlus)
+                "添加到侧栏书签"
             };
             let target = path.clone();
-            menu = menu.item(app_menu_item(owner, label, icon, move |app, _, cx| {
+            menu = menu.item(app_menu_item(owner, label, None, move |app, _, cx| {
                 app.set_bookmark(target.clone(), bookmark_kind, !bookmarked, cx);
             }));
         }
@@ -166,23 +148,19 @@ impl App {
             .iter()
             .map(|tag| (tag.id, tag.name.clone(), tag.contains(&path)))
             .collect();
-        let owner = owner.clone();
-        menu.submenu_with_icon(
-            Some(Icon::new(IconName::Tag).mr(MENU_ICON_EXTRA_GAP)),
-            "标签",
-            window,
-            cx,
-            move |menu, _, cx| {
-                super::tag_menu::build_tag_menu(
-                    menu,
-                    owner.clone(),
-                    path.clone(),
-                    current_tag,
-                    &tags,
-                    cx,
-                )
-            },
-        )
+        let tag_owner = owner.clone();
+        menu.submenu("标签", window, cx, move |menu, _, cx| {
+            super::tag_menu::build_tag_menu(
+                menu,
+                tag_owner.clone(),
+                path.clone(),
+                current_tag,
+                &tags,
+                cx,
+            )
+        })
+        .separator()
+        .item(item("移到回收站", FileAction::Trash, unavailable))
     }
 
     pub(super) fn build_file_background_menu(
@@ -211,7 +189,7 @@ impl App {
             ] {
                 menu = menu.item(file_menu_item(
                     label,
-                    icon,
+                    Some(icon),
                     action,
                     target.clone(),
                     self.file_job.is_some(),
@@ -222,7 +200,7 @@ impl App {
         if !self.panes[self.pane_target].browser.visible.is_empty() {
             menu = menu.item(file_menu_item(
                 "全选",
-                IconName::ListChecks,
+                Some(IconName::ListChecks),
                 FileAction::SelectAll,
                 target.clone(),
                 false,
@@ -232,7 +210,7 @@ impl App {
         if self.can_paste(cx) {
             menu = menu.item(file_menu_item(
                 "粘贴",
-                IconName::ClipboardPaste,
+                Some(IconName::ClipboardPaste),
                 FileAction::Paste,
                 target.clone(),
                 false,
@@ -242,34 +220,35 @@ impl App {
         if let Some(directory) = directory {
             menu = menu.item(file_menu_item(
                 "属性",
-                IconName::Info,
+                Some(IconName::Info),
                 FileAction::Properties,
                 target,
                 false,
                 owner,
             ));
-            menu = menu
-                .separator()
-                .item(external_terminal_item(directory.to_owned(), owner));
+            menu = menu.separator().item(external_terminal_item(
+                directory.to_owned(),
+                Some(IconName::SquareTerminal),
+                owner,
+            ));
         }
         menu
     }
 }
 
-fn external_terminal_item(path: std::path::PathBuf, owner: &WeakEntity<App>) -> PopupMenuItem {
-    app_menu_item(
-        owner,
-        "打开外部终端",
-        IconName::SquareTerminal,
-        move |app, _, cx| {
-            app.open_external_terminal(path.clone(), cx);
-        },
-    )
+fn external_terminal_item(
+    path: std::path::PathBuf,
+    icon: Option<IconName>,
+    owner: &WeakEntity<App>,
+) -> PopupMenuItem {
+    app_menu_item(owner, "打开外部终端", icon, move |app, _, cx| {
+        app.open_external_terminal(path.clone(), cx);
+    })
 }
 
 fn file_menu_item(
     label: &'static str,
-    icon: IconName,
+    icon: Option<IconName>,
     action: FileAction,
     target: FileMenuTarget,
     disabled: bool,

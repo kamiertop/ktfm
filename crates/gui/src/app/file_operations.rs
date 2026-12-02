@@ -1,11 +1,13 @@
+use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use daemon::files;
 use daemon::files::{CreateKind, TransferMode};
 use daemon::job::{FileJob, JobKind, JobResult};
-use gpui_kit::base::{Dialog, Disableable as _};
+use gpui_kit::base::{Dialog, Disableable as _, POPUP_PRIORITY};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -15,6 +17,7 @@ use vfs::EntryKind;
 
 use super::App;
 use super::browser::DirectoryState;
+use super::keymap::CancelFileName;
 use super::volumes::SharedStorage;
 use crate::components::popup_surface;
 use crate::model::entry_appearance;
@@ -181,7 +184,13 @@ impl FileJobs {
 
 enum NameTarget {
     Create { parent: PathBuf, kind: CreateKind },
-    Rename(PathBuf),
+    Rename(RenameTarget),
+}
+
+struct RenameTarget {
+    source: PathBuf,
+    pane_id: uuid::Uuid,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 pub(super) struct FileNameEditor {
@@ -343,7 +352,18 @@ impl App {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned();
-                    self.edit_file_name(NameTarget::Rename(path), &name, window, cx);
+                    let pane = &mut self.panes[self.pane_target];
+                    let Some(position) = pane.browser.visible_position(&path) else {
+                        return;
+                    };
+                    pane.browser.restore_row = None;
+                    pane.browser.reveal_row = Some(position);
+                    let target = NameTarget::Rename(RenameTarget {
+                        source: path,
+                        pane_id: pane.id,
+                        bounds: Rc::default(),
+                    });
+                    self.edit_file_name(target, &name, window, cx);
                 }
             }
             FileAction::Cut | FileAction::Copy | FileAction::Trash => {
@@ -439,7 +459,7 @@ impl App {
         if self.file_name_editor.as_ref().is_some_and(|editor| {
             let path = match &editor.target {
                 NameTarget::Create { parent, .. } => parent,
-                NameTarget::Rename(source) => source,
+                NameTarget::Rename(rename) => &rename.source,
             };
             path.starts_with(mountpoint)
         }) {
@@ -459,7 +479,7 @@ impl App {
             NameTarget::Create { parent, kind } => {
                 files::named_path(parent, &value).map(|path| FileJob::Create { path, kind: *kind })
             }
-            NameTarget::Rename(source) => source
+            NameTarget::Rename(RenameTarget { source, .. }) => source
                 .parent()
                 .ok_or_else(|| io::Error::other("无法修改根目录名称"))
                 .and_then(|parent| {
@@ -769,12 +789,49 @@ impl App {
         )
     }
 
+    pub(super) fn file_rename_anchor(
+        &self,
+        pane_id: uuid::Uuid,
+        path: &Path,
+    ) -> Option<impl Fn(Bounds<Pixels>, &mut Window, &mut gpui_kit::App) + use<>> {
+        let NameTarget::Rename(rename) = &self.file_name_editor.as_ref()?.target else {
+            return None;
+        };
+        if rename.pane_id != pane_id || rename.source != path {
+            return None;
+        }
+        let bounds = rename.bounds.clone();
+        Some(move |target, _: &mut Window, _: &mut gpui_kit::App| bounds.set(Some(target)))
+    }
+
+    pub(super) fn close_missing_file_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &self.file_name_editor
+            && let NameTarget::Rename(rename) = &editor.target
+            && self.file_job.is_none()
+        {
+            let pane = &self.panes[self.active_pane];
+            let entry = pane
+                .browser
+                .visible_entry_index(&rename.source)
+                .and_then(|index| pane.browser.entry(index));
+            if pane.id != rename.pane_id
+                || entry.is_none_or(|entry| entry.kind == EntryKind::Missing)
+            {
+                self.close_file_name(window, cx);
+            }
+        }
+    }
+
     pub(super) fn file_name_dialog(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let editor = self.file_name_editor.as_ref()?;
-        let label = match editor.target {
+        let label = match &editor.target {
             NameTarget::Create {
                 kind: CreateKind::Directory,
                 ..
@@ -785,60 +842,109 @@ impl App {
             } => "新建文档",
             NameTarget::Rename(_) => "重命名",
         };
+        let renaming = matches!(&editor.target, NameTarget::Rename(_));
         let running = self.file_job.is_some();
-        let danger = cx.theme().danger;
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000040))
-                .occlude()
-                .child(
-                    popup_surface("file-name-dialog", cx)
-                        .w(px(360.))
-                        .p_5()
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" && !this.file_job.is_some() {
-                                cx.stop_propagation();
+        let theme = cx.theme();
+        let danger = theme.danger;
+        let input = Input::new(&editor.input)
+            .disabled(running)
+            .when(renaming, |input| {
+                input.bordered(false).rounded_md().bg(theme
+                    .popover_foreground
+                    .opacity(if running { 0.04 } else { 0.08 }))
+            });
+        let panel = popup_surface("file-name-dialog", cx)
+            .key_context("FileNameEditor")
+            .on_action(cx.listener(|this, _: &CancelFileName, window, cx| {
+                if this.file_job.is_none() {
+                    this.close_file_name(window, cx);
+                }
+            }))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .when(!renaming, |panel| {
+                        panel.child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                    })
+                    .child(input)
+                    .when_some(editor.error.clone(), |panel, error| {
+                        panel.child(div().text_sm().text_color(danger).child(error))
+                    })
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel-file-name")
+                                    .label("取消")
+                                    .disabled(running)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_file_name(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("save-file-name")
+                                    .label(label)
+                                    .primary()
+                                    .disabled(running)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_file_name(window, cx)
+                                    })),
+                            ),
+                    ),
+            );
+        let overlay = div().absolute().inset_0().occlude();
+        if let NameTarget::Rename(rename) = &editor.target {
+            let anchor = rename.bounds.clone();
+            let panel = panel.w(px(296.)).px_3().pt_3().pb_2().occlude();
+            Some(
+                overlay
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if this.file_job.is_none() {
                                 this.close_file_name(window, cx);
                             }
-                        }))
-                        .child(
-                            v_flex()
-                                .gap_3()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                                .child(Input::new(&editor.input).disabled(running))
-                                .when_some(editor.error.clone(), |panel, error| {
-                                    panel.child(div().text_sm().text_color(danger).child(error))
-                                })
-                                .child(
-                                    h_flex()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("cancel-file-name")
-                                                .label("取消")
-                                                .disabled(running)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.close_file_name(window, cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("save-file-name")
-                                                .label(label)
-                                                .primary()
-                                                .disabled(running)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.submit_file_name(window, cx)
-                                                })),
-                                        ),
-                                ),
-                        ),
-                ),
-        )
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            move |_, window, cx| {
+                                let Some(bounds) = anchor.get() else {
+                                    return;
+                                };
+                                // 文件区先完成预绘制，再用这一帧的文件名位置摆放面板。
+                                deferred(
+                                    anchored()
+                                        .attach(bounds, Anchor::BottomLeft)
+                                        .offset(point(px(0.), px(6.)))
+                                        .snap_to_window_with_margin(px(8.))
+                                        .child(panel),
+                                )
+                                .with_priority(POPUP_PRIORITY)
+                                .into_any_element()
+                                .prepaint_as_root(
+                                    Point::default(),
+                                    window.viewport_size().into(),
+                                    window,
+                                    cx,
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    ),
+            )
+        } else {
+            Some(
+                overlay
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(0x00000040))
+                    .child(panel.w(px(360.)).p_5()),
+            )
+        }
     }
 }
 

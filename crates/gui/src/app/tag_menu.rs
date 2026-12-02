@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::actions::Cancel;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
@@ -12,7 +12,6 @@ use gpui_kit::*;
 use uuid::Uuid;
 
 use super::App as FileManager;
-use super::menu::MENU_ICON_EXTRA_GAP;
 
 #[derive(Clone, Copy)]
 enum TagAction {
@@ -22,7 +21,6 @@ enum TagAction {
 
 struct TagMenuRow {
     label: SharedString,
-    icon: Option<IconName>,
     action: TagAction,
     focus: FocusHandle,
 }
@@ -48,29 +46,19 @@ pub(super) fn build_tag_menu(
     let menu_focus = menu.focus_handle(cx);
     let content = cx.new(|cx| {
         let mut rows = Vec::with_capacity(tags.len() + 2);
-        let row = |label, icon, action| TagMenuRow {
+        let row = |label, action| TagMenuRow {
             label,
-            icon,
             action,
             focus: cx.focus_handle().tab_stop(true),
         };
-        rows.push(row(
-            "新建并添加".into(),
-            Some(IconName::Plus),
-            TagAction::New,
-        ));
+        rows.push(row("新建并添加".into(), TagAction::New));
         if let Some(id) = current_tag {
-            rows.push(row(
-                "移除".into(),
-                Some(IconName::Minus),
-                TagAction::Set { id, present: false },
-            ));
+            rows.push(row("移除".into(), TagAction::Set { id, present: false }));
         }
         let fixed_rows = rows.len();
         rows.extend(tags.iter().map(|(id, name, checked)| {
             row(
                 name.clone().into(),
-                checked.then_some(IconName::Check),
                 TagAction::Set {
                     id: *id,
                     present: !checked,
@@ -104,8 +92,8 @@ pub(super) fn build_tag_menu(
         }
     });
 
-    menu.min_w(px(124.))
-        .max_w(px(156.))
+    menu.min_w(px(156.))
+        .max_w(px(204.))
         .item(PopupMenuItem::element(move |_, _| content.clone()).disabled(true))
 }
 
@@ -145,11 +133,16 @@ impl TagMenu {
 impl Render for TagMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = (window.viewport_size().height * 0.45).min(px(196.));
-        let icon_gap = rems(0.25).to_pixels(window.rem_size()) + MENU_ICON_EXTRA_GAP;
+        let highlight = cx.theme().accent;
+        let variant = ButtonCustomVariant::new(cx)
+            .hover(highlight)
+            .active(highlight);
         let row = |(index, row): (usize, &TagMenuRow), cx: &mut Context<Self>| {
             let action = row.action;
+            let checked =
+                index >= self.fixed_rows && matches!(action, TagAction::Set { present: false, .. });
             Button::new(("tag-menu-row", index))
-                .ghost()
+                .custom(variant)
                 .track_focus(&row.focus)
                 .w_full()
                 .h(rems(1.625))
@@ -157,10 +150,7 @@ impl Render for TagMenu {
                 .p_0()
                 .accessibility_label(row.label.clone())
                 .tooltip(row.label.clone())
-                .toggled(
-                    matches!(action, TagAction::Set { present: false, .. })
-                        && index >= self.fixed_rows,
-                )
+                .toggled(checked)
                 .selected(
                     row.focus.is_focused(window)
                         || (index == 0 && self.menu_focus.is_focused(window)),
@@ -169,20 +159,18 @@ impl Render for TagMenu {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap(icon_gap)
+                        .gap_2()
                         .child(
                             div()
-                                .w_3()
-                                .flex_shrink_0()
-                                .children(row.icon.map(|icon| Icon::new(icon).xsmall())),
-                        )
-                        .child(
-                            div()
+                                .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_sm()
                                 .child(row.label.clone()),
-                        ),
+                        )
+                        .when(checked, |row| {
+                            row.child(Icon::new(IconName::Check).xsmall().flex_shrink_0())
+                        }),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(action, window, cx);
