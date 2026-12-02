@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{AppContext, Window};
 use settings::config::terminal::TerminalMode;
 
 use super::App;

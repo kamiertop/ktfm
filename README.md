@@ -22,6 +22,10 @@
 
 ## Linux 构建
 
+仓库在 `rust-toolchain.toml` 中固定 Rust 1.100.0。使用 rustup 运行 Cargo 时，会自动选择该版本，并在缺失时安装工具链、Clippy 和 rustfmt。
+
+用 `cargo fmt-module` 格式化代码并按模块整理导入，用 `cargo fmt-module --check` 检查格式。
+
 「打开方式」通过 GIO 查询并启动桌面应用。构建时需要安装 GIO 开发文件，并确保 `pkg-config --modversion gio-2.0` 能找到它。
 
 ## 自定义文件图标

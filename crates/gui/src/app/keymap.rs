@@ -9,7 +9,10 @@
 //! `on_key_down` 里逐键嗅探；内嵌终端的剪贴板键也一样，只是动作由
 //! 终端视图自己处理（见 `ShortcutScope::Terminal`）。
 
-use gpui_kit::*;
+use gpui_kit::{
+    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem, Result,
+    Unbind, actions,
+};
 #[cfg(target_os = "linux")]
 use settings::config::shortcuts::DEFAULT_OPEN_WITH;
 use settings::config::shortcuts::{DEFAULT_FOCUS_SEARCH, ShortcutConfig};

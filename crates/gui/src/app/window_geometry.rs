@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::*;
+use gpui_kit::{Context, Global, Task, Window, WindowBounds, px, size};
 use settings::config::workspace::{WindowSize, Workspace};
 
 use super::App;

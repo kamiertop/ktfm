@@ -12,7 +12,12 @@ use alacritty_terminal::term::TermMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, AppContext, ClipboardItem, CursorStyle, DragMoveEvent, ElementInputHandler, Entity,
+    FocusHandle, Font, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+    WeakEntity, Window, canvas, div, px, rgb,
+};
 use uuid::Uuid;
 
 use settings::config::terminal::{DEFAULT_BACKGROUND, DEFAULT_FONT_SIZE, FONT_SIZE_RANGE};
@@ -239,6 +244,12 @@ impl TerminalView {
             Side::Right
         };
         let mut term = session.grid.lock();
+        // 鼠标坐标已限制在 PTY 的行列范围内；滚动偏移受历史行数上限约束。
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            clippy::cast_sign_loss
+        )]
         let point = GridPoint::new(
             Line(row.floor() as i32 - term.grid().display_offset() as i32),
             Column(column.floor() as usize),
@@ -394,8 +405,12 @@ impl Render for TerminalView {
                         ScrollDelta::Lines(delta) => delta.y * 3.,
                         ScrollDelta::Pixels(delta) => delta.y / metrics.cell.height,
                     };
+                    // 整行立即滚动，小数部分留给下一次事件。
+                    #[allow(clippy::cast_possible_truncation)]
                     let lines = this.scroll_remainder as i32;
-                    this.scroll_remainder -= lines as f32;
+                    #[allow(clippy::cast_precision_loss)]
+                    let consumed = lines as f32;
+                    this.scroll_remainder -= consumed;
                     if lines != 0 {
                         session.grid.lock().scroll_display(Scroll::Delta(lines));
                         cx.notify();

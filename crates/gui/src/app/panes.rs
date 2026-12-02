@@ -5,7 +5,10 @@ use gpui_kit::component::resizable::{
 };
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, AppContext, Div, Entity, Pixels, SharedString, Size, Stateful, Window, div, px,
+    size,
+};
 use settings::config::tab::{GridSession, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
 use uuid::Uuid;
@@ -64,14 +67,14 @@ fn zoom_sizes(mode: ViewMode) -> &'static [Pixels] {
 }
 
 pub(super) fn clamp_zoom_step(mode: ViewMode, step: i8) -> i8 {
-    let midpoint = (zoom_sizes(mode).len() / 2) as i8;
+    let midpoint = i8::try_from(zoom_sizes(mode).len() / 2).unwrap_or(i8::MAX);
     step.clamp(-midpoint, midpoint)
 }
 
 pub(super) fn zoom_icon_size(mode: ViewMode, step: i8) -> Pixels {
     let sizes = zoom_sizes(mode);
-    let index = sizes.len() as i8 / 2 + clamp_zoom_step(mode, step);
-    sizes[index as usize]
+    let index = (sizes.len() / 2).saturating_add_signed(isize::from(clamp_zoom_step(mode, step)));
+    sizes[index]
 }
 
 fn restored_zoom_step(mode: ViewMode, step: i8, fine_zoom_steps: bool) -> i8 {
@@ -412,6 +415,8 @@ impl App {
         self.pane_layout.neighbor(self.active_pane, layout, forward)
     }
 
+    // 行、列和单行窗格数量均由分屏上限约束，可精确转换为布局比例。
+    #[allow(clippy::cast_precision_loss)]
     pub(super) fn browser_panes(
         &mut self,
         border_width: Pixels,
@@ -605,6 +610,8 @@ impl App {
     }
 }
 
+// 单行最多有三个窗格，数量可精确转换为 f32。
+#[allow(clippy::cast_precision_loss)]
 fn row_extents(width: Pixels, minimum: Pixels, count: usize, ratios: [f32; 3]) -> [Pixels; 3] {
     let sum: f32 = ratios[..count].iter().sum();
     let ratios = if sum.is_finite() && sum > 0. && ratios.iter().all(|ratio| *ratio >= 0.) {
@@ -623,6 +630,8 @@ fn column_extents(width: Pixels, columns: &[PaneColumn]) -> [Pixels; MAX_COLUMNS
     pane_extents(width, MIN_COLUMN_WIDTH, columns.len(), ratios)
 }
 
+// 尺寸分配最多处理三项，计数可精确转换为 f32。
+#[allow(clippy::cast_precision_loss)]
 fn pane_extents(extent: Pixels, minimum: Pixels, count: usize, ratios: [f32; 3]) -> [Pixels; 3] {
     let available = extent.max(px(0.));
     let minimum = minimum.min(available / count as f32);
@@ -648,9 +657,10 @@ mod tests {
             (ViewMode::Grid, &[48., 64., 96., 168., 256.][..]),
             (ViewMode::List, &[16., 32., 64.][..]),
         ] {
-            let default_index = (legacy_sizes.len() / 2) as i8;
+            let default_index = i8::try_from(legacy_sizes.len() / 2).unwrap();
             for (index, &expected) in legacy_sizes.iter().enumerate() {
-                let step = restored_zoom_step(mode, index as i8 - default_index, false);
+                let step =
+                    restored_zoom_step(mode, i8::try_from(index).unwrap() - default_index, false);
                 assert_eq!(zoom_icon_size(mode, step), px(expected));
             }
             assert_eq!(restored_zoom_step(mode, -1, true), -1);

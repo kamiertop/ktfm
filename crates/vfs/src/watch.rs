@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 
 use async_channel::{Receiver, TryRecvError};
 use notify::event::ModifyKind;

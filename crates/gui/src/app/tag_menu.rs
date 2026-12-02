@@ -8,7 +8,10 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, div, px, rems,
+};
 use uuid::Uuid;
 
 use super::App as FileManager;

@@ -6,7 +6,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels, Point,
+    Subscription, Window, anchored, black, canvas, deferred, div, point, px, relative,
+};
 use settings::config::bookmark::{Bookmark, BookmarkKind, Bookmarks};
 use uuid::Uuid;
 use vfs::EntryKind;

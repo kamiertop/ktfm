@@ -4,6 +4,7 @@ use vfs::{Entry, EntryKind};
 
 use crate::file_type::file_type;
 
+/// 可用作文件列表排序依据的列。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
     Name,
@@ -18,35 +19,50 @@ pub enum SortColumn {
     Permissions,
 }
 
+/// 选中列的排序方向。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SortDirection {
     Ascending,
     Descending,
 }
 
+/// 文件列表的排序规则。默认规则按条目在原始列表中的索引排序。
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[must_use]
 pub struct FileSort(Option<(SortColumn, SortDirection)>);
 
 impl FileSort {
+    /// 构造按指定列和方向排序的规则。
     pub fn new(column: SortColumn, direction: SortDirection) -> Self {
         Self(Some((column, direction)))
     }
 
+    /// 返回用户选中的排序列和方向。默认顺序没有选中的列。
+    #[must_use]
     pub fn selection(self) -> Option<(SortColumn, SortDirection)> {
         self.0
     }
 
+    /// 判断是否按条目在原始列表中的索引排序。
+    #[must_use]
     pub fn is_default(self) -> bool {
         self.0.is_none()
     }
 
+    /// 判断是否按大小排序。此时目录使用子项计数。
+    #[must_use]
     pub fn by_size(self) -> bool {
         matches!(self.0, Some((SortColumn::Size, _)))
     }
 
-    /// 当前使用串行排序。`file_sort` 基准中，千级目录串行更快；
-    /// 约 9.5 万项时，Rayon 四线程的大小和类型排序约快 2.3、3.3 倍，
-    /// 已排好的名称几乎无收益。后续评估并行时按列和规模选择。
+    /// 按当前规则原地重排可见条目的索引。按大小排序时，`child_count` 提供目录的子项计数。
+    ///
+    /// # Panics
+    ///
+    /// 按指定列排序时，如果访问的索引超出 `entries` 的范围，则会 panic。
+    // 当前使用串行排序。`file_sort` 基准中，千级目录串行更快；
+    // 约 9.5 万项时，Rayon 四线程的大小和类型排序约快 2.3、3.3 倍，
+    // 已排好的名称几乎无收益。后续评估并行时按列和规模选择。
     pub fn order(
         self,
         entries: &[Entry],
@@ -65,6 +81,12 @@ impl FileSort {
         visible.sort_unstable_by(|&left, &right| self.compare(entries, left, right, &child_count));
     }
 
+    /// 按当前规则比较两个条目。按指定列排序时，目录排在普通文件之前。
+    ///
+    /// # Panics
+    ///
+    /// 按指定列排序时，如果任一索引超出 `entries` 的范围，则会 panic。
+    #[must_use]
     pub fn compare(
         self,
         entries: &[Entry],
@@ -119,7 +141,12 @@ impl FileSort {
     }
 }
 
-/// 类型排序使用预计算键，避免比较时反复解析扩展名。
+/// 返回类型排序键，依次比较是否为目录、类型标签、名称和路径。
+///
+/// # Panics
+///
+/// 如果 `index` 超出 `entries` 的范围，则会 panic。
+#[must_use]
 pub fn type_sort_key(
     entries: &[Entry],
     index: usize,

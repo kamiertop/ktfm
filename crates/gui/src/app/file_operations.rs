@@ -14,7 +14,11 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    Action, Anchor, AppContext, Bounds, Div, Entity, FocusHandle, FontWeight, Global, MouseButton,
+    Pixels, Point, Result, Role, Stateful, Subscription, Window, anchored, black, canvas, deferred,
+    div, point, px, relative, rgba,
+};
 use vfs::EntryKind;
 
 use super::App;

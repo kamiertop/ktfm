@@ -83,7 +83,8 @@ fn benchmark_directory(pool: &ThreadPool, path: &std::path::Path) -> std::io::Re
             FileSort::new(SortColumn::Size, SortDirection::Ascending),
         ),
     ] {
-        let matcher = browse::NameMatcher::new("driver", false, false).unwrap();
+        let matcher =
+            browse::NameMatcher::new("driver", false, false).expect("基准使用固定的纯文本匹配条件");
         let filter = || {
             snapshot.visible_entries(
                 Some(hint::black_box(&matcher)),
@@ -202,10 +203,9 @@ fn sample_entries(count: usize) -> Vec<Entry> {
             let name = if directory {
                 format!("folder-{index:07}")
             } else {
-                format!(
-                    "project-{index:07}.{}",
-                    extensions[random as usize % extensions.len()]
-                )
+                let extension_index = usize::try_from(random % extensions.len() as u64)
+                    .expect("取模结果应能作为扩展名下标");
+                format!("project-{index:07}.{}", extensions[extension_index])
             };
             Entry {
                 path: PathBuf::from(&name),

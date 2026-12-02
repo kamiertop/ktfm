@@ -6,7 +6,11 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::*;
+use gpui_kit::{
+    App, BorderStyle, Bounds, Font, FontStyle, FontWeight, Hsla, PaintQuad, Path, PathBuilder,
+    Pixels, Point, Size, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill,
+    font, point, px, quad, rgb, size, transparent_black,
+};
 
 use super::session::{PtySize, TerminalEvents};
 
@@ -56,6 +60,8 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
+    // PTY 用 u16 表示行列和像素尺寸，浮点转换按计算结果取整并饱和。
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn new(
         bounds: Bounds<Pixels>,
         font: Font,
@@ -86,6 +92,8 @@ impl Metrics {
         }
     }
 
+    // 终端行号的范围远小于 f32 能精确表示的整数范围。
+    #[allow(clippy::cast_precision_loss)]
     pub(super) fn origin(&self, column: usize, row: i32) -> Point<Pixels> {
         self.bounds.origin + point(self.cell.width * column, self.cell.height * row as f32)
     }
@@ -102,7 +110,10 @@ impl Metrics {
         let term = grid.lock();
         let content = term.renderable_content();
         let cursor = content.cursor;
-        let cursor_row = cursor.point.line.0 + content.display_offset as i32;
+        // 滚动偏移受终端历史行数上限约束。
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        let display_offset = content.display_offset as i32;
+        let cursor_row = cursor.point.line.0 + display_offset;
         let cursor_origin = self.origin(cursor.point.column.0, cursor_row);
         let terminal_color = |value| color(value, content.colors, self.background);
         let cursor_color = terminal_color(Color::Named(NamedColor::Cursor));
@@ -137,7 +148,7 @@ impl Metrics {
                 foreground = base_background;
             }
             let column = location.column.0;
-            let row = location.line.0 + content.display_offset as i32;
+            let row = location.line.0 + display_offset;
             if background != base_background {
                 // 同色相邻格共用一个矩形，避免逐格对齐设备像素时露出底色。
                 if let Some(run) = backgrounds.last_mut()
@@ -339,7 +350,12 @@ pub(super) fn palette(index: usize, colors: &Colors, background: u32) -> Rgb {
             let index = index - 16;
             (level(index / 36) << 16) | (level(index / 6 % 6) << 8) | level(index % 6)
         }
-        232..=255 => ((index as u32 - 232) * 10 + 8) * 0x010101,
+        232..=255 => {
+            // 灰阶索引已由匹配范围限制在一个字节内。
+            #[allow(clippy::cast_possible_truncation)]
+            let shade = (index as u32 - 232) * 10 + 8;
+            shade * 0x010101
+        }
         257 => background,
         259..=266 => ANSI[index - 259],
         _ => {
@@ -352,11 +368,8 @@ pub(super) fn palette(index: usize, colors: &Colors, background: u32) -> Rgb {
             }
         }
     };
-    Rgb {
-        r: (value >> 16) as u8,
-        g: (value >> 8) as u8,
-        b: value as u8,
-    }
+    let [_, r, g, b] = value.to_be_bytes();
+    Rgb { r, g, b }
 }
 
 #[cfg(test)]

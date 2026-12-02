@@ -68,7 +68,8 @@ impl Default for FileListColumns {
 }
 
 impl FileListColumns {
-    /// 补齐新增字段，保留用户顺序，并保证名称列始终显示在首位。
+    /// 补齐新增列、去除重复列并修正列宽。名称列始终可见且排在首位，
+    /// 其余已有列保留用户设置的相对顺序。
     #[must_use]
     pub fn normalize(mut self) -> Self {
         let mut remaining = FileColumn::ALL.to_vec();
@@ -92,7 +93,7 @@ impl FileListColumns {
             .columns
             .iter()
             .position(|setting| setting.column == FileColumn::Name)
-            .unwrap();
+            .expect("补齐缺失列后必须存在名称列");
         let mut setting = self.columns.remove(name);
         setting.visible = true;
         self.columns.insert(0, setting);

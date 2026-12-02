@@ -1,0 +1,3 @@
+[alias]
+# stable rustfmt 从命令行接受此选项，但读取 rustfmt.toml 时仍将其视为不稳定。
+fmt-module = "fmt --all -- --config imports_granularity=Module"

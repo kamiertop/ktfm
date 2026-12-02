@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::*;
+use gpui_kit::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 
 use super::TerminalView;
 
@@ -75,11 +75,11 @@ impl EntityInputHandler for TerminalView {
         let (metrics, session) = (self.metrics.as_ref()?, self.session.as_ref()?);
         let grid = session.grid.lock();
         let cursor = grid.renderable_content().cursor.point;
+        // 滚动偏移受终端历史行数上限约束。
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        let display_offset = grid.grid().display_offset() as i32;
         Some(Bounds::new(
-            metrics.origin(
-                cursor.column.0,
-                cursor.line.0 + grid.grid().display_offset() as i32,
-            ),
+            metrics.origin(cursor.column.0, cursor.line.0 + display_offset),
             metrics.cell,
         ))
     }

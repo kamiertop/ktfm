@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{AppContext, WeakEntity, Window};
 use settings::config::tab::Location;
 use sys::mount::{self, UnlockMountError, VolumeSource};
 use zeroize::Zeroizing;

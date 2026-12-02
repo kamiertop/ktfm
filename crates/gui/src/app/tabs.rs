@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{MouseButton, Pixels, SharedString, Window, div, px, rgb};
 use settings::command::AppCommand;
 use settings::config::tab::{GridSession, Location, PaneSession, Session, TabItem};
 use settings::config::workspace::Workspace;
@@ -501,6 +501,8 @@ impl App {
         let (foreground, muted) = (theme.foreground, theme.muted_foreground);
         let pane = &self.panes[self.pane_target];
         let pane_is_active = self.pane_target == self.active_pane;
+        // 每个标签的近似宽度只用于决定是否显示图标和关闭按钮。
+        #[allow(clippy::cast_precision_loss)]
         let share = width / pane.tabs.len() as f32;
         let show_icon = share >= px(68.);
         let show_close = share >= px(116.);

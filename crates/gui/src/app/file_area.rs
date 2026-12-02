@@ -13,7 +13,12 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    Anchor, BorderStyle, Bounds, ClickEvent, ClipboardItem, DispatchPhase, Focusable,
+    HitboxBehavior, ListOffset, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Role, ScrollEvent, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, canvas, div, img, list, point, px, quad,
+};
 use settings::command::AppCommand;
 use settings::config::terminal::TerminalMode;
 use settings::config::view::ViewMode;
@@ -49,6 +54,8 @@ pub(super) fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }
+    // KiB 以上只显示一位小数，允许浮点近似。
+    #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64 / 1024.;
     let mut unit = "KiB";
     for next_unit in ["MiB", "GiB", "TiB", "PiB", "EiB"] {
@@ -86,10 +93,14 @@ impl FileLayout {
         let content_width = (width - GRID_MARGIN * 2.).max(px(1.));
         let tile_width =
             (icon_size + (GRID_ICON_SIDE_SPACE + GRID_CARD_PADDING) * 2.).min(content_width);
+        // 按能放下的整列数布局，至少保留一列。
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let columns = ((content_width + GRID_GAP) / (tile_width + GRID_GAP))
             .floor()
             .max(1.) as usize;
         icon_size = icon_size.min((tile_width - GRID_CARD_PADDING * 2.).max(px(1.)));
+        // 列数受视口宽度限制，在像素布局中可精确表示。
+        #[allow(clippy::cast_precision_loss)]
         let slot_width = (content_width - GRID_GAP * (columns - 1)) / columns as f32;
         Self {
             grid,
@@ -113,6 +124,8 @@ fn wheel_zoom_steps(scroll: &mut Option<(Instant, f32)>, now: Instant, delta: f3
         .unwrap_or((now, 0.));
     // 平台可能把一格滚轮上报为多行，每个事件最多缩放一档。
     let remainder = remainder + delta.clamp(-1., 1.);
+    // 单次滚动增量及累积余量均有界，只取其中的整档。
+    #[allow(clippy::cast_possible_truncation)]
     let steps = remainder.trunc() as i8;
     *scroll = (steps == 0).then_some((started, remainder));
     steps
@@ -921,6 +934,8 @@ impl App {
         let folder_drag =
             (file.kind == EntryKind::Directory).then(|| BookmarkDrag::Folder(file.path.clone()));
         let thumbnail = if previewable {
+            // 缩略图请求使用向上取整并饱和到 u16 的设备像素尺寸。
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let device_size = (f32::from(icon_size) * window.scale_factor()).ceil() as u16;
             super::thumbnails::ThumbnailKey::new(file)
                 .and_then(|key| self.thumbnails.get_or_request(key, device_size, cx))
