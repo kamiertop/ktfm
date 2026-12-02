@@ -1,5 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+#[cfg(target_os = "linux")]
+use gpui_kit::{AppContext as _, IntoElement, Render, SharedString};
 use gpui_kit::{Context, WeakEntity, Window, px};
 use settings::command::AppCommand;
 use settings::config::bookmark::BookmarkKind;
@@ -11,7 +13,22 @@ use super::browser::DirectoryState;
 use super::file_operations::{FileAction, FileMenuTarget};
 use super::preferences::ActivePreferences;
 
-use super::menu::app_menu_item;
+use super::menu::{app_menu_item, with_app_menu_action};
+
+#[cfg(target_os = "linux")]
+struct DefaultOpenLabel {
+    application: Option<sys::opener::DefaultApplication>,
+}
+
+#[cfg(target_os = "linux")]
+impl Render for DefaultOpenLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.application.as_ref().map_or_else(
+            || SharedString::from("打开"),
+            |application| format!("用 {} 打开", application.name).into(),
+        )
+    }
+}
 
 impl App {
     pub(super) fn middle_click_folder(
@@ -75,6 +92,11 @@ impl App {
         let app = entity.read(cx);
         let unavailable = app.file_job.is_some() || kind == EntryKind::Missing;
         let multiple = app.pane().browser.selection_len() > 1;
+        let can_open_single = !multiple
+            && matches!(
+                kind,
+                EntryKind::File | EntryKind::Directory | EntryKind::Symlink
+            );
         let target = FileMenuTarget {
             pane_id,
             navigation_revision: app.pane().navigation_revision,
@@ -85,24 +107,58 @@ impl App {
                 .action(Box::new(action))
         };
         let mut menu = menu.min_w(px(224.));
+        if can_open_single {
+            menu = menu.item(default_open_menu_item(owner, &target, kind, cx));
+        }
         if kind == EntryKind::Directory {
-            let location = Location::directory(path.clone());
-            let revision = target.navigation_revision;
             menu = menu
-                .item(app_menu_item(
+                .item(open_menu_item(
                     owner,
+                    &target,
                     "在新标签页打开",
-                    None,
-                    move |app, window, cx| {
-                        if app.pane().id == pane_id && app.pane().navigation_revision == revision {
-                            app.new_tab(Some(location.clone()), window, cx);
+                    |app, path, window, cx| {
+                        app.new_tab(Some(Location::directory(path)), window, cx);
+                    },
+                ))
+                .item(open_menu_item(
+                    owner,
+                    &target,
+                    "在新窗口打开",
+                    |app, path, _, cx| {
+                        if let Err(error) =
+                            App::open_window_at(cx, Some((path, app.bookmarks.clone())))
+                        {
+                            app.workspace_error = Some(format!("无法打开新窗口：{error}"));
+                            cx.notify();
                         }
                     },
                 ))
-                .item(external_terminal_item(path.clone(), None, owner))
-                .separator();
+                .item(open_menu_item(
+                    owner,
+                    &target,
+                    "打开外部终端",
+                    |app, path, _, cx| app.open_external_terminal(path, cx),
+                ));
+        }
+        #[cfg(target_os = "linux")]
+        if can_open_single {
+            let directory = kind == EntryKind::Directory;
+            menu = menu.item(
+                open_menu_item(
+                    owner,
+                    &target,
+                    if directory {
+                        "用其他应用打开文件夹…"
+                    } else {
+                        "打开方式…"
+                    },
+                    move |app, path, window, cx| app.choose_open_with(path, directory, window, cx),
+                )
+                .action(Box::new(super::keymap::OpenFileWith)),
+            );
         }
 
+        let app = entity.read(cx);
         let paste_target = (kind == EntryKind::Directory).then_some(index);
         let paste_label = if paste_target.is_some() {
             "粘贴到此文件夹"
@@ -110,6 +166,7 @@ impl App {
             "粘贴"
         };
         menu = menu
+            .separator()
             .item(item("剪切", FileAction::Cut, unavailable))
             .item(item("复制", FileAction::Copy, unavailable))
             .item(item(
@@ -234,6 +291,85 @@ impl App {
         }
         menu
     }
+}
+
+fn open_menu_item(
+    owner: &WeakEntity<App>,
+    target: &FileMenuTarget,
+    label: &'static str,
+    action: impl Fn(&mut App, std::path::PathBuf, &mut Window, &mut Context<App>) + 'static,
+) -> PopupMenuItem {
+    with_open_menu_action(owner, target, PopupMenuItem::new(label), action)
+}
+
+fn with_open_menu_action(
+    owner: &WeakEntity<App>,
+    target: &FileMenuTarget,
+    item: PopupMenuItem,
+    action: impl Fn(&mut App, std::path::PathBuf, &mut Window, &mut Context<App>) + 'static,
+) -> PopupMenuItem {
+    let target = target.clone();
+    with_app_menu_action(owner, item, move |app, window, cx| {
+        let pane = app.pane();
+        if pane.id == target.pane_id
+            && pane.navigation_revision == target.navigation_revision
+            && app.pane_changes_allowed()
+            && let Some(path) = &target.path
+            && pane.browser.visible_entry_index(path).is_some()
+        {
+            action(app, path.clone(), window, cx);
+        }
+    })
+}
+
+fn default_open_menu_item(
+    owner: &WeakEntity<App>,
+    target: &FileMenuTarget,
+    kind: EntryKind,
+    _cx: &mut Context<PopupMenu>,
+) -> PopupMenuItem {
+    #[cfg(target_os = "linux")]
+    if kind != EntryKind::Directory
+        && let Some(path) = target.path.clone()
+    {
+        let state = _cx.new(|_| DefaultOpenLabel { application: None });
+        let query =
+            _cx.background_spawn(async move { sys::opener::default_file_application(&path) });
+        let label = state.clone();
+        state.update(_cx, |_, cx| {
+            cx.spawn(async move |label, cx| {
+                if let Ok(Some(application)) = query.await {
+                    let _ = label.update(cx, |label, cx| {
+                        label.application = Some(application);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        });
+        let item = PopupMenuItem::element(move |_, _| label.clone());
+        return with_open_menu_action(owner, target, item, move |app, path, window, cx| {
+            if let Some(application) = &state.read(cx).application {
+                let id = application.id.clone();
+                app.open_file_target_with(
+                    path,
+                    kind,
+                    move |path| sys::opener::open_with(path, &id),
+                    window,
+                    cx,
+                );
+            } else {
+                app.open_file_target(path, kind, window, cx);
+            }
+        });
+    }
+    open_menu_item(owner, target, "打开", move |app, path, window, cx| {
+        if kind == EntryKind::Directory {
+            app.navigate(path, window, cx);
+        } else {
+            app.open_file_target(path, kind, window, cx);
+        }
+    })
 }
 
 fn external_terminal_item(

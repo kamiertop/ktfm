@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
+pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
 
 /// 全部可配置快捷键，使用 GPUI 的按键格式存储。
 ///
 /// 每个字段对应 gui crate `keymap::SHORTCUTS` 注册表中的一条记录；
 /// 空字符串表示未绑定。容器级 `serde(default)` 让旧配置文件缺字段时
-/// 自动落到默认值。搜索快捷键缺失时由 GUI 按占用情况补齐。
+/// 自动落到默认值。新增的可选快捷键缺失时由 GUI 按占用情况补齐。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShortcutConfig {
@@ -26,6 +27,9 @@ pub struct ShortcutConfig {
     /// 聚焦当前窗格的搜索框，默认 Ctrl+F。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_search: Option<String>,
+    /// 打开所选项目的应用选择器，默认 Ctrl+Enter。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_with: Option<String>,
     pub zoom_in: String,
     pub zoom_out: String,
     /// 切换到网格视图，默认 Alt+1。
@@ -67,6 +71,7 @@ impl Default for ShortcutConfig {
             open_terminal: "ctrl-`".into(),
             open_preferences: "ctrl-p".into(),
             focus_search: Some(DEFAULT_FOCUS_SEARCH.into()),
+            open_with: Some(DEFAULT_OPEN_WITH.into()),
             zoom_in: "ctrl-=".into(),
             zoom_out: "ctrl--".into(),
             view_grid: "alt-1".into(),

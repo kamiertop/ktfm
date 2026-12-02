@@ -20,6 +20,7 @@ use vfs::EntryKind;
 use super::App;
 use super::browser::DirectoryState;
 use super::keymap::CancelFileName;
+use super::preferences::ActivePreferences;
 use super::volumes::SharedStorage;
 use crate::components::popup_surface;
 use crate::model::entry_appearance;
@@ -420,12 +421,18 @@ impl App {
                 if self.paste_available(cx)
                     && let Some(directory) = self.paste_directory(entry)
                 {
+                    let duplicate_on_same_directory_paste = cx
+                        .global::<ActivePreferences>()
+                        .0
+                        .operations
+                        .duplicate_on_same_directory_paste;
                     let clipboard = cx.global_mut::<FileClipboard>();
                     clipboard.pasting = true;
                     let job = FileJob::Transfer {
                         sources: clipboard.paths.clone(),
                         directory,
                         mode: clipboard.transfer_mode,
+                        duplicate_on_same_directory_paste,
                     };
                     self.run_file_job(job, window, cx);
                 }
@@ -574,6 +581,19 @@ impl App {
             });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.file_job = None;
+                if matches!(
+                    kind,
+                    JobKind::Transfer {
+                        mode: TransferMode::Copy
+                    }
+                ) && outcome
+                    .items
+                    .iter()
+                    .all(|item| item.result.is_ok() && item.target.is_none())
+                {
+                    cx.notify();
+                    return;
+                }
                 this.refresh_other_job_panes(pane_id, navigation_revision, &outcome, cx);
                 let error_target = if this.panes.iter().any(|pane| pane.id == pane_id) {
                     pane_id

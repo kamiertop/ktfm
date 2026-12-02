@@ -44,6 +44,8 @@ pub struct App {
     pub(super) file_job: Option<daemon::job::JobKind>,
     pub(super) file_name_editor: Option<FileNameEditor>,
     pub(super) file_properties: Option<FileProperties>,
+    #[cfg(target_os = "linux")]
+    pub(super) open_with: Option<super::open_with::OpenWith>,
     pub(super) bookmarks: Entity<Bookmarks>,
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
@@ -135,7 +137,7 @@ impl App {
                 tracing::warn!(%error, "无法加载配置");
                 AppConfig::default()
             });
-            keymap::resolve_search_shortcut(&mut config.shortcuts);
+            keymap::resolve_optional_shortcuts(&mut config.shortcuts);
             if let Err(error) = keymap::bind_all(&config.shortcuts, cx) {
                 // 键位无效时退回默认配置，保证窗口按键始终可用。
                 tracing::warn!(%error, "无法加载快捷键");
@@ -240,6 +242,8 @@ impl App {
             file_job: None,
             file_name_editor: None,
             file_properties: None,
+            #[cfg(target_os = "linux")]
+            open_with: None,
             panes: vec![pane],
             thumbnails: Thumbnails::new(),
             recent_directories: Default::default(),
@@ -315,6 +319,10 @@ impl App {
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_missing_file_rename(window, cx);
+        #[cfg(target_os = "linux")]
+        let open_with = self.open_with_dialog(window, cx);
+        #[cfg(not(target_os = "linux"))]
+        let open_with = Option::<AnyElement>::None;
         let square = window.is_maximized()
             || window.is_fullscreen()
             || matches!(window.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled());
@@ -460,6 +468,14 @@ impl Render for App {
                     this.open_selected_entry(window, cx);
                 }),
             )
+            .map(|view| {
+                #[cfg(target_os = "linux")]
+                let view =
+                    view.on_action(cx.listener(|this, _: &keymap::OpenFileWith, window, cx| {
+                        this.open_with_shortcut(window, cx);
+                    }));
+                view
+            })
             .relative()
             .size_full()
             .rounded(radius)
@@ -486,6 +502,7 @@ impl Render for App {
             .children(self.bookmark_properties_dialog(cx))
             .children(self.file_name_dialog(cx))
             .children(self.file_properties_dialog(cx))
+            .children(open_with)
             .children(self.tag_editor_dialog(cx))
             .children(self.volume_unlock_dialog(cx))
     }

@@ -97,6 +97,14 @@ pub(super) fn app_menu_item(
     if let Some(icon) = icon.into() {
         item = item.icon(Icon::new(icon).mr(MENU_ICON_EXTRA_GAP));
     }
+    with_app_menu_action(owner, item, action)
+}
+
+pub(super) fn with_app_menu_action(
+    owner: &WeakEntity<App>,
+    item: PopupMenuItem,
+    action: impl Fn(&mut App, &mut Window, &mut Context<App>) + 'static,
+) -> PopupMenuItem {
     let owner = owner.clone();
     let action = std::rc::Rc::new(action);
     item.on_click(move |_, window, cx| {

@@ -20,6 +20,10 @@
 - 书签
 -
 
+## Linux 构建
+
+「打开方式」通过 GIO 查询并启动桌面应用。构建时需要安装 GIO 开发文件，并确保 `pkg-config --modversion gio-2.0` 能找到它。
+
 ## 自定义文件图标
 
 把 SVG 或 PNG 放在 ktfm 配置目录的 `icons/` 子目录里。Linux 默认是
