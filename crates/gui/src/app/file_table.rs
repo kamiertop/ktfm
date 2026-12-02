@@ -14,7 +14,10 @@ use gpui_kit::component::table::{
 };
 use gpui_kit::component::{ActiveTheme, FocusableExt as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, AppContext, ClickEvent, Div, Entity, FontWeight, Global, MouseButton, Pixels,
+    SharedString, Stateful, WeakEntity, Window, div, px, transparent_black,
+};
 use settings::config::file_columns::{FileColumn, FileColumnSetting, FileListColumns};
 use settings::config::view::FileDateFormat;
 use settings::config::workspace::Workspace;

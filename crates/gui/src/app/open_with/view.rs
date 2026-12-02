@@ -5,7 +5,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{Div, Stateful, Window, black, div, px, relative};
 use sys::opener::ApplicationChoice;
 use vfs::EntryKind;
 

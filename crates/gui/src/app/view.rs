@@ -1,9 +1,14 @@
 use std::path::PathBuf;
 
 use daemon::files::TransferMode;
+#[cfg(not(target_os = "linux"))]
+use gpui_kit::AnyElement;
 use gpui_kit::component::{ActiveTheme, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Decorations, Entity, FocusHandle, Global, Result, Window,
+    WindowBackgroundAppearance, WindowDecorations, WindowHandle, WindowOptions, px, size,
+};
 use settings::config::AppConfig;
 use settings::config::bookmark::{BookmarkKind, Bookmarks};
 use settings::config::shortcuts::ShortcutConfig;

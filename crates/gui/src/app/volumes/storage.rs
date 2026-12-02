@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::*;
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global};
 use sys::mount::{self, Volume, VolumeSource};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);

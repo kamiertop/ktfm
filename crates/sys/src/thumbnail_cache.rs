@@ -380,6 +380,8 @@ fn chunk_length(buffer: &[u8], pos: usize) -> Option<usize> {
 }
 
 impl SourceThumbnail {
+    // Duration 的秒数为 u64，换算成纳秒后仍小于 i128::MAX。
+    #[allow(clippy::cast_possible_wrap)]
     fn mtime_nanos(&self) -> i128 {
         match self.modified.duration_since(UNIX_EPOCH) {
             Ok(duration) => duration.as_nanos() as i128,

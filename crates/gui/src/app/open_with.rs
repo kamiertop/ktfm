@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle,
+    Subscription, Window, point, px,
+};
 use sys::opener::{self, ApplicationChoice, OpenWithChoices};
 use vfs::EntryKind;
 
@@ -289,6 +292,6 @@ mod tests {
         assert_eq!(indices("", true), [0, 1, 2]);
         assert_eq!(indices("fire", false), [1]);
         assert_eq!(indices("viewer", false), [2]);
-        assert!(indices("missing", true).is_empty());
+        assert_eq!(indices("missing", true), Vec::<usize>::new());
     }
 }

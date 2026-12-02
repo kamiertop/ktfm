@@ -5,7 +5,10 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, Asset, DevicePixels, Global, Image, ImageFormat, ObjectFit, Pixels,
+    RenderImage, SvgSize, Window, img, size,
+};
 use vfs::EntryKind;
 
 use crate::assets::{IconOverride, file_icon_overrides};
@@ -164,6 +167,8 @@ fn render_icon(
         if identity.overrides.is_empty() && identity.names.is_empty() && identity.file.is_none() {
             None
         } else {
+            // 图标请求使用向上取整并饱和到 u16 的设备像素尺寸。
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let pixels = (f32::from(icon_size) * window.scale_factor()).ceil() as u16;
             // 相近的缩放档位复用同一份图像；跨尺寸加载时沿用最近的图像。
             let device_size = pixels.max(16).checked_next_power_of_two().unwrap_or(pixels);

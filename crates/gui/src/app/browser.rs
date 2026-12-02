@@ -9,7 +9,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use super::App;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Bounds, Context, ListAlignment, ListOffset, ListState, Modifiers, Pixels, Point,
+    Result, Task, UniformListScrollHandle, Window, point, px,
+};
 use settings::config::tab::Location;
 use vfs::{DirectoryWatch, Entry, EntryKind};
 
@@ -634,7 +637,10 @@ impl Browser {
             None => (
                 self.scroll_layout.map_or(0, |(columns, row_height)| {
                     let offset = self.scroll.0.borrow().base_handle.offset();
-                    ((-offset.y / row_height).max(0.) as usize) * columns
+                    // 向下取整得到顶部可见行；回弹时将负偏移归零。
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let row = (-offset.y / row_height).max(0.) as usize;
+                    row * columns
                 }),
                 px(0.),
             ),

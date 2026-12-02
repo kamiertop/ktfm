@@ -1,4 +1,3 @@
-# 保持 rustfmt 默认风格，只固定版本与换行符，
-# 这样不经 cargo fmt、直接调用 rustfmt 时结果也一致。
+# 固定版本与换行符。同模块导入格式由 cargo fmt-module 统一处理。
 edition = "2024"
 newline_style = "Unix"

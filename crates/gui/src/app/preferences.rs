@@ -9,7 +9,13 @@ use gpui_kit::component::{
     ActiveTheme, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    Global, Hsla, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, PathPromptOptions,
+    Pixels, Result, Role, SharedString, TitlebarOptions, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, px, rgb, size,
+    transparent_black,
+};
 use settings::config::action::{
     BlankDoubleClickAction, FolderMiddleClickAction, TabMiddleClickAction,
 };
@@ -1820,7 +1826,10 @@ mod tests {
             &["Ctrl", "Shift", "Super"]
         };
         assert_eq!(super::held_modifier_labels(modifiers), expected);
-        assert!(super::held_modifier_labels(Modifiers::default()).is_empty());
+        assert_eq!(
+            super::held_modifier_labels(Modifiers::default()),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

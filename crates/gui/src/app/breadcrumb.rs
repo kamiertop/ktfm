@@ -5,7 +5,7 @@ use gpui_kit::base::{ElementExt as _, StyledExt};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{Pixels, Role, ScrollHandle, SharedString, Window, div, point, px, relative};
 use settings::config::tab::Location;
 
 use super::file_icon::file_icon;

@@ -5,7 +5,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Div, Entity, FocusHandle, FontWeight, Window, black, div, px, relative,
+};
 use sys::mount::{Volume, VolumeSource};
 use zeroize::Zeroizing;
 

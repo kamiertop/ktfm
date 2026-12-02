@@ -220,6 +220,9 @@ mod tests {
             [1, 2, 3]
         );
         cancelled.store(true, Relaxed);
-        assert!(filtered_entries(&directory, Some(&NameMatcher::All), true, &cancelled).is_empty());
+        assert_eq!(
+            filtered_entries(&directory, Some(&NameMatcher::All), true, &cancelled),
+            Vec::<usize>::new()
+        );
     }
 }

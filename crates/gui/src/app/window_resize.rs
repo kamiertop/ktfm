@@ -1,5 +1,5 @@
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{CursorStyle, Div, MouseButton, ResizeEdge, div};
 
 use crate::style::{WINDOW_RESIZE_CORNER, WINDOW_RESIZE_EDGE};
 

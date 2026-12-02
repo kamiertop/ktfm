@@ -2,7 +2,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, StyledExt};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    App, ClickEvent, Decorations, Div, Entity, MouseButton, MouseMoveEvent, Pixels, Stateful,
+    Window, div, px,
+};
 
 use super::window_controls::window_controls;
 use super::{icon_button, with_tooltip};

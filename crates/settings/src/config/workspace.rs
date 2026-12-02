@@ -261,7 +261,7 @@ mod tests {
         use crate::config::tab::{GridSession, PaneColumn, PaneSession};
         use crate::config::view::ViewMode;
 
-        let pane = |index| {
+        let pane = |index: i8| {
             let id = Uuid::new_v4();
             PaneSession {
                 tabs: vec![TabItem {
@@ -269,7 +269,7 @@ mod tests {
                     location: Location::directory(format!("/pane/{index}").into()),
                 }],
                 active: Some(id),
-                zoom_step: (index as i8 - 2).min(1),
+                zoom_step: (index - 2).min(1),
                 view_mode: Some(if index == 0 {
                     ViewMode::Grid
                 } else {

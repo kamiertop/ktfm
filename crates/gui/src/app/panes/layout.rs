@@ -96,6 +96,8 @@ impl PaneLayout {
     }
 
     fn equalize_columns(&mut self) {
+        // 最多三列，列数可精确转换为 f32。
+        #[allow(clippy::cast_precision_loss)]
         let width = 1. / self.columns.len() as f32;
         for column in &mut self.columns {
             column.width_ratio = width;

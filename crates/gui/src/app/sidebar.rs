@@ -6,7 +6,10 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    Background, Div, ElementId, Hsla, Pixels, Role, SharedString, Stateful, div, linear_color_stop,
+    linear_gradient, px, relative,
+};
 use settings::config::tab::Location;
 use sys::mount::{Volume, VolumeSource};
 
@@ -368,6 +371,8 @@ fn volume_row(
     } else {
         "已挂载"
     };
+    // 界面用近似比例绘制占用条，百分比只显示整数。
+    #[allow(clippy::cast_precision_loss)]
     let used = volume
         .usage
         .filter(|usage| operation.is_none() && usage.total > 0)
@@ -426,7 +431,10 @@ fn volume_row(
 
 fn volume_background(background: Hsla, tint: Hsla, used: f64) -> Background {
     let filled = background.blend(tint);
-    match used as f32 {
+    // 0..=1 的占用比例用于 f32 色标位置。
+    #[allow(clippy::cast_possible_truncation)]
+    let used = used as f32;
+    match used {
         0. => background.into(),
         1. => filled.into(),
         // 着色器要求两个色标的位置不同；把过渡压缩到不到一个像素。

@@ -6,7 +6,10 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariant, Bu
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Entity, EventEmitter, FontWeight, Hsla, KeyDownEvent, Subscription, Window, div,
+    px, relative, rgb, rgba, transparent_black, white,
+};
 use hex_color::HexColor;
 use settings::config::tab::Location;
 use settings::tag::{Tag, TagItem};

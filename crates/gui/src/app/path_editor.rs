@@ -5,7 +5,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Entity, Focusable, Result, Role, Subscription, Task, Window, deferred, div,
+    relative,
+};
 
 use super::App;
 use super::keymap::{CancelPathEdit, NextPathSuggestion, PreviousPathSuggestion, SubmitPathEdit};
@@ -450,7 +453,10 @@ mod tests {
                 path_suggestions("./my fold", Some(&root), None, false),
                 ["./my folder/"]
             );
-            assert!(path_suggestions("./my file", Some(&root), None, false).is_empty());
+            assert_eq!(
+                path_suggestions("./my file", Some(&root), None, false),
+                Vec::<String>::new()
+            );
             assert_eq!(
                 validate_location("my folder/..", Some(&root), None),
                 Ok((root.canonicalize()?, vfs::EntryKind::Directory))
@@ -490,8 +496,14 @@ mod tests {
                 path_suggestions("a/b/.cx", Some(&root), None, false),
                 ["a/b/.cxx-cache/"]
             );
-            assert!(path_suggestions("a/b/cxx/", Some(&root), None, false).is_empty());
-            assert!(path_suggestions("a/missing/cxx", Some(&root), None, false).is_empty());
+            assert_eq!(
+                path_suggestions("a/b/cxx/", Some(&root), None, false),
+                Vec::<String>::new()
+            );
+            assert_eq!(
+                path_suggestions("a/missing/cxx", Some(&root), None, false),
+                Vec::<String>::new()
+            );
             Ok(())
         })();
         std::fs::remove_dir_all(root)?;

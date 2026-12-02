@@ -7,7 +7,7 @@ use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::{Term, term, tty};
-use gpui_kit::*;
+use gpui_kit::{App, Context, Result, SharedString};
 use settings::config::terminal::TerminalCursorShape;
 
 use super::{ActivePreferences, terminal_background};

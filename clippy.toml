@@ -2,3 +2,5 @@
 # 测试里的 panic!/println! 是正常的断言与诊断输出，不按生产代码处理。
 allow-panic-in-tests = true
 allow-print-in-tests = true
+# 测试中的固定输入和测试环境可以直接用 unwrap 检查。
+allow-unwrap-in-tests = true
