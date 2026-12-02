@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -296,7 +296,7 @@ impl App {
                                 Some(&NameMatcher::All),
                                 true,
                                 sort,
-                                &Default::default(),
+                                &HashMap::default(),
                                 &sort_cancelled,
                             )
                         })
@@ -363,7 +363,7 @@ fn empty_snapshot() -> DirectorySnapshot {
 impl Browser {
     pub(in crate::app) fn set_search_pattern(&mut self, input: &str, options: SearchOptions) {
         self.search_options = options;
-        self.query = options.pattern(input).to_owned();
+        options.pattern(input).clone_into(&mut self.query);
         self.matcher = NameMatcher::new(&self.query, options.case_sensitive, options.regex)
             .map_err(|error| error.to_string());
     }

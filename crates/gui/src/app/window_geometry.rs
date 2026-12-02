@@ -12,16 +12,16 @@ use crate::style::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_WI
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 pub(super) fn startup_bounds(saved: Option<WindowSize>, cx: &gpui_kit::App) -> WindowBounds {
-    let size = saved
-        .and_then(WindowSize::sanitize)
-        .map(|saved| {
+    let size = saved.and_then(WindowSize::sanitize).map_or_else(
+        || size(WINDOW_WIDTH, WINDOW_HEIGHT),
+        |saved| {
             size(
                 px(saved.width).max(MIN_WINDOW_WIDTH),
                 px(saved.height).max(MIN_WINDOW_HEIGHT),
             )
-        })
-        .unwrap_or_else(|| size(WINDOW_WIDTH, WINDOW_HEIGHT));
-    WindowBounds::centered(size, cx)
+        },
+    );
+    WindowBounds::centered(None, size, cx)
 }
 
 fn windowed_size(window: &Window) -> Option<WindowSize> {

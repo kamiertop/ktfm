@@ -55,9 +55,9 @@ mod linux {
     use std::os::unix::ffi::OsStringExt as _;
     use std::process::Command;
 
+    use futures_lite::future::block_on;
     use serde::Deserialize;
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedObjectPath, Value};
+    use zbus::{Connection, OwnedObjectPath, Proxy, Variant};
 
     use super::{Path, PathBuf, UnlockMountError, Volume, VolumeSource, VolumeUsage, io};
 
@@ -213,7 +213,7 @@ mod linux {
         }
     }
 
-    fn resolve_device(connection: &Connection, device: &Path) -> io::Result<OwnedObjectPath> {
+    async fn resolve_device(connection: &Connection, device: &Path) -> io::Result<OwnedObjectPath> {
         let path = device.to_str().ok_or(io::ErrorKind::InvalidInput)?;
         let manager = Proxy::new(
             connection,
@@ -221,13 +221,15 @@ mod linux {
             "/org/freedesktop/UDisks2/Manager",
             "org.freedesktop.UDisks2.Manager",
         )
+        .await
         .map_err(io::Error::other)?;
-        let options = HashMap::<&str, Value<'_>>::new();
+        let options = HashMap::<&str, Variant<'_>>::new();
         let devices: Vec<OwnedObjectPath> = manager
             .call(
                 "ResolveDevice",
-                &(HashMap::from([("path", Value::from(path))]), options),
+                &(HashMap::from([("path", Variant::from(path))]), options),
             )
+            .await
             .map_err(io::Error::other)?;
         devices
             .into_iter()
@@ -235,22 +237,24 @@ mod linux {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到该设备"))
     }
 
-    fn mount_object(connection: &Connection, object: OwnedObjectPath) -> io::Result<PathBuf> {
+    async fn mount_object(connection: &Connection, object: OwnedObjectPath) -> io::Result<PathBuf> {
         let filesystem = Proxy::new(
             connection,
             UDISKS,
             object,
             "org.freedesktop.UDisks2.Filesystem",
         )
+        .await
         .map_err(io::Error::other)?;
-        let options = HashMap::<&str, Value<'_>>::new();
-        match filesystem.call::<_, _, String>("Mount", &(options,)) {
+        let options = HashMap::<&str, Variant<'_>>::new();
+        match filesystem.call::<_, _, String>("Mount", &(options,)).await {
             Ok(path) => Ok(path.into()),
             Err(error) if authentication_dismissed(&error) => Err(io::Error::other(error)),
             Err(error) => {
                 // 设备可能刚被其他文件管理器挂载。
                 let paths = filesystem
                     .get_property::<Vec<Vec<u8>>>("MountPoints")
+                    .await
                     .unwrap_or_default();
                 paths
                     .into_iter()
@@ -268,32 +272,34 @@ mod linux {
 
     pub fn mount(source: &VolumeSource) -> io::Result<PathBuf> {
         match source {
-            VolumeSource::Block(device) => {
-                let connection = Connection::system().map_err(io::Error::other)?;
-                let object = resolve_device(&connection, device)?;
-                mount_object(&connection, object)
-            }
+            VolumeSource::Block(device) => block_on(async {
+                let connection = Connection::system().await.map_err(io::Error::other)?;
+                let object = resolve_device(&connection, device).await?;
+                mount_object(&connection, object).await
+            }),
             VolumeSource::Phone(uri) => phones::mount(uri),
         }
     }
 
     pub fn unmount(source: &VolumeSource) -> io::Result<()> {
         match source {
-            VolumeSource::Block(device) => {
-                let connection = Connection::system().map_err(io::Error::other)?;
-                let object = resolve_device(&connection, device)?;
+            VolumeSource::Block(device) => block_on(async {
+                let connection = Connection::system().await.map_err(io::Error::other)?;
+                let object = resolve_device(&connection, device).await?;
                 let filesystem = Proxy::new(
                     &connection,
                     UDISKS,
                     object,
                     "org.freedesktop.UDisks2.Filesystem",
                 )
+                .await
                 .map_err(io::Error::other)?;
-                let options = HashMap::<&str, Value<'_>>::new();
+                let options = HashMap::<&str, Variant<'_>>::new();
                 filesystem
                     .call("Unmount", &(options,))
+                    .await
                     .map_err(io::Error::other)
-            }
+            }),
             VolumeSource::Phone(uri) => phones::unmount(uri),
         }
     }
@@ -305,28 +311,41 @@ mod linux {
         let VolumeSource::Block(device) = source else {
             return Err(UnlockMountError::Unlock(io::ErrorKind::Unsupported.into()));
         };
+        block_on(unlock_device_and_mount(device, passphrase))
+    }
+
+    async fn unlock_device_and_mount(
+        device: &Path,
+        passphrase: &str,
+    ) -> Result<PathBuf, UnlockMountError> {
         let connection = Connection::system()
+            .await
             .map_err(io::Error::other)
             .map_err(UnlockMountError::Unlock)?;
-        let object = resolve_device(&connection, device).map_err(UnlockMountError::Unlock)?;
+        let object = resolve_device(&connection, device)
+            .await
+            .map_err(UnlockMountError::Unlock)?;
         let encrypted = Proxy::new(
             &connection,
             UDISKS,
             object,
             "org.freedesktop.UDisks2.Encrypted",
         )
+        .await
         .map_err(io::Error::other)
         .map_err(UnlockMountError::Unlock)?;
         let cleartext = encrypted
             .get_property::<OwnedObjectPath>("CleartextDevice")
+            .await
             .ok()
             .filter(|path| path.as_str() != "/");
         let unlocked = if let Some(cleartext) = cleartext {
             cleartext
         } else {
-            let options = HashMap::<&str, Value<'_>>::new();
+            let options = HashMap::<&str, Variant<'_>>::new();
             encrypted
                 .call("Unlock", &(passphrase, options))
+                .await
                 .map_err(|error| {
                     if authentication_dismissed(&error) {
                         return UnlockMountError::Unlock(io::Error::other(error));
@@ -343,7 +362,9 @@ mod linux {
                     UnlockMountError::Unlock(io::Error::other(message))
                 })?
         };
-        mount_object(&connection, unlocked).map_err(UnlockMountError::Mount)
+        mount_object(&connection, unlocked)
+            .await
+            .map_err(UnlockMountError::Mount)
     }
 
     #[cfg(test)]
@@ -352,16 +373,12 @@ mod linux {
 
         #[test]
         fn distinguishes_dismissed_authentication_from_denied_authorization() {
-            let call = zbus::Message::method_call("/", "Mount")
-                .unwrap()
-                .build(&())
-                .unwrap();
+            let call = zbus::Message::method_call("/", "Mount").build(&()).unwrap();
             for (name, dismissed) in [
                 ("org.freedesktop.UDisks2.Error.NotAuthorizedDismissed", true),
                 ("org.freedesktop.UDisks2.Error.NotAuthorized", false),
             ] {
                 let reply = zbus::Message::error(&call.header(), name)
-                    .unwrap()
                     .build(&"认证未完成")
                     .unwrap();
                 let error = io::Error::other(zbus::Error::from(reply));

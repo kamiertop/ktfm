@@ -18,6 +18,7 @@ pub async fn watch_volumes(changed: impl FnMut()) -> io::Result<()> {
     // 父进程死亡信号必须在子进程中、执行 GIO 前设置，Command 没有对应的安全接口。
     // SAFETY: fork 后只调用 Linux 的 prctl 和 getppid，捕获值为可复制的 PID，
     // 错误路径只转换操作系统错误码或 ErrorKind，不分配内存或获取锁。
+    #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
             process::set_parent_process_death_signal(Some(Signal::TERM))?;

@@ -5,8 +5,10 @@ use crate::style::{WINDOW_RESIZE_CORNER, WINDOW_RESIZE_EDGE};
 
 /// 构造覆盖内容边缘的透明缩放热区，按下后交给窗口系统处理拖拽。
 pub(in crate::app) fn handles() -> impl Iterator<Item = Div> {
-    use CursorStyle::*;
-    use ResizeEdge::*;
+    use CursorStyle::{
+        ResizeLeftRight, ResizeUpDown, ResizeUpLeftDownRight, ResizeUpRightDownLeft,
+    };
+    use ResizeEdge::{Bottom, BottomLeft, BottomRight, Left, Right, Top, TopLeft, TopRight};
 
     let corner = || div().size(WINDOW_RESIZE_CORNER);
     let horizontal = || {

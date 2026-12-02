@@ -74,7 +74,7 @@ impl Action for FileAction {
         "file_manager::FileAction"
     }
 
-    fn build(_: serde_json::Value) -> gpui_kit::Result<Box<dyn Action>> {
+    fn build(_: serde_json::Value) -> Result<Box<dyn Action>> {
         Err(anyhow::anyhow!("FileAction 不支持按名称构建"))
     }
 }
@@ -274,7 +274,7 @@ impl App {
         let clipboard = cx.global::<FileClipboard>();
         !clipboard.paths.is_empty()
             && !clipboard.pasting
-            && !self.file_job.is_some()
+            && self.file_job.is_none()
             && matches!(
                 self.panes[self.pane_target].browser.state,
                 DirectoryState::Ready(_)
@@ -622,7 +622,7 @@ impl App {
                             editor.input.update(cx, |input, cx| input.focus(window, cx));
                         } else {
                             this.panes[this.pane_target].browser.action_error =
-                                Some(format!("{} 项操作失败 · {error}", failure_count));
+                                Some(format!("{failure_count} 项操作失败 · {error}"));
                             if still_here {
                                 this.refresh_after_file_operation(None, cx);
                             }

@@ -3,6 +3,10 @@ name = "settings"
 version = "0.1.0"
 edition = "2024"
 
+# 继承根 Cargo.toml 的 [workspace.lints]。
+[lints]
+workspace = true
+
 [dependencies]
 directories.workspace = true
 serde.workspace = true

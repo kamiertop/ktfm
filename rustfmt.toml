@@ -1,0 +1,4 @@
+# 保持 rustfmt 默认风格，只固定版本与换行符，
+# 这样不经 cargo fmt、直接调用 rustfmt 时结果也一致。
+edition = "2024"
+newline_style = "Unix"

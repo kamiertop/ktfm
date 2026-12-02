@@ -1,7 +1,7 @@
 use settings::config::bookmark::BookmarkKind;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
@@ -402,7 +402,7 @@ fn volume_row(
             .flex_1()
             .min_w_0()
             .truncate()
-            .when(active, |name| name.font_semibold())
+            .when(active, StyledExt::font_semibold)
             .child(volume.label.clone()),
     )
     .when(operation.is_some(), |row| {

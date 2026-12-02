@@ -110,7 +110,7 @@ impl DirectoryWatch {
 
 /// 判断根目录下的任一相对路径段是否隐藏。
 pub fn hidden_under(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root).ok().is_some_and(|relative| {
+    path.strip_prefix(root).is_ok_and(|relative| {
         relative
             .components()
             .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))

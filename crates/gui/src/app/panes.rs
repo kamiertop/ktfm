@@ -591,7 +591,7 @@ impl App {
                         }
                     }))
             })
-            .when(!split, |pane| pane.flex_1())
+            .when(!split, Styled::flex_1)
             .on_drag_move::<TerminalResize>(cx.listener(move |app, event, window, cx| {
                 if app.panes[app.pane_target].id == id {
                     app.resize_embedded_terminal(event, window, cx);

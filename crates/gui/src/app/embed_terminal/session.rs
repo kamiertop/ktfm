@@ -73,7 +73,7 @@ impl Session {
     pub fn start(
         directory: Option<PathBuf>,
         cx: &mut Context<super::TerminalView>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self> {
         let options = tty::Options {
             working_directory: directory,
             shell: std::env::var("SHELL")
@@ -115,7 +115,7 @@ impl Session {
     fn launch(
         options: &tty::Options,
         cursor_shape: TerminalCursorShape,
-    ) -> anyhow::Result<(Self, async_channel::Receiver<Event>, Arc<AtomicBool>)> {
+    ) -> Result<(Self, async_channel::Receiver<Event>, Arc<AtomicBool>)> {
         let size = PtySize {
             columns: 80,
             rows: 16,
@@ -247,8 +247,8 @@ mod tests {
             let (mut session, events, _) =
                 Session::launch(&options, TerminalCursorShape::default()).unwrap();
             session.resize(PtySize {
-                rows,
                 columns,
+                rows,
                 ..session.size
             });
             session.write(format!("{text}\r"));

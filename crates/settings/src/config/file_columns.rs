@@ -69,6 +69,7 @@ impl Default for FileListColumns {
 
 impl FileListColumns {
     /// 补齐新增字段，保留用户顺序，并保证名称列始终显示在首位。
+    #[must_use]
     pub fn normalize(mut self) -> Self {
         let mut remaining = FileColumn::ALL.to_vec();
         self.columns.retain_mut(|setting| {
