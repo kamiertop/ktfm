@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::{ElementExt as _, StyledExt};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use settings::config::tab::Location;
@@ -78,7 +78,7 @@ impl App {
             .when(compact, |bar| {
                 bar.flex_col().items_stretch().px_1().gap(SCROLLBAR_HEIGHT)
             })
-            .when(editing && !compact, |bar| bar.items_start())
+            .when(editing && !compact, Styled::items_start)
             .border_b_1()
             .border_color(cx.theme().border)
             .child(path)
@@ -174,7 +174,7 @@ impl App {
                     .text_color(color)
                     .text_sm()
                     .whitespace_nowrap()
-                    .when(active, |segment| segment.font_semibold())
+                    .when(active, StyledExt::font_semibold)
                     .when_some(destination.filter(|_| !active), |segment, destination| {
                         segment
                             .role(Role::Link)

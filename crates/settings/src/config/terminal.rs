@@ -16,7 +16,7 @@ pub struct TerminalConfig {
     /// 快捷键打开的终端类型。
     pub mode: TerminalMode,
     /// 外部终端启动命令：程序名或绝对路径，可带参数
-    /// （如 "kitty --single-instance"）。字符串而非 PathBuf 以支持参数；
+    /// （如 "kitty --single-instance"）。字符串而非 `PathBuf` 以支持参数；
     /// 旧的纯路径值在 TOML 里本就是字符串，序列化格式双向兼容。
     /// 留空表示按候选列表自动探测。
     pub external_program: String,

@@ -84,7 +84,8 @@ impl ThumbnailCache {
             return None;
         }
         let uri = Url::from_file_path(path).ok()?;
-        let filename = format!("{:x}.png", Md5::digest(uri.as_str().as_bytes()));
+        let digest = u128::from_be_bytes(Md5::digest(uri.as_str().as_bytes()).into());
+        let filename = format!("{digest:032x}.png");
         Some(SourceThumbnail {
             path: path.to_owned(),
             uri,
@@ -166,12 +167,12 @@ impl ThumbnailCache {
 
     /// 只统计本应用写入的条目，供偏好设置展示用量。
     pub fn disk_usage(&self) -> io::Result<u64> {
-        Ok(self.our_entries()?.iter().map(|entry| entry.bytes).sum())
+        Ok(self.our_entries().iter().map(|entry| entry.bytes).sum())
     }
 
     /// 只删除本应用写入的条目。
     pub fn clear(&self) -> io::Result<u64> {
-        for entry in self.our_entries()? {
+        for entry in self.our_entries() {
             match fs::remove_file(&entry.path) {
                 Ok(()) => (),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -182,7 +183,7 @@ impl ThumbnailCache {
         Ok(0)
     }
 
-    fn our_entries(&self) -> io::Result<Vec<CacheEntry>> {
+    fn our_entries(&self) -> Vec<CacheEntry> {
         let mut dirs: Vec<PathBuf> = BUCKETS
             .iter()
             .map(|bucket| self.root.join(bucket))
@@ -217,7 +218,7 @@ impl ThumbnailCache {
                 }
             }
         }
-        Ok(entries)
+        entries
     }
 
     fn load_failure(&self, source: &SourceThumbnail) -> bool {
@@ -429,11 +430,20 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn cache_filename_preserves_the_full_lowercase_uri_digest() {
+        let cache = cache_at(Path::new("/tmp/ktfm-thumbnails"));
+        let source = cache
+            .source_with_metadata(Path::new("/tmp/ktfm-thumbnail-17.png"), UNIX_EPOCH, 0)
+            .unwrap();
+        assert_eq!(source.filename, "0b5ba413ea52bb78062b73ef5a906a77.png");
+    }
+
     // 复现应用真实链路：ffmpeg 实际输出的 PNG → save_thumbnail → 模拟重启后 load。
     // 同时覆盖 jpg：jpg/jpeg 按扩展名被 image2 解复用器认领，曾因白名单缺失而全部失败。
     #[test]
     fn round_trips_a_real_ffmpeg_thumbnail_across_restart() {
-        let ffmpeg = std::path::Path::new("/usr/bin/ffmpeg");
+        let ffmpeg = Path::new("/usr/bin/ffmpeg");
         let probe = std::process::Command::new(ffmpeg)
             .arg("-version")
             .stdout(std::process::Stdio::null())

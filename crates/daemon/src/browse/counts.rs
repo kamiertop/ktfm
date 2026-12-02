@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fs::Metadata;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -107,7 +108,7 @@ fn refresh_child_counts(
         let path = &snapshot.directory.entries[index].path;
         let metadata = std::fs::symlink_metadata(path)
             .ok()
-            .filter(|metadata| metadata.is_dir());
+            .filter(Metadata::is_dir);
         let modified = metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok());

@@ -82,10 +82,10 @@ pub fn split_command(line: &str) -> Option<(String, Vec<String>)> {
     Some((program, tokens.collect()))
 }
 
-/// 已知终端的"起始目录"参数映射。返回 None 的终端依赖 current_dir
+/// 已知终端的"起始目录"参数映射。返回 None 的终端依赖 `current_dir`
 /// 继承工作目录（gnome-terminal/kgx/xdg-terminal-exec 及未知程序）。
 /// 需要显式参数的原因：复用已有进程的终端（如 ghostty --single-instance）
-/// 收不到 current_dir，只能靠命令行参数传目录。
+/// 收不到 `current_dir`，只能靠命令行参数传目录。
 fn known_directory_args(program_name: &str, directory: &Path) -> Option<Vec<OsString>> {
     let joined = |flags: &[&str]| {
         flags
@@ -109,7 +109,7 @@ fn known_directory_args(program_name: &str, directory: &Path) -> Option<Vec<OsSt
     }
 }
 
-/// 在指定目录启动外部终端。program 支持带参数（由 split_command 拆分）；
+/// 在指定目录启动外部终端。program 支持带参数（由 `split_command` 拆分）；
 /// 留空则按候选列表自动探测。
 pub fn open_terminal(directory: &Path, program: &str) -> io::Result<std::process::Child> {
     use std::process::Stdio;
@@ -168,8 +168,7 @@ pub fn resolve_executable(token: &str) -> Option<PathBuf> {
     fn is_executable(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path)
-            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     fn is_executable(path: &Path) -> bool {
@@ -207,7 +206,7 @@ mod tests {
         );
         // 引号外的反斜杠转义，双引号内 \" 保留字面引号。
         assert_eq!(
-            split_command(r#"alacritty --working-directory /home/a\ b"#),
+            split_command(r"alacritty --working-directory /home/a\ b"),
             Some((
                 "alacritty".into(),
                 vec!["--working-directory".into(), "/home/a b".into(),]

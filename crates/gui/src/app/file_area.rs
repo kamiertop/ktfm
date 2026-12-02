@@ -5,7 +5,7 @@ use daemon::files::TransferMode;
 use daemon::job::JobKind;
 use gpui_kit::assets::IconName;
 
-use gpui_kit::base::{Disableable as _, ElementExt as _, Selectable as _};
+use gpui_kit::base::{Disableable as _, ElementExt, Selectable as _};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::popover::Popover;
@@ -464,7 +464,7 @@ impl App {
                     .pl_2()
                     .pr_5()
                     .py_1()
-                    .when(width < px(190.), |bar| bar.pr_2())
+                    .when(width < px(190.), Styled::pr_2)
                     .when(width < px(85.), |bar| bar.px(px(1.)).gap_0p5())
                     .border_t_1()
                     .border_color(border)
@@ -959,7 +959,7 @@ impl App {
                 .w(tile_width)
                 .flex_shrink_0()
                 .on_prepaint(self.pane().browser.record_selection_hitbox(index))
-                .when_some(rename_anchor, |entry, anchor| entry.on_prepaint(anchor))
+                .when_some(rename_anchor, ElementExt::on_prepaint)
                 .when_some(folder_drag, |entry, folder| {
                     entry.on_drag(folder, BookmarkDrag::preview)
                 })

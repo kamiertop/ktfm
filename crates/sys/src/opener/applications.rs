@@ -68,7 +68,7 @@ pub fn default_file_application(path: &Path) -> io::Result<Option<DefaultApplica
 pub fn applications_for(path: &Path) -> io::Result<OpenWithChoices> {
     let (is_directory, content_type) = target_content_type(path)?;
     let default = gio::AppInfo::default_for_type(&content_type, false);
-    let default_id = default.as_ref().and_then(|app| app.id());
+    let default_id = default.as_ref().and_then(AppInfoExt::id);
     let mut seen = HashSet::new();
     let mut to_choice = |app: gio::AppInfo| {
         let id = app.id()?;
@@ -80,8 +80,7 @@ pub fn applications_for(path: &Path) -> io::Result<OpenWithChoices> {
         let icon_names = icon
             .as_ref()
             .and_then(|icon| icon.downcast_ref::<gio::ThemedIcon>())
-            .map(|icon| icon.names().iter().map(ToString::to_string).collect())
-            .unwrap_or_default();
+            .map_or_default(|icon| icon.names().iter().map(ToString::to_string).collect());
         let icon_file = icon
             .as_ref()
             .and_then(|icon| icon.downcast_ref::<gio::FileIcon>())
@@ -116,10 +115,12 @@ pub fn applications_for(path: &Path) -> io::Result<OpenWithChoices> {
     })
 }
 
-/// 通过桌面应用注册项启动，文件路径作为独立的 GFile 传给应用。
+/// 通过桌面应用注册项启动，文件路径作为独立的 `GFile` 传给应用。
 pub fn open_with(path: &Path, application_id: &str) -> io::Result<()> {
     std::fs::metadata(path)?;
-    let app = gio::DesktopAppInfo::new(application_id)
+    let app = gio::AppInfo::all()
+        .into_iter()
+        .find(|app| app.id().as_deref() == Some(application_id))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "此应用已不可用"))?;
     app.launch(&[gio::File::for_path(path)], gio::AppLaunchContext::NONE)
         .map_err(io::Error::other)
@@ -137,6 +138,7 @@ mod tests {
     fn default_open_uses_the_desktop_association() -> io::Result<()> {
         const FIXTURE: &str = "KTFM_TEST_GIO_DEFAULT_APPLICATION";
         const APP_ID: &str = "io.github.kamiertop.ktfm.Test.desktop";
+        const HIDDEN_APP_ID: &str = "io.github.kamiertop.ktfm.TestNoDisplay.desktop";
         if let Some(root) = std::env::var_os(FIXTURE) {
             let root = PathBuf::from(root);
             let file = root.join("含 空格's filename.txt");
@@ -144,13 +146,29 @@ mod tests {
             assert_eq!(application.id, APP_ID);
             assert_eq!(application.name, "Ktfm Test Runner");
             assert!(applications_for(&file)?.applications[0].is_default);
-            super::super::open(&file)?;
-            let started = Instant::now();
             let invocation = root.join("invocation");
-            while !invocation.exists() && started.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(10));
+            for (application_id, label) in [(None, "default"), (Some(HIDDEN_APP_ID), "explicit")] {
+                if let Some(application_id) = application_id {
+                    open_with(&file, application_id)?;
+                } else {
+                    super::super::open(&file)?;
+                }
+                let started = Instant::now();
+                while !invocation.exists() && started.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(
+                    fs::read_to_string(&invocation)?,
+                    format!("{label}\n{}", file.display())
+                );
+                fs::remove_file(&invocation)?;
             }
-            assert_eq!(fs::read_to_string(invocation)?, file.to_string_lossy());
+            assert_eq!(
+                open_with(&file, "io.github.kamiertop.ktfm.Missing.desktop")
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotFound
+            );
             return Ok(());
         }
 
@@ -161,13 +179,20 @@ mod tests {
         let runner = root.path().join("test-runner");
         fs::write(
             &runner,
-            "#!/bin/sh\nprintf '%s' \"$1\" > \"$(dirname \"$0\")/invocation.tmp\"\nmv -- \"$(dirname \"$0\")/invocation.tmp\" \"$(dirname \"$0\")/invocation\"\n",
+            "#!/bin/sh\nprintf '%s\\n%s' \"$1\" \"$2\" > \"$(dirname \"$0\")/invocation.tmp\"\nmv -- \"$(dirname \"$0\")/invocation.tmp\" \"$(dirname \"$0\")/invocation\"\n",
         )?;
         fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
         fs::write(
             apps.join(APP_ID),
             format!(
-                "[Desktop Entry]\nType=Application\nName=Ktfm Test Runner\nExec=\"{}\" %f\nMimeType=text/plain;\n",
+                "[Desktop Entry]\nType=Application\nName=Ktfm Test Runner\nExec=\"{}\" default %f\nMimeType=text/plain;\n",
+                runner.display()
+            ),
+        )?;
+        fs::write(
+            apps.join(HIDDEN_APP_ID),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Ktfm Hidden Test Runner\nNoDisplay=true\nExec=\"{}\" explicit %f\n",
                 runner.display()
             ),
         )?;
@@ -199,7 +224,7 @@ mod tests {
     fn looks_up_files_and_directory_symlinks_by_their_actual_type() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let file = root.path().join("note.txt");
-        std::fs::write(&file, b"plain text")?;
+        fs::write(&file, b"plain text")?;
         let link = root.path().join("folder-link");
         std::os::unix::fs::symlink(root.path(), &link)?;
 

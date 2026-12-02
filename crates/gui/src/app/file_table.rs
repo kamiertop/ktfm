@@ -4,7 +4,7 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use daemon::browse::{FileSort, SortColumn, SortDirection};
 use daemon::files::TransferMode;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable as _, ElementExt as _};
+use gpui_kit::base::{Disableable as _, ElementExt};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::scroll::Scrollbar;
@@ -216,26 +216,29 @@ impl FileTableDelegate {
     }
 
     fn column_width(&self, setting: FileColumnSetting) -> Pixels {
-        setting.width.map(px).unwrap_or_else(|| {
-            let (_, minimum) = column_key_and_width(setting.column);
-            if setting.column != FileColumn::Name {
-                return minimum;
-            }
-            let other_columns: Pixels = self.columns[1..]
-                .iter()
-                .map(|setting| {
-                    setting
-                        .width
-                        .map_or_else(|| column_key_and_width(setting.column).1, px)
-                })
-                .sum();
-            (self.viewport_width
-                - other_columns
-                - TABLE_END_PADDING
-                - RIGHT_CLICK_WIDTH
-                - SCROLLBAR_WIDTH)
-                .clamp(minimum, px(FileColumn::MAX_WIDTH))
-        })
+        setting.width.map_or_else(
+            || {
+                let (_, minimum) = column_key_and_width(setting.column);
+                if setting.column != FileColumn::Name {
+                    return minimum;
+                }
+                let other_columns: Pixels = self.columns[1..]
+                    .iter()
+                    .map(|setting| {
+                        setting
+                            .width
+                            .map_or_else(|| column_key_and_width(setting.column).1, px)
+                    })
+                    .sum();
+                (self.viewport_width
+                    - other_columns
+                    - TABLE_END_PADDING
+                    - RIGHT_CLICK_WIDTH
+                    - SCROLLBAR_WIDTH)
+                    .clamp(minimum, px(FileColumn::MAX_WIDTH))
+            },
+            px,
+        )
     }
 
     fn row<'a>(
@@ -270,6 +273,29 @@ impl TableDelegate for FileTableDelegate {
         column_definition(setting, self.column_width(setting), self.sort)
     }
 
+    fn perform_sort(
+        &mut self,
+        column: usize,
+        direction: ColumnSort,
+        window: &mut Window,
+        cx: &mut Context<FileTable>,
+    ) {
+        let owner = self.owner.clone();
+        let pane_id = self.pane_id;
+        let column = sort_column(self.columns[column].column);
+        let sort = match direction {
+            ColumnSort::Default => FileSort::default(),
+            ColumnSort::Ascending => FileSort::new(column, SortDirection::Ascending),
+            ColumnSort::Descending => FileSort::new(column, SortDirection::Descending),
+        };
+        self.sort = sort;
+        window.defer(cx, move |_, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                app.with_pane(pane_id, |app| app.sort_directory(sort, cx));
+            });
+        });
+    }
+
     fn render_th(
         &mut self,
         index: usize,
@@ -294,52 +320,6 @@ impl TableDelegate for FileTableDelegate {
                 theme.muted_foreground
             })
             .child(column_label(column))
-    }
-
-    fn perform_sort(
-        &mut self,
-        column: usize,
-        direction: ColumnSort,
-        window: &mut Window,
-        cx: &mut Context<FileTable>,
-    ) {
-        let owner = self.owner.clone();
-        let pane_id = self.pane_id;
-        let column = sort_column(self.columns[column].column);
-        let sort = match direction {
-            ColumnSort::Default => FileSort::default(),
-            ColumnSort::Ascending => FileSort::new(column, SortDirection::Ascending),
-            ColumnSort::Descending => FileSort::new(column, SortDirection::Descending),
-        };
-        self.sort = sort;
-        window.defer(cx, move |_, cx| {
-            let _ = owner.update(cx, |app, cx| {
-                app.with_pane(pane_id, |app| app.sort_directory(sort, cx));
-            });
-        });
-    }
-
-    fn visible_rows_changed(
-        &mut self,
-        rows: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<FileTable>,
-    ) {
-        if self.sort.by_size()
-            || !self
-                .columns
-                .iter()
-                .any(|column| column.column == FileColumn::Size)
-        {
-            return;
-        }
-        let owner = self.owner.clone();
-        let pane_id = self.pane_id;
-        window.defer(cx, move |_, cx| {
-            let _ = owner.update(cx, |app, cx| {
-                app.with_pane(pane_id, |app| app.update_child_count_scope(rows, true, cx));
-            });
-        });
     }
 
     fn render_tr(
@@ -464,7 +444,7 @@ impl TableDelegate for FileTableDelegate {
                 )
                 .when_some(
                     owner.read(cx).file_rename_anchor(self.pane_id, &path),
-                    |name, anchor| name.on_prepaint(anchor),
+                    ElementExt::on_prepaint,
                 );
             cell.gap_2()
                 .child(
@@ -503,14 +483,6 @@ impl TableDelegate for FileTableDelegate {
         ))
     }
 
-    fn render_last_empty_col(
-        &mut self,
-        _: &mut Window,
-        _: &mut Context<FileTable>,
-    ) -> impl IntoElement {
-        div().w(TABLE_END_PADDING).h_full().flex_shrink_0()
-    }
-
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<FileTable>) -> impl IntoElement {
         let owner = self.owner.clone();
         let pane_id = self.pane_id;
@@ -522,6 +494,37 @@ impl TableDelegate for FileTableDelegate {
             .text_color(cx.theme().muted_foreground)
             .children(self.empty_message.clone())
             .context_menu(file_list_background_menu(owner, pane_id))
+    }
+
+    fn render_last_empty_col(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<FileTable>,
+    ) -> impl IntoElement {
+        div().w(TABLE_END_PADDING).h_full().flex_shrink_0()
+    }
+
+    fn visible_rows_changed(
+        &mut self,
+        rows: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<FileTable>,
+    ) {
+        if self.sort.by_size()
+            || !self
+                .columns
+                .iter()
+                .any(|column| column.column == FileColumn::Size)
+        {
+            return;
+        }
+        let owner = self.owner.clone();
+        let pane_id = self.pane_id;
+        window.defer(cx, move |_, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                app.with_pane(pane_id, |app| app.update_child_count_scope(rows, true, cx));
+            });
+        });
     }
 }
 

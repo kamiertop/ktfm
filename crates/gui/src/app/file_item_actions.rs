@@ -326,17 +326,17 @@ fn default_open_menu_item(
     owner: &WeakEntity<App>,
     target: &FileMenuTarget,
     kind: EntryKind,
-    _cx: &mut Context<PopupMenu>,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] cx: &mut Context<PopupMenu>,
 ) -> PopupMenuItem {
     #[cfg(target_os = "linux")]
     if kind != EntryKind::Directory
         && let Some(path) = target.path.clone()
     {
-        let state = _cx.new(|_| DefaultOpenLabel { application: None });
+        let state = cx.new(|_| DefaultOpenLabel { application: None });
         let query =
-            _cx.background_spawn(async move { sys::opener::default_file_application(&path) });
+            cx.background_spawn(async move { sys::opener::default_file_application(&path) });
         let label = state.clone();
-        state.update(_cx, |_, cx| {
+        state.update(cx, |_, cx| {
             cx.spawn(async move |label, cx| {
                 if let Ok(Some(application)) = query.await {
                     let _ = label.update(cx, |label, cx| {

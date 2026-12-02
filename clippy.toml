@@ -1,0 +1,4 @@
+# clippy 的行为配置；lint 级别本身在根 Cargo.toml 的 [workspace.lints] 里。
+# 测试里的 panic!/println! 是正常的断言与诊断输出，不按生产代码处理。
+allow-panic-in-tests = true
+allow-print-in-tests = true

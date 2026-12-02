@@ -5,7 +5,7 @@
 //! 新增可配置快捷键只需给 [`settings::config::shortcuts::ShortcutConfig`]
 //! 加一个字段，再在这里加一行。
 //!
-//! 键盘输入统一走 GPUI 的「键绑定 → 动作 → on_action」管线，不再在
+//! 键盘输入统一走 GPUI 的「键绑定 → 动作 → `on_action`」管线，不再在
 //! `on_key_down` 里逐键嗅探；内嵌终端的剪贴板键也一样，只是动作由
 //! 终端视图自己处理（见 `ShortcutScope::Terminal`）。
 
@@ -338,7 +338,7 @@ fn load_binding(
     value: &str,
     action: Box<dyn Action>,
     scope: ShortcutScope,
-    cx: &gpui_kit::App,
+    cx: &App,
 ) -> Option<KeyBinding> {
     if value.trim().is_empty() {
         return None;

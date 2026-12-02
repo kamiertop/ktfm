@@ -3,9 +3,13 @@ name = "gui"
 version = "0.1.0"
 edition = "2024"
 
+# 继承根 Cargo.toml 的 [workspace.lints]。
+[lints]
+workspace = true
+
 [dependencies]
 zeroize = "1.9"
-gpui-kit = "0.10.0"
+gpui-kit = "0.12.0"
 anyhow.workspace = true
 async-channel = "2.5"
 futures-lite.workspace = true

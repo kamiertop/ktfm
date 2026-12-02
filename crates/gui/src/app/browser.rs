@@ -451,7 +451,7 @@ impl Browser {
         self.selection.paths = paths;
     }
 
-    fn select_entry(&mut self, index: usize, modifiers: gpui_kit::Modifiers) {
+    fn select_entry(&mut self, index: usize, modifiers: Modifiers) {
         let Some(path) = self.entry(index).map(|entry| entry.path.clone()) else {
             return;
         };
@@ -547,7 +547,7 @@ impl Browser {
         {
             return false;
         }
-        self.select_entry(index, gpui_kit::Modifiers::default());
+        self.select_entry(index, Modifiers::default());
         true
     }
 
@@ -1430,7 +1430,7 @@ impl App {
         &mut self,
         index: usize,
         click_count: usize,
-        modifiers: gpui_kit::Modifiers,
+        modifiers: Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1549,7 +1549,7 @@ mod tests {
                 access: None,
             })
             .collect();
-        browser.state = super::DirectoryState::Ready(
+        browser.state = DirectoryState::Ready(
             super::DirectorySnapshot::new(Directory {
                 entries,
                 read_errors: 0,
@@ -1704,10 +1704,7 @@ mod tests {
             },
         );
         assert_eq!(selected_names(&browser), ["0", "5", "8"]);
-        assert_eq!(
-            browser.visible_position(std::path::Path::new("/0")),
-            Some(1)
-        );
+        assert_eq!(browser.visible_position(Path::new("/0")), Some(1));
     }
 
     #[test]
@@ -1835,10 +1832,7 @@ mod tests {
 
         assert!(browser.select_for_context_menu(8));
         assert_eq!(selected_names(&browser), ["8"]);
-        assert_eq!(
-            browser.selection.anchor.as_deref(),
-            Some(std::path::Path::new("/8"))
-        );
+        assert_eq!(browser.selection.anchor.as_deref(), Some(Path::new("/8")));
     }
 
     #[test]
@@ -1858,7 +1852,7 @@ mod tests {
                 access: None,
             })
             .collect();
-        browser.state = super::DirectoryState::Ready(
+        browser.state = DirectoryState::Ready(
             super::DirectorySnapshot::new(Directory {
                 entries,
                 read_errors: 0,
@@ -1869,18 +1863,9 @@ mod tests {
         browser.prune_selection(false);
 
         assert_eq!(selected_names(&browser), ["8", "2", "0"]);
-        assert_eq!(
-            browser.selection.anchor.as_deref(),
-            Some(std::path::Path::new("/0"))
-        );
-        assert_eq!(
-            browser.visible_entry_index(std::path::Path::new("/8")),
-            Some(0)
-        );
-        assert_eq!(
-            browser.visible_entry_index(std::path::Path::new("/5")),
-            None
-        );
+        assert_eq!(browser.selection.anchor.as_deref(), Some(Path::new("/0")));
+        assert_eq!(browser.visible_entry_index(Path::new("/8")), Some(0));
+        assert_eq!(browser.visible_entry_index(Path::new("/5")), None);
         browser.restore_scroll(&super::ScrollAnchor {
             path: "/0".into(),
             position: 0,

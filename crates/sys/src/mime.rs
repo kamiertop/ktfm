@@ -19,13 +19,12 @@ mod desktop {
             .get_mime_types_from_file_name(&name.to_string_lossy())
             .into_iter()
             .next()
-            .map(|mime| {
+            .map_or_default(|mime| {
                 (
                     Some(mime.essence_str().to_owned()),
                     database.lookup_icon_names(&mime),
                 )
             })
-            .unwrap_or_default()
     }
 
     fn theme_from_ini(path: &Path, section: &str, key: &str) -> Option<String> {

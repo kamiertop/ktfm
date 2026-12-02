@@ -1,6 +1,9 @@
-//! cargo bench -p daemon --bench file_sort --offline
+//! `cargo bench -p daemon --bench file_sort --offline`
 //! 在命令行传入平铺目录的绝对路径，可分别测量读取、筛选和排序。
 //! 排序计时排除目录读取、输入复制和结果校验。
+//
+// harness = false 的基准自己打印结果，参数错误直接 panic。
+#![allow(clippy::print_stdout, clippy::panic)]
 
 use std::collections::HashMap;
 use std::hint;

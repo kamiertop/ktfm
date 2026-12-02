@@ -71,7 +71,7 @@ impl ThumbnailKey {
     }
 
     fn is_current(&self) -> bool {
-        std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
+        fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
             metadata.is_file()
                 && metadata.len() == self.size
                 && metadata.modified().ok() == Some(self.modified)

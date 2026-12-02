@@ -29,14 +29,6 @@ pub(super) fn file_menu_trigger(
 
 struct FileMenuTrigger(AnyElement);
 
-impl IntoElement for FileMenuTrigger {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FileMenuTrigger {
     type RequestLayoutState = ();
     type PrepaintState = ();

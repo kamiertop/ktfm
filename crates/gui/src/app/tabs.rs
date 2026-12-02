@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::App;
 use super::browser::{ScrollAnchor, TabBrowseState};
+use super::embed_terminal::TabTerminal;
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
 use crate::components::{icon_button, truncated_text, with_tooltip};
@@ -34,7 +35,7 @@ impl HistoryEntry {
 
 pub(super) struct BrowserTab {
     pub(super) id: Uuid,
-    pub(super) terminal: super::embed_terminal::TabTerminal,
+    pub(super) terminal: TabTerminal,
     browse_state: Option<TabBrowseState>,
     history: Vec<HistoryEntry>,
     index: usize,
@@ -44,7 +45,7 @@ impl BrowserTab {
     pub(super) fn new(id: Uuid, location: Option<Location>) -> Self {
         Self {
             id,
-            terminal: Default::default(),
+            terminal: TabTerminal::default(),
             browse_state: None,
             history: location.into_iter().map(HistoryEntry::new).collect(),
             index: 0,

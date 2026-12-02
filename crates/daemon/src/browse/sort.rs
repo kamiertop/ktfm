@@ -44,7 +44,7 @@ impl FileSort {
         matches!(self.0, Some((SortColumn::Size, _)))
     }
 
-    /// 当前使用串行排序。file_sort 基准中，千级目录串行更快；
+    /// 当前使用串行排序。`file_sort` 基准中，千级目录串行更快；
     /// 约 9.5 万项时，Rayon 四线程的大小和类型排序约快 2.3、3.3 倍，
     /// 已排好的名称几乎无收益。后续评估并行时按列和规模选择。
     pub fn order(

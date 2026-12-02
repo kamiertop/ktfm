@@ -286,7 +286,7 @@ mod tests {
         toml::from_str::<AppConfig>(&content).expect("默认配置内容必须是合法 TOML 且能解析");
         let leftovers = fs::read_dir(&dir)
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .count();
         assert_eq!(leftovers, 0, "不应残留临时文件");

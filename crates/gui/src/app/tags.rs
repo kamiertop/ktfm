@@ -495,7 +495,7 @@ impl App {
                         let active = selected.is_some_and(|selected| {
                             u32::from_be_bytes([0, selected.r, selected.g, selected.b]) == color
                         });
-                        let swatch = Button::new(("tag-color", color as u64))
+                        let swatch = Button::new(("tag-color", u64::from(color)))
                             .with_variant(ButtonVariant::Custom(ButtonCustomVariant::new(cx)))
                             .w(px(30.))
                             .h(px(30.))
@@ -521,7 +521,7 @@ impl App {
                                 this.set_tag_editor_color(hex.clone(), window, cx);
                             }));
                         div()
-                            .id(("tag-color-ring", color as u64))
+                            .id(("tag-color-ring", u64::from(color)))
                             .rounded_full()
                             .border_1()
                             .border_color(if active { ring } else { transparent_black() })

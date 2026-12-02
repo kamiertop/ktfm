@@ -108,6 +108,8 @@ impl PreferenceValues {
     /// 只写草稿与基线的差异：保存前其他进程写入的新值不会被打开
     /// 设置窗口时的旧快照覆盖。快捷键逐字段比较由 `SHORTCUTS`
     /// 注册表驱动，新增字段无需改这里。
+    // 草稿与基线都是从同一份配置读出的精确值，这里就是按位比较判断字段是否改过。
+    #[allow(clippy::float_cmp)]
     fn merge_into(self, baseline: Self, config: &mut AppConfig) {
         if self.theme != baseline.theme {
             config.general.theme = self.theme;
@@ -211,7 +213,7 @@ impl App {
         let baseline = PreferenceValues::from(&cx.global::<ActivePreferences>().0);
         let options = WindowOptions {
             app_id: Some(APP_ID.into()),
-            window_bounds: Some(WindowBounds::centered(size(px(820.), px(580.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(820.), px(580.)), cx)),
             window_min_size: Some(size(px(640.), px(460.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ktfm — 偏好设置".into()),
@@ -590,7 +592,7 @@ impl Preferences {
         if self.recording.is_none() && !self.search_capture {
             return;
         }
-        let labels = held_modifier_labels(&event.modifiers);
+        let labels = held_modifier_labels(event.modifiers);
         if self.held_modifiers != labels {
             self.held_modifiers = labels;
             cx.notify();
@@ -729,9 +731,8 @@ impl Preferences {
                                     draft.terminal.external_program = quote_program_path(path)
                                 });
                                 return;
-                            } else {
-                                this.error = Some("程序路径无法转换为文本".into());
                             }
+                            this.error = Some("程序路径无法转换为文本".into());
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -1130,7 +1131,7 @@ impl Preferences {
         let program_path = sys::opener::split_command(program).map(|(name, _)| name);
         let modes = preference_segments(
             cx,
-            [
+            vec![
                 preference_choice("automatic-terminal-program", "自动探测", automatic, cx)
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1650,8 +1651,7 @@ fn display_key_name(key: &str) -> String {
             let mut chars = other.chars();
             chars
                 .next()
-                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default()
+                .map_or_default(|first| first.to_uppercase().collect::<String>() + chars.as_str())
         }
     }
 }
@@ -1716,7 +1716,7 @@ fn is_function_key(key: &str) -> bool {
 }
 
 /// 按住修饰键的展示顺序，与键帽一致：修饰键在前。
-fn held_modifier_labels(modifiers: &Modifiers) -> Vec<&'static str> {
+fn held_modifier_labels(modifiers: Modifiers) -> Vec<&'static str> {
     let mut labels = Vec::new();
     if modifiers.control {
         labels.push("Ctrl");
@@ -1740,7 +1740,7 @@ fn held_modifier_labels(modifiers: &Modifiers) -> Vec<&'static str> {
 /// 名称或当前按键包含搜索词即命中；无搜索词时全部命中。
 fn shortcut_matches(
     entry: &super::keymap::ShortcutEntry,
-    shortcuts: &settings::config::shortcuts::ShortcutConfig,
+    shortcuts: &ShortcutConfig,
     query: Option<&str>,
 ) -> bool {
     let Some(query) = query else {
@@ -1819,8 +1819,8 @@ mod tests {
         } else {
             &["Ctrl", "Shift", "Super"]
         };
-        assert_eq!(super::held_modifier_labels(&modifiers), expected);
-        assert!(super::held_modifier_labels(&Modifiers::default()).is_empty());
+        assert_eq!(super::held_modifier_labels(modifiers), expected);
+        assert!(super::held_modifier_labels(Modifiers::default()).is_empty());
     }
 
     #[test]

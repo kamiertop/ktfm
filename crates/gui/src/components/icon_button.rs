@@ -12,10 +12,7 @@ pub fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> But
         .accessibility_label(label)
 }
 
-pub fn with_tooltip(
-    button: Button,
-    label: impl Into<gpui_kit::SharedString>,
-) -> impl gpui_kit::IntoElement {
+pub fn with_tooltip(button: Button, label: impl Into<gpui_kit::SharedString>) -> impl IntoElement {
     let label = label.into();
     div()
         .id(label.clone())
@@ -29,23 +26,19 @@ pub fn with_anchored_tooltip(
     id: &'static str,
     button: Button,
     label: &'static str,
-) -> impl gpui_kit::IntoElement {
+) -> impl IntoElement {
     AnchoredTooltipButton { id, button, label }
 }
 
-#[derive(gpui_kit::IntoElement)]
+#[derive(IntoElement)]
 struct AnchoredTooltipButton {
     id: &'static str,
     button: Button,
     label: &'static str,
 }
 
-impl gpui_kit::RenderOnce for AnchoredTooltipButton {
-    fn render(
-        self,
-        window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::App,
-    ) -> impl gpui_kit::IntoElement {
+impl RenderOnce for AnchoredTooltipButton {
+    fn render(self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> impl IntoElement {
         use std::cell::Cell;
         use std::rc::Rc;
 
@@ -79,7 +72,7 @@ impl gpui_kit::RenderOnce for AnchoredTooltipButton {
                 });
             })
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                press_overlay.update(cx, |overlay, cx| overlay.hide(cx));
+                press_overlay.update(cx, TooltipOverlay::hide);
             })
             .child(self.button)
             .child(div().absolute().child(overlay))

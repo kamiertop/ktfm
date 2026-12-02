@@ -6,11 +6,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use settings::config::AppConfig;
 use settings::config::bookmark::{BookmarkKind, Bookmarks};
+use settings::config::shortcuts::ShortcutConfig;
 use settings::config::tab::{Location, SplitLayout};
 use settings::config::workspace::Workspace;
 
 use super::bookmarks::{BookmarkProperties, BookmarkRename};
-use super::browser::FileSelectionDirection;
+use super::browser::{FileSelectionDirection, RecentDirectories};
 use super::file_operations::{FileAction, FileClipboard, FileJobs, FileNameEditor, FileProperties};
 use super::io_queue::IoQueue;
 use super::keymap;
@@ -36,7 +37,7 @@ use settings::config::view::ViewMode;
 pub struct App {
     pub(super) panes: Vec<BrowserPane>,
     pub(super) thumbnails: Thumbnails,
-    pub(super) recent_directories: super::browser::RecentDirectories,
+    pub(super) recent_directories: RecentDirectories,
     pub(super) pane_target: usize,
     pub(super) active_pane: usize,
     pub(super) pane_layout: PaneLayout,
@@ -141,7 +142,7 @@ impl App {
             if let Err(error) = keymap::bind_all(&config.shortcuts, cx) {
                 // 键位无效时退回默认配置，保证窗口按键始终可用。
                 tracing::warn!(%error, "无法加载快捷键");
-                config.shortcuts = Default::default();
+                config.shortcuts = ShortcutConfig::default();
                 let _ = keymap::bind_all(&config.shortcuts, cx);
             }
             apply_theme(config.general.theme, window.appearance(), cx);
@@ -246,7 +247,7 @@ impl App {
             open_with: None,
             panes: vec![pane],
             thumbnails: Thumbnails::new(),
-            recent_directories: Default::default(),
+            recent_directories: RecentDirectories::default(),
             pane_target: 0,
             active_pane: 0,
             pane_layout: PaneLayout::default(),

@@ -26,6 +26,8 @@ pub(crate) struct AccessReader {
 
 impl AccessReader {
     #[cfg(unix)]
+    // 与非 Unix 平台返回 `None` 的实现保持同一签名。
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn read(&mut self, metadata: &Metadata) -> Option<EntryAccess> {
         let uid = metadata.uid();
         let gid = metadata.gid();
