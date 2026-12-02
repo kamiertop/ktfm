@@ -188,6 +188,10 @@ impl App {
     }
 
     pub(super) fn pane_changes_allowed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.open_with.is_some() {
+            return false;
+        }
         self.file_name_editor.is_none()
             && self.file_properties.is_none()
             && self.tag_editor.is_none()

@@ -21,6 +21,7 @@ pub enum FileJob {
         sources: Arc<[PathBuf]>,
         directory: PathBuf,
         mode: TransferMode,
+        duplicate_on_same_directory_paste: bool,
     },
     Trash(Vec<PathBuf>),
 }
@@ -78,12 +79,27 @@ impl FileJob {
                 sources,
                 directory,
                 mode,
+                duplicate_on_same_directory_paste,
             } => sources
                 .iter()
-                .map(|source| ItemResult {
-                    result: files::transfer(source, &directory, mode),
-                    source: Some(source.clone()),
-                    target: source.file_name().map(|name| directory.join(name)),
+                .map(|source| {
+                    let (result, target) = match files::transfer(
+                        source,
+                        &directory,
+                        mode,
+                        duplicate_on_same_directory_paste,
+                    ) {
+                        Ok(target) => (Ok(()), target),
+                        Err(error) => (
+                            Err(error),
+                            source.file_name().map(|name| directory.join(name)),
+                        ),
+                    };
+                    ItemResult {
+                        result,
+                        source: Some(source.clone()),
+                        target,
+                    }
                 })
                 .collect(),
             Self::Trash(paths) => paths
@@ -104,6 +120,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn copy_in_place_keeps_the_extension_and_reports_each_duplicate() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("报告.txt");
+        std::fs::write(&source, "原文件")?;
+
+        for name in ["报告（副本）.txt", "报告（副本 2）.txt"] {
+            let outcome = FileJob::Transfer {
+                sources: [source.clone()].into(),
+                directory: root.path().to_owned(),
+                mode: TransferMode::Copy,
+                duplicate_on_same_directory_paste: true,
+            }
+            .run();
+            let item = outcome.items.into_iter().next().unwrap();
+            item.result?;
+            let target = root.path().join(name);
+            assert_eq!(item.target.as_ref(), Some(&target));
+            assert_eq!(std::fs::read_to_string(target)?, "原文件");
+        }
+        assert_eq!(std::fs::read_to_string(source)?, "原文件");
+        Ok(())
+    }
+
+    #[test]
+    fn copy_can_skip_items_already_in_the_destination() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("destination");
+        std::fs::create_dir(&directory)?;
+        let already_there = directory.join("original.txt");
+        let outside = root.path().join("outside.txt");
+        std::fs::write(&already_there, "原文件")?;
+        std::fs::write(&outside, "来自其他目录")?;
+
+        let outcome = FileJob::Transfer {
+            sources: [already_there.clone(), outside].into(),
+            directory: directory.clone(),
+            mode: TransferMode::Copy,
+            duplicate_on_same_directory_paste: false,
+        }
+        .run();
+
+        let [skipped, copied] = outcome.items.as_slice() else {
+            panic!("每个源路径都应该有执行结果");
+        };
+        assert!(skipped.result.is_ok());
+        assert!(skipped.target.is_none());
+        assert_eq!(std::fs::read_to_string(already_there)?, "原文件");
+        assert!(!directory.join("original（副本）.txt").exists());
+        assert!(copied.result.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(directory.join("outside.txt"))?,
+            "来自其他目录"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn cut_reports_each_source_and_preserves_existing_targets() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("destination");
@@ -119,6 +192,7 @@ mod tests {
             sources: [blocked.clone(), moved.clone()].into(),
             directory: directory.clone(),
             mode: TransferMode::Move,
+            duplicate_on_same_directory_paste: true,
         }
         .run();
 

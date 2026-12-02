@@ -3,8 +3,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+mod applications;
+#[cfg(target_os = "linux")]
+pub use applications::{
+    ApplicationChoice, DefaultApplication, OpenWithChoices, applications_for,
+    default_file_application, open_with,
+};
+
 /// 使用系统默认应用打开文件。调用方应在后台执行。
 pub fn open(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(application) = default_file_application(path)? {
+        return open_with(path, &application.id);
+    }
+
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(unix) {

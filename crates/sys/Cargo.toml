@@ -11,6 +11,7 @@ serde_json = "1"
 async-process = "2.5"
 directories.workspace = true
 freedesktop-icons = "0.4"
+gio = "0.20"
 md-5 = "0.10"
 png = "0.18"
 futures-lite.workspace = true

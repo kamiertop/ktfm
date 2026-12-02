@@ -1,5 +1,6 @@
 //! 在后台执行本地文件操作，目标同名时保留原有文件。
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
@@ -63,52 +64,128 @@ fn rename_without_replace(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// 将源项目传输到指定目录，保留原有的同名文件。移动时保留符号链接本身。
-pub fn transfer(source: &Path, directory: &Path, mode: TransferMode) -> io::Result<()> {
+/// 将源项目传输到指定目录并返回实际目标。跳过同目录复制时返回空目标。
+pub fn transfer(
+    source: &Path,
+    directory: &Path,
+    mode: TransferMode,
+    duplicate_on_same_directory_paste: bool,
+) -> io::Result<Option<PathBuf>> {
     let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let directory = directory.canonicalize()?;
+    let resolved_directory = directory.canonicalize()?;
     let metadata = fs::symlink_metadata(source)?;
-    if metadata.is_dir() && directory.starts_with(source.canonicalize()?) {
+    if metadata.is_dir() && resolved_directory.starts_with(source.canonicalize()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "不能将目录放入自身或子目录",
         ));
     }
-    let target = directory.join(name);
+    let source_parent = source
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let same_directory = source_parent.canonicalize()? == resolved_directory;
+    let target = resolved_directory.join(name);
     if mode == TransferMode::Move {
-        if source
-            .parent()
-            .map(Path::canonicalize)
-            .transpose()?
-            .as_deref()
-            == Some(&directory)
-        {
-            return Ok(());
+        if same_directory {
+            return Ok(Some(directory.join(name)));
         }
-        return match rename_without_replace(source, &target) {
+        match rename_without_replace(source, &target) {
             // 由系统工具处理跨设备移动，并在并发出现同名项时拒绝覆盖。
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => run(Command::new("mv")
                 .args(["-T", "--update=none-fail", "--"])
                 .arg(source)
                 .arg(target)),
             result => result,
-        };
+        }?;
+        return Ok(Some(directory.join(name)));
     }
-    match target.symlink_metadata() {
-        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    if same_directory && !duplicate_on_same_directory_paste {
+        return Ok(None);
+    }
+    if !same_directory {
+        match target.symlink_metadata() {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     // 复制到临时目录，成功后再发布，失败不会留下半份目标文件。
     let staging = tempfile::Builder::new()
         .prefix(".ktfm-copy-")
-        .tempdir_in(directory)?;
+        .tempdir_in(&resolved_directory)?;
     let staged = staging.path().join(name);
     run(Command::new("cp")
         .args(["-a", "-T", "--"])
         .arg(source)
         .arg(&staged))?;
-    rename_without_replace(&staged, &target)
+    if !same_directory {
+        rename_without_replace(&staged, &target)?;
+        return Ok(Some(directory.join(name)));
+    }
+
+    // 同名检查和发布合为一次操作，并发粘贴时也不会覆盖现有项目。
+    let name_limit = filename_limit(&resolved_directory);
+    let mut index = 1;
+    loop {
+        let candidate = duplicate_name(name, metadata.is_dir(), index, name_limit);
+        match rename_without_replace(&staged, &resolved_directory.join(&candidate)) {
+            Ok(()) => return Ok(Some(directory.join(candidate))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => index += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn filename_limit(directory: &Path) -> usize {
+    rustix::fs::statfs(directory)
+        .ok()
+        .and_then(|info| usize::try_from(info.f_namelen).ok())
+        .filter(|&limit| limit != 0)
+        .unwrap_or(usize::MAX)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn filename_limit(_: &Path) -> usize {
+    usize::MAX
+}
+
+fn duplicate_name(name: &OsStr, is_directory: bool, index: u64, name_limit: usize) -> OsString {
+    let suffix = if index == 1 {
+        "（副本）".to_owned()
+    } else {
+        format!("（副本 {index}）")
+    };
+    let path = Path::new(name);
+    let extension = path
+        .extension()
+        .filter(|extension| !is_directory && suffix.len() + extension.len() + 1 < name_limit);
+    let stem = extension.and_then(|_| path.file_stem()).unwrap_or(name);
+    let ending_len = suffix.len() + extension.map_or(0, |extension| extension.len() + 1);
+    let mut candidate = shorten_stem(stem, name_limit.saturating_sub(ending_len));
+    candidate.push(suffix);
+    if let Some(extension) = extension {
+        candidate.push(".");
+        candidate.push(extension);
+    }
+    candidate
+}
+
+fn shorten_stem(stem: &OsStr, limit: usize) -> OsString {
+    if stem.len() <= limit {
+        return stem.to_os_string();
+    }
+    if let Some(text) = stem.to_str() {
+        return text[..text.floor_char_boundary(limit)].into();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        OsString::from_vec(stem.as_bytes()[..limit].to_vec())
+    }
+    #[cfg(not(unix))]
+    stem.to_os_string()
 }
 
 fn run(command: &mut Command) -> io::Result<()> {
@@ -128,6 +205,44 @@ fn run(command: &mut Command) -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_copy_with_a_long_utf8_name_fits_the_directory_limit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let limit = filename_limit(root.path()).min(255);
+        let stem = "文".repeat((limit - 4) / "文".len());
+        let source = root.path().join(format!("{stem}.txt"));
+        fs::write(&source, b"original")?;
+        let copied = transfer(&source, root.path(), TransferMode::Copy, true)?.unwrap();
+        let name = copied.file_name().and_then(OsStr::to_str).unwrap();
+        assert!(name.ends_with("（副本）.txt"));
+        assert!(name.len() <= limit);
+        assert_eq!(fs::read(copied)?, b"original");
+        assert_eq!(fs::read(source)?, b"original");
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_in_place_copies_publish_distinct_names() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("note.txt");
+        let alias = root.path().join("alias");
+        fs::write(&source, b"original")?;
+        std::os::unix::fs::symlink(root.path(), &alias)?;
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| transfer(&source, root.path(), TransferMode::Copy, true));
+            let second = scope.spawn(|| transfer(&source, &alias, TransferMode::Copy, true));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let mut names = [first?.unwrap(), second?.unwrap()]
+            .map(|path| path.file_name().unwrap().to_os_string());
+        names.sort();
+        assert_eq!(names, ["note（副本 2）.txt", "note（副本）.txt"]);
+        assert_eq!(fs::read(&source)?, b"original");
+        assert_eq!(fs::read(root.path().join(&names[0]))?, b"original");
+        assert_eq!(fs::read(root.path().join(&names[1]))?, b"original");
+        Ok(())
+    }
 
     #[test]
     fn creates_empty_documents_without_overwriting_existing_entries() -> io::Result<()> {
@@ -163,9 +278,15 @@ mod tests {
         fs::write(source.join("file"), b"original")?;
         assert!(named_path(root.path(), "../other").is_err());
         assert!(named_path(root.path(), "source/").is_err());
-        assert!(transfer(&source, &source.join("child"), TransferMode::Copy).is_err());
-        transfer(&source, &destination, TransferMode::Copy)?;
+        assert!(transfer(&source, &source.join("child"), TransferMode::Copy, true).is_err());
+        transfer(&source, &destination, TransferMode::Copy, false)?;
         assert_eq!(fs::read(destination.join("source/file"))?, b"original");
+        assert_eq!(
+            transfer(&source, &destination, TransferMode::Copy, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(
             rename(&source, &destination).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
@@ -180,7 +301,7 @@ mod tests {
         let dest = root.path().join("dest");
         fs::create_dir(&dest)?;
         std::os::unix::fs::symlink("missing", &source)?;
-        transfer(&source, &dest, TransferMode::Move)?;
+        transfer(&source, &dest, TransferMode::Move, true)?;
         assert!(source.symlink_metadata().is_err());
         assert_eq!(fs::read_link(dest.join("link"))?, Path::new("missing"));
         Ok(())

@@ -10,6 +10,8 @@
 //! 终端视图自己处理（见 `ShortcutScope::Terminal`）。
 
 use gpui_kit::*;
+#[cfg(target_os = "linux")]
+use settings::config::shortcuts::DEFAULT_OPEN_WITH;
 use settings::config::shortcuts::{DEFAULT_FOCUS_SEARCH, ShortcutConfig};
 
 use super::file_operations::FileAction;
@@ -56,12 +58,37 @@ actions!(
 );
 // 内嵌终端聚焦时由终端视图处理的剪贴板动作。
 actions!(browser, [TerminalCopy, TerminalPaste]);
+#[cfg(target_os = "linux")]
+actions!(
+    browser,
+    [
+        OpenFileWith,
+        SelectPreviousApplication,
+        SelectNextApplication,
+        LaunchApplication
+    ]
+);
 
 const CANCEL_CLIPBOARD_KEY: &str = "escape";
 const CANCEL_CLIPBOARD_LABEL: &str = "取消剪切或复制";
 
+#[cfg(target_os = "linux")]
+fn open_with_keys() -> [KeyBinding; 3] {
+    let chooser = Some("OpenWith || (OpenWith > Input)");
+    [
+        KeyBinding::new("up", SelectPreviousApplication, chooser),
+        KeyBinding::new("down", SelectNextApplication, chooser),
+        KeyBinding::new(
+            "enter",
+            LaunchApplication,
+            Some("OpenWith > (Input || OpenWithApplication)"),
+        ),
+    ]
+}
+
 pub(super) fn bind_fixed_keys(cx: &mut App) {
-    let file_selection = Some("FileManager && !EmbeddedTerminal && !PathEditor && !Input");
+    let file_selection =
+        Some("FileManager && !EmbeddedTerminal && !PathEditor && !Input && !OpenWith");
     cx.bind_keys([
         KeyBinding::new(
             CANCEL_CLIPBOARD_KEY,
@@ -93,6 +120,8 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new("shift-right", ExtendFileSelectionRight, file_selection),
         KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
+    #[cfg(target_os = "linux")]
+    cx.bind_keys(open_with_keys());
 }
 
 /// 快捷键的生效范围，决定绑定的按键上下文与冲突判定。
@@ -110,7 +139,7 @@ impl ShortcutScope {
     /// 绑定使用的按键上下文断言。
     fn context(self) -> &'static str {
         match self {
-            Self::FileArea => "FileManager && !EmbeddedTerminal",
+            Self::FileArea => "FileManager && !EmbeddedTerminal && !OpenWith",
             Self::Everywhere => "FileManager",
             Self::Terminal => "EmbeddedTerminal",
         }
@@ -167,10 +196,11 @@ macro_rules! shortcut_entries {
     (@get $config:ident, $field:ident, optional) => { $config.$field.as_deref().unwrap_or_default() };
     (@set $config:ident, $field:ident, $value:ident) => { $config.$field = $value };
     (@set $config:ident, $field:ident, $value:ident, optional) => { $config.$field = Some($value) };
-    ($(($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr $(, $kind:ident)?)),* $(,)?) => {
+    ($($(#[$meta:meta])* ($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr $(, $kind:ident)?)),* $(,)?) => {
         /// 全部可配置快捷键，顺序即偏好设置页的展示顺序（按分组排列）。
         pub(super) const SHORTCUTS: &[ShortcutEntry] = &[
             $(
+                $(#[$meta])*
                 ShortcutEntry {
                     action: || Box::new($action),
                     get: |config| shortcut_entries!(@get config, $field $(, $kind)?),
@@ -199,6 +229,8 @@ shortcut_entries! {
     (ClosePane, close_pane, ShortcutGroup::Tabs, "关闭分栏", ShortcutScope::FileArea),
     // 文件操作
     (FocusSearch, focus_search, ShortcutGroup::Files, "搜索文件", ShortcutScope::FileArea, optional),
+    #[cfg(target_os = "linux")]
+    (OpenFileWith, open_with, ShortcutGroup::Files, "打开方式", ShortcutScope::FileArea, optional),
     (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
     (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
@@ -221,22 +253,33 @@ shortcut_entries! {
     (OpenPreferences, open_preferences, ShortcutGroup::App, "偏好设置", ShortcutScope::FileArea),
 }
 
-/// 旧配置缺少搜索快捷键时，仅在默认键空闲时补上。
-pub(super) fn resolve_search_shortcut(shortcuts: &mut ShortcutConfig) {
-    if shortcuts.focus_search.is_some() {
-        return;
+/// 旧配置缺少新增快捷键时，仅在默认键空闲时补上。
+pub(super) fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
+    if shortcuts.focus_search.is_none() {
+        shortcuts.focus_search = Some(available_default(
+            shortcuts,
+            DEFAULT_FOCUS_SEARCH,
+            "搜索文件",
+        ));
     }
-    let default_key = parse_shortcut(DEFAULT_FOCUS_SEARCH, "搜索文件").ok();
+    #[cfg(target_os = "linux")]
+    if shortcuts.open_with.is_none() {
+        shortcuts.open_with = Some(available_default(shortcuts, DEFAULT_OPEN_WITH, "打开方式"));
+    }
+}
+
+fn available_default(shortcuts: &ShortcutConfig, binding: &str, label: &str) -> String {
+    let default_key = parse_shortcut(binding, label).ok();
     let occupied = SHORTCUTS.iter().any(|entry| {
         entry.scope.overlaps(ShortcutScope::FileArea)
             && parse_shortcut((entry.get)(shortcuts), entry.label)
                 .is_ok_and(|key| Some(&key) == default_key.as_ref())
     });
-    shortcuts.focus_search = Some(if occupied {
+    if occupied {
         String::new()
     } else {
-        DEFAULT_FOCUS_SEARCH.into()
-    });
+        binding.into()
+    }
 }
 
 /// 校验整份快捷键配置：逐条解析非空按键，并检查生效范围相交的重复。
@@ -339,7 +382,7 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{ShortcutConfig, parse_shortcut, resolve_search_shortcut, validate};
+    use super::{ShortcutConfig, parse_shortcut, resolve_optional_shortcuts, validate};
 
     #[test]
     fn missing_search_shortcut_respects_existing_bindings_and_explicit_unbind() {
@@ -348,7 +391,7 @@ mod tests {
             rename: "  CTRL-f  ".into(),
             ..ShortcutConfig::default()
         };
-        resolve_search_shortcut(&mut occupied);
+        resolve_optional_shortcuts(&mut occupied);
         assert_eq!(occupied.focus_search.as_deref(), Some(""));
         assert_eq!(occupied.rename, "  CTRL-f  ");
         assert!(validate(&occupied).is_ok());
@@ -357,17 +400,67 @@ mod tests {
             focus_search: None,
             ..ShortcutConfig::default()
         };
-        resolve_search_shortcut(&mut free);
+        resolve_optional_shortcuts(&mut free);
         assert_eq!(free.focus_search.as_deref(), Some("ctrl-f"));
 
         free.focus_search = Some(String::new());
-        resolve_search_shortcut(&mut free);
+        resolve_optional_shortcuts(&mut free);
         assert_eq!(free.focus_search.as_deref(), Some(""));
     }
 
     #[test]
     fn default_shortcuts_are_valid() {
         validate(&ShortcutConfig::default()).expect("默认键位必须能整体通过校验");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_open_with_shortcut_respects_existing_bindings_and_explicit_unbind() {
+        let mut shortcuts = ShortcutConfig {
+            open_with: None,
+            ..ShortcutConfig::default()
+        };
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.open_with.as_deref(), Some("ctrl-enter"));
+
+        shortcuts.open_with = None;
+        shortcuts.rename = "ctrl-enter".into();
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.open_with.as_deref(), Some(""));
+        assert!(validate(&shortcuts).is_ok());
+
+        shortcuts.rename = "f2".into();
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.open_with.as_deref(), Some(""));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn chooser_keys_take_priority_over_file_area_and_input_bindings() {
+        use super::{LaunchApplication, OpenSelectedEntry, SelectNextApplication, open_with_keys};
+        use gpui_kit::{Action as _, KeyBinding, KeyContext, Keymap};
+
+        let mut keys = Keymap::new(vec![
+            KeyBinding::new("down", OpenSelectedEntry, Some("Input")),
+            KeyBinding::new("enter", OpenSelectedEntry, Some("Input")),
+            KeyBinding::new("enter", OpenSelectedEntry, Some("FileManager")),
+        ]);
+        keys.add_bindings(open_with_keys());
+        let context = ["FileManager", "Dialog", "OpenWith", "Input"]
+            .map(|name| KeyContext::parse(name).unwrap());
+        let action = |key, context: &[KeyContext]| {
+            let key = parse_shortcut(key, "测试").unwrap();
+            keys.bindings_for_input(&[key], context).0[0]
+                .action()
+                .name()
+        };
+        assert_eq!(action("enter", &context[..1]), OpenSelectedEntry.name());
+        assert_eq!(action("enter", &context), LaunchApplication.name());
+        assert_eq!(action("down", &context), SelectNextApplication.name());
+        let mut row_context = context;
+        row_context[3] = KeyContext::parse("OpenWithApplication").unwrap();
+        assert_eq!(action("enter", &row_context), LaunchApplication.name());
+        assert_eq!(action("down", &row_context), SelectNextApplication.name());
     }
 
     #[test]

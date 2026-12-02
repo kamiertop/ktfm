@@ -1475,6 +1475,17 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_file_target_with(path, kind, sys::opener::open, window, cx);
+    }
+
+    pub(super) fn open_file_target_with(
+        &mut self,
+        path: PathBuf,
+        kind: EntryKind,
+        open: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pane_id = self.panes[self.pane_target].id;
         let navigation_revision = self.panes[self.pane_target].navigation_revision;
         self.panes[self.pane_target].browser.action_error = None;
@@ -1489,7 +1500,7 @@ impl App {
                     return Err(std::io::Error::other("链接目标不是普通文件或目录"));
                 }
             }
-            sys::opener::open(&path)?;
+            open(&path)?;
             Ok::<_, std::io::Error>(None)
         });
         cx.spawn_in(window, async move |this, cx| {

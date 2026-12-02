@@ -84,6 +84,7 @@ struct PreferenceValues {
     middle_click_tab: TabMiddleClickAction,
     middle_click_folder: FolderMiddleClickAction,
     blank_double_click: BlankDoubleClickAction,
+    duplicate_on_same_directory_paste: bool,
 }
 
 impl From<&AppConfig> for PreferenceValues {
@@ -96,6 +97,7 @@ impl From<&AppConfig> for PreferenceValues {
             middle_click_tab: config.actions.middle_click_tab,
             middle_click_folder: config.actions.middle_click_folder,
             blank_double_click: config.actions.blank_double_click,
+            duplicate_on_same_directory_paste: config.operations.duplicate_on_same_directory_paste,
         }
     }
 }
@@ -154,6 +156,10 @@ impl PreferenceValues {
         }
         if self.middle_click_tab != baseline.middle_click_tab {
             config.actions.middle_click_tab = self.middle_click_tab;
+        }
+        if self.duplicate_on_same_directory_paste != baseline.duplicate_on_same_directory_paste {
+            config.operations.duplicate_on_same_directory_paste =
+                self.duplicate_on_same_directory_paste;
         }
     }
 }
@@ -411,7 +417,7 @@ impl Preferences {
                     return Err(settings::Error::InvalidExternalTerminal(program.clone()));
                 }
                 AppConfig::update_file(|config| {
-                    super::keymap::resolve_search_shortcut(&mut config.shortcuts);
+                    super::keymap::resolve_optional_shortcuts(&mut config.shortcuts);
                     draft.merge_into(baseline, config);
                     validate(&config.shortcuts).map_err(settings::Error::InvalidShortcuts)
                 })
@@ -942,6 +948,33 @@ impl Preferences {
     fn behavior_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .gap_3()
+            .child(preference_row(
+                "复制后粘贴回原目录",
+                preference_segments(
+                    cx,
+                    [
+                        ("same-directory-paste-duplicate", "创建副本", true),
+                        ("same-directory-paste-skip", "无操作", false),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, duplicate)| {
+                        preference_choice(
+                            id,
+                            label,
+                            self.draft.duplicate_on_same_directory_paste == duplicate,
+                            cx,
+                        )
+                        .disabled(self.busy())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.change(window, cx, |draft| {
+                                    draft.duplicate_on_same_directory_paste = duplicate;
+                                });
+                            },
+                        ))
+                    }),
+                ),
+            ))
             .child(preference_row(
                 "双击文件区空白处",
                 preference_segments(
@@ -1820,6 +1853,7 @@ mod tests {
         latest.shortcuts.new_tab = "ctrl-shift-t".to_owned();
         latest.view.view_mode = ViewMode::Grid;
         latest.actions.blank_double_click = BlankDoubleClickAction::Refresh;
+        latest.operations.duplicate_on_same_directory_paste = false;
 
         draft.merge_into(baseline, &mut latest);
 
@@ -1827,6 +1861,7 @@ mod tests {
         assert_eq!(latest.general.theme, ThemePreference::Dark);
         assert_eq!(latest.view.view_mode, ViewMode::Grid);
         assert!(latest.view.show_hidden_files);
+        assert!(!latest.operations.duplicate_on_same_directory_paste);
         assert_eq!(
             latest.actions.blank_double_click,
             BlankDoubleClickAction::Refresh

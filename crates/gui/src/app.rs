@@ -12,6 +12,8 @@ mod file_table;
 mod io_queue;
 mod keymap;
 mod menu;
+#[cfg(target_os = "linux")]
+mod open_with;
 mod panes;
 mod path_editor;
 mod preferences;

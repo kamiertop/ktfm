@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -17,6 +17,7 @@ struct ThemedFileIcon;
 struct IconIdentity {
     overrides: Vec<IconOverride>,
     names: Vec<String>,
+    file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -84,12 +85,21 @@ impl Asset for ThemedFileIcon {
                     return Some(image);
                 }
             }
-            request.identity.names.iter().find_map(|name| {
-                // 按实际设备像素查找，让只声明了 1× 的可缩放目录也能精确匹配。
-                let path = sys::mime::themed_icon(name, request.device_size, 1)?;
-                let bytes = std::fs::read(&path).ok()?;
-                decode(path.extension()?.to_str()?, &bytes)
-            })
+            // 按实际设备像素查找，让只声明了 1× 的可缩放目录也能精确匹配。
+            let themed_paths = request
+                .identity
+                .names
+                .iter()
+                .filter_map(|name| sys::mime::themed_icon(name, request.device_size, 1));
+            request
+                .identity
+                .file
+                .into_iter()
+                .chain(themed_paths)
+                .find_map(|path| {
+                    let bytes = std::fs::read(&path).ok()?;
+                    decode(path.extension()?.to_str()?, &bytes)
+                })
         }
     }
 }
@@ -110,33 +120,73 @@ pub(super) fn file_icon(
         EntryKind::Directory => (Vec::new(), vec!["folder".into()]),
         _ => (Vec::new(), Vec::new()),
     };
-    let image = if overrides.is_empty() && names.is_empty() {
-        None
-    } else {
-        let identity = IconIdentity { overrides, names };
-        let pixels = (f32::from(icon_size) * window.scale_factor()).ceil() as u16;
-        // 相近的缩放档位复用同一份图像；跨尺寸加载时沿用最近的图像。
-        let device_size = pixels.max(16).checked_next_power_of_two().unwrap_or(pixels);
-        let request = IconRequest {
-            identity,
-            device_size,
-        };
-        if let Some(Some(image)) = window.use_asset::<ThemedFileIcon>(&request, cx) {
-            if cx
-                .try_global::<RecentIcons>()
-                .and_then(|cache| cache.images.get(&request.identity))
-                .is_none_or(|(size, _)| *size < device_size)
-            {
-                cx.default_global::<RecentIcons>()
-                    .remember(request, image.clone());
-            }
-            Some(image)
+    render_icon(
+        IconIdentity {
+            overrides,
+            names,
+            file: None,
+        },
+        fallback,
+        icon_size,
+        window,
+        cx,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn application_icon(
+    application: &sys::opener::ApplicationChoice,
+    icon_size: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    render_icon(
+        IconIdentity {
+            overrides: Vec::new(),
+            names: application.icon_names.clone(),
+            file: application.icon_file.clone(),
+        },
+        IconName::AppWindow,
+        icon_size,
+        window,
+        cx,
+    )
+}
+
+fn render_icon(
+    identity: IconIdentity,
+    fallback: IconName,
+    icon_size: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let image =
+        if identity.overrides.is_empty() && identity.names.is_empty() && identity.file.is_none() {
+            None
         } else {
-            cx.try_global::<RecentIcons>()
-                .and_then(|cache| cache.images.get(&request.identity))
-                .map(|(_, image)| image.clone())
-        }
-    };
+            let pixels = (f32::from(icon_size) * window.scale_factor()).ceil() as u16;
+            // 相近的缩放档位复用同一份图像；跨尺寸加载时沿用最近的图像。
+            let device_size = pixels.max(16).checked_next_power_of_two().unwrap_or(pixels);
+            let request = IconRequest {
+                identity,
+                device_size,
+            };
+            if let Some(Some(image)) = window.use_asset::<ThemedFileIcon>(&request, cx) {
+                if cx
+                    .try_global::<RecentIcons>()
+                    .and_then(|cache| cache.images.get(&request.identity))
+                    .is_none_or(|(size, _)| *size < device_size)
+                {
+                    cx.default_global::<RecentIcons>()
+                        .remember(request, image.clone());
+                }
+                Some(image)
+            } else {
+                cx.try_global::<RecentIcons>()
+                    .and_then(|cache| cache.images.get(&request.identity))
+                    .map(|(_, image)| image.clone())
+            }
+        };
     if let Some(image) = image {
         img(image)
             .size(icon_size)
