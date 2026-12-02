@@ -308,6 +308,7 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.close_missing_file_rename(window, cx);
         let square = window.is_maximized()
             || window.is_fullscreen()
             || matches!(window.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled());

@@ -5,7 +5,7 @@ use daemon::files::TransferMode;
 use daemon::job::JobKind;
 use gpui_kit::assets::IconName;
 
-use gpui_kit::base::{Disableable as _, Selectable as _};
+use gpui_kit::base::{Disableable as _, ElementExt as _, Selectable as _};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::popover::Popover;
@@ -25,6 +25,7 @@ use super::browser::{DirectoryState, FilterPhase, SelectedSize};
 use super::file_icon::file_icon;
 use super::file_operations::FileClipboard;
 use super::file_table::file_columns_controls;
+use super::menu::file_menu_trigger;
 use super::panes::{clamp_zoom_step, zoom_icon_size};
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
@@ -797,6 +798,7 @@ impl App {
             .map(|parent| parent.to_string_lossy().into_owned());
         let pane_id = self.panes[self.pane_target].id;
         let snapshot_revision = self.panes[self.pane_target].browser.snapshot_revision;
+        let rename_anchor = self.file_rename_anchor(pane_id, &file.path);
         let name = SharedString::from(file.name.to_string_lossy().into_owned());
         let (icon, _, previewable) = entry_appearance(file.kind, &file.path);
         let cut_paths = cx.global::<FileClipboard>().pending_cut_paths();
@@ -837,6 +839,7 @@ impl App {
                 .rounded(GRID_CARD_RADIUS)
                 .w(tile_width)
                 .flex_shrink_0()
+                .when_some(rename_anchor, |entry, anchor| entry.on_prepaint(anchor))
                 .when_some(folder_drag, |entry, folder| {
                     entry.on_drag(folder, BookmarkDrag::preview)
                 })
@@ -910,9 +913,11 @@ impl App {
                             )
                         }),
                 )
-                .context_menu(move |menu, window, cx| {
-                    Self::build_file_item_menu(pane_id, snapshot_revision, index, menu, &owner, window, cx)
-                }),
+                .child(file_menu_trigger(move |menu, window, cx| {
+                    Self::build_file_item_menu(
+                        pane_id, snapshot_revision, index, menu, &owner, window, cx,
+                    )
+                })),
         )
     }
 }
