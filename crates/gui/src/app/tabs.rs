@@ -455,6 +455,7 @@ impl App {
                 active: first.active,
                 view_mode: first.view_mode,
                 zoom_step: first.zoom_step,
+                fine_zoom_steps: true,
                 split: None,
                 grid: (self.panes.len() > 1).then(|| GridSession {
                     columns: self.pane_layout.columns.clone(),

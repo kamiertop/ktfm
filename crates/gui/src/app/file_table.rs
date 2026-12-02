@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use daemon::browse::{FileSort, SortColumn, SortDirection};
+use daemon::files::TransferMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, ElementExt as _};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
@@ -25,18 +26,18 @@ use super::bookmarks::BookmarkDrag;
 use super::browser::Browser;
 use super::file_area::{PENDING_CUT_OPACITY, format_size};
 use super::file_icon::file_icon;
-use super::file_operations::FileClipboard;
+use super::file_operations::{FileClipboard, clipboard_marker};
 use super::io_queue::IoQueue;
 use super::menu::file_menu_trigger;
 use crate::components::{icon_button, truncated_text};
 use crate::model::entry_appearance;
 use crate::style::file_selection_color;
 
-const HEADER_HEIGHT: Pixels = px(34.);
+pub(super) const HEADER_HEIGHT: Pixels = px(34.);
 // 表格底部的空白高度，方便取消选中、右键操作
 const LIST_BOTTOM_SPACE: Pixels = px(24.);
 const RIGHT_CLICK_WIDTH: Pixels = px(24.);
-const SCROLLBAR_WIDTH: Pixels = px(12.);
+pub(super) const SCROLLBAR_WIDTH: Pixels = px(12.);
 const SIZE_COLUMN_WIDTH: Pixels = px(92.);
 const TYPE_COLUMN_WIDTH: Pixels = px(122.);
 const MODIFIED_COLUMN_WIDTH: Pixels = px(152.);
@@ -373,6 +374,7 @@ impl TableDelegate for FileTableDelegate {
             // 表身保持无横线，表头的列宽手柄使用主题分隔线。
             .border_color(transparent_black())
             .relative()
+            .on_prepaint(browser.record_selection_hitbox(index))
             .child(file_menu_trigger(move |menu, window, cx| {
                 App::build_file_item_menu(pane_id, revision, index, menu, &menu_owner, window, cx)
             }))
@@ -423,18 +425,12 @@ impl TableDelegate for FileTableDelegate {
             .browser(&owner, cx)
             .and_then(|browser| browser.child_count(index));
         let text = column_text(column, entry, count, self.time_format);
-        let cut = cx
-            .global::<FileClipboard>()
-            .pending_cut_paths()
-            .contains(&entry.path);
+        let clipboard_mode = cx.global::<FileClipboard>().mode_for_path(&entry.path);
+        let cut = clipboard_mode == Some(TransferMode::Move);
         let path = entry.path.clone();
         let kind = entry.kind;
         // 占满单元格的内容区，让图标和文字共用行的垂直中心。
-        let cell = h_flex()
-            .size_full()
-            .items_center()
-            .min_w_0()
-            .when(cut, |cell| cell.opacity(PENDING_CUT_OPACITY));
+        let cell = h_flex().size_full().items_center().min_w_0();
         if matches!(column, FileColumn::Name) {
             let icon = file_icon(
                 kind,
@@ -447,6 +443,7 @@ impl TableDelegate for FileTableDelegate {
             let name = v_flex()
                 .flex_1()
                 .min_w_0()
+                .when(cut, |name| name.opacity(PENDING_CUT_OPACITY))
                 .child(
                     div()
                         .truncate()
@@ -470,21 +467,28 @@ impl TableDelegate for FileTableDelegate {
                     |name, anchor| name.on_prepaint(anchor),
                 );
             cell.gap_2()
-                .child(h_flex().flex_shrink_0().child(icon))
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .when(cut, |icon| icon.opacity(PENDING_CUT_OPACITY))
+                        .child(icon),
+                )
                 .child(name)
+                .children(clipboard_mode.map(|mode| clipboard_marker(mode, cx)))
                 .into_any_element()
         } else {
-            cell.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(truncated_text(text.clone(), text)),
-            )
-            .into_any_element()
+            cell.when(cut, |cell| cell.opacity(PENDING_CUT_OPACITY))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(truncated_text(text.clone(), text)),
+                )
+                .into_any_element()
         }
     }
 

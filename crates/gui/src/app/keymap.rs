@@ -20,7 +20,7 @@ actions!(
     [
         NewTab,
         CloseTab,
-        CancelCut,
+        CancelFileClipboard,
         CancelFileName,
         CancelPathEdit,
         SubmitPathEdit,
@@ -47,22 +47,28 @@ actions!(
         SelectFileDown,
         SelectFileLeft,
         SelectFileRight,
+        ExtendFileSelectionUp,
+        ExtendFileSelectionDown,
+        ExtendFileSelectionLeft,
+        ExtendFileSelectionRight,
         OpenSelectedEntry,
     ]
 );
 // 内嵌终端聚焦时由终端视图处理的剪贴板动作。
 actions!(browser, [TerminalCopy, TerminalPaste]);
 
-const CANCEL_CUT_KEY: &str = "escape";
-const CANCEL_CUT_LABEL: &str = "取消剪切";
+const CANCEL_CLIPBOARD_KEY: &str = "escape";
+const CANCEL_CLIPBOARD_LABEL: &str = "取消剪切或复制";
 
 pub(super) fn bind_fixed_keys(cx: &mut App) {
     let file_selection = Some("FileManager && !EmbeddedTerminal && !PathEditor && !Input");
     cx.bind_keys([
         KeyBinding::new(
-            CANCEL_CUT_KEY,
-            CancelCut,
-            Some("PendingFileCut && !EmbeddedTerminal && !PathEditor && !FileNameEditor"),
+            CANCEL_CLIPBOARD_KEY,
+            CancelFileClipboard,
+            Some(
+                "(PendingFileCut || (PendingFileCopy && !SearchingDirectory)) && !Input && !EmbeddedTerminal && !PathEditor && !FileNameEditor",
+            ),
         ),
         KeyBinding::new("escape", CancelFileName, Some("FileNameEditor")),
         KeyBinding::new("escape", CancelPathEdit, Some("PathEditor")),
@@ -81,6 +87,10 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new("down", SelectFileDown, file_selection),
         KeyBinding::new("left", SelectFileLeft, file_selection),
         KeyBinding::new("right", SelectFileRight, file_selection),
+        KeyBinding::new("shift-up", ExtendFileSelectionUp, file_selection),
+        KeyBinding::new("shift-down", ExtendFileSelectionDown, file_selection),
+        KeyBinding::new("shift-left", ExtendFileSelectionLeft, file_selection),
+        KeyBinding::new("shift-right", ExtendFileSelectionRight, file_selection),
         KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
 }
@@ -233,8 +243,8 @@ pub(super) fn resolve_search_shortcut(shortcuts: &mut ShortcutConfig) {
 pub(super) fn validate(shortcuts: &ShortcutConfig) -> Result<(), String> {
     let mut parsed = vec![(
         ShortcutScope::FileArea,
-        parse_shortcut(CANCEL_CUT_KEY, CANCEL_CUT_LABEL)?,
-        CANCEL_CUT_LABEL,
+        parse_shortcut(CANCEL_CLIPBOARD_KEY, CANCEL_CLIPBOARD_LABEL)?,
+        CANCEL_CLIPBOARD_LABEL,
     )];
     for entry in SHORTCUTS {
         let value = (entry.get)(shortcuts);
@@ -387,7 +397,7 @@ mod tests {
         config.trash = "escape".into();
         assert_eq!(
             validate(&config).unwrap_err(),
-            "“取消剪切”和“移到回收站”不能使用相同的快捷键"
+            "“取消剪切或复制”和“移到回收站”不能使用相同的快捷键"
         );
     }
 

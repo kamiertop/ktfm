@@ -35,6 +35,8 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view_mode: Option<ViewMode>,
     pub zoom_step: i8,
+    /// 窗格的缩放档位是否使用细分后的步长。
+    pub fine_zoom_steps: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split: Option<SplitSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
