@@ -7,10 +7,12 @@ use std::sync::Arc;
 use daemon::files;
 use daemon::files::{CreateKind, TransferMode};
 use daemon::job::{FileJob, JobKind, JobResult};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Dialog, Disableable as _, POPUP_PRIORITY};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use vfs::EntryKind;
@@ -87,31 +89,30 @@ pub(super) struct FileClipboard {
 impl Global for FileClipboard {}
 
 impl FileClipboard {
-    pub(super) fn can_cancel_cut(&self) -> bool {
-        !self.pasting && !self.pending_cut_paths().is_empty()
+    pub(super) fn cancellable_mode(&self) -> Option<TransferMode> {
+        (!self.pasting && !self.paths.is_empty()).then_some(self.transfer_mode)
     }
 
-    pub(super) fn cancel_cut(&mut self) {
-        if self.can_cancel_cut() {
+    pub(super) fn cancel(&mut self) {
+        if self.cancellable_mode().is_some() {
             self.paths = Arc::default();
             self.transfer_mode = TransferMode::Copy;
             self.revision += 1;
         }
     }
 
-    pub(super) fn pending_cut_paths(&self) -> &[PathBuf] {
-        if self.transfer_mode == TransferMode::Move {
-            &self.paths
-        } else {
-            &[]
-        }
+    pub(super) fn mode_for_path(&self, path: &Path) -> Option<TransferMode> {
+        self.paths
+            .iter()
+            .any(|source| source == path)
+            .then_some(self.transfer_mode)
     }
 
     fn finish_job(&mut self, outcome: &JobResult, revision: u64) {
         if matches!(outcome.kind, JobKind::Transfer { .. }) {
             self.pasting = false;
         }
-        if self.revision != revision || self.transfer_mode != TransferMode::Move {
+        if self.revision != revision {
             return;
         }
         let sources = outcome
@@ -164,6 +165,26 @@ impl FileClipboard {
             } => {}
         }
     }
+}
+
+pub(super) fn clipboard_marker(mode: TransferMode, cx: &gpui_kit::App) -> Stateful<Div> {
+    let (icon, label) = match mode {
+        TransferMode::Move => (IconName::Scissors, "已剪切，等待粘贴"),
+        TransferMode::Copy => (IconName::Copy, "已复制到剪贴板"),
+    };
+    let theme = cx.theme();
+    h_flex()
+        .id("clipboard-marker")
+        .role(Role::Image)
+        .aria_label(label)
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .size(px(20.))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded_md()
+        .bg(theme.accent)
+        .text_color(theme.accent_foreground)
+        .child(Icon::new(icon).size(px(12.)))
 }
 
 #[derive(Default)]
@@ -950,68 +971,75 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileClipboard, JobKind, JobResult, PathBuf};
+    use super::{FileClipboard, JobKind, JobResult, Path, PathBuf};
     use daemon::files::TransferMode;
     use daemon::job::ItemResult;
 
     #[test]
-    fn cancel_cut_clears_only_pending_cut_paths() {
-        let paths: std::sync::Arc<[PathBuf]> = [PathBuf::from("/source")].into();
-        let mut state = FileClipboard {
-            paths: paths.clone(),
-            ..Default::default()
-        };
-        state.cancel_cut();
-        assert_eq!(state.paths, paths);
+    fn cancels_cut_or_copy_only_when_not_pasting() {
+        for mode in [TransferMode::Copy, TransferMode::Move] {
+            let paths: std::sync::Arc<[PathBuf]> = [PathBuf::from("/source")].into();
+            let mut state = FileClipboard {
+                paths: paths.clone(),
+                transfer_mode: mode,
+                pasting: true,
+                ..Default::default()
+            };
+            state.cancel();
+            assert_eq!(state.paths, paths);
+            assert_eq!(state.cancellable_mode(), None);
 
-        state.transfer_mode = TransferMode::Move;
-        state.pasting = true;
-        state.cancel_cut();
-        assert_eq!(state.paths, paths);
-
-        state.pasting = false;
-        state.cancel_cut();
-        assert!(state.paths.is_empty());
-        assert_eq!(state.transfer_mode, TransferMode::Copy);
-        assert_eq!(state.revision, 1);
+            state.pasting = false;
+            assert_eq!(state.cancellable_mode(), Some(mode));
+            state.cancel();
+            assert!(state.paths.is_empty());
+            assert_eq!(state.mode_for_path(Path::new("/source")), None);
+            assert_eq!(state.revision, 1);
+        }
     }
 
     #[test]
-    fn pending_cut_follows_successful_renames_and_removes_trashed_paths() {
-        let mut state = FileClipboard {
-            paths: ["/source", "/source/file", "/source-other"]
-                .map(PathBuf::from)
-                .into(),
-            transfer_mode: TransferMode::Move,
-            ..Default::default()
-        };
-        state.finish_job(
-            &JobResult {
-                kind: JobKind::Rename,
-                items: vec![ItemResult {
-                    source: Some("/source".into()),
-                    target: Some("/renamed".into()),
-                    result: Ok(()),
-                }],
-            },
-            0,
-        );
-        assert_eq!(
-            state.pending_cut_paths(),
-            ["/renamed", "/renamed/file", "/source-other"].map(PathBuf::from)
-        );
-        state.finish_job(
-            &JobResult {
-                kind: JobKind::Trash,
-                items: vec![ItemResult {
-                    source: Some("/renamed".into()),
-                    target: None,
-                    result: Ok(()),
-                }],
-            },
-            0,
-        );
-        assert_eq!(state.pending_cut_paths(), [PathBuf::from("/source-other")]);
+    fn clipboard_follows_successful_renames_and_removes_trashed_paths() {
+        for mode in [TransferMode::Copy, TransferMode::Move] {
+            let mut state = FileClipboard {
+                paths: ["/source", "/source/file", "/source-other"]
+                    .map(PathBuf::from)
+                    .into(),
+                transfer_mode: mode,
+                ..Default::default()
+            };
+            assert_eq!(state.mode_for_path(Path::new("/source")), Some(mode));
+            state.finish_job(
+                &JobResult {
+                    kind: JobKind::Rename,
+                    items: vec![ItemResult {
+                        source: Some("/source".into()),
+                        target: Some("/renamed".into()),
+                        result: Ok(()),
+                    }],
+                },
+                0,
+            );
+            assert_eq!(
+                state.paths.as_ref(),
+                ["/renamed", "/renamed/file", "/source-other"].map(PathBuf::from)
+            );
+            assert_eq!(state.mode_for_path(Path::new("/source")), None);
+            assert_eq!(state.mode_for_path(Path::new("/renamed")), Some(mode));
+            state.finish_job(
+                &JobResult {
+                    kind: JobKind::Trash,
+                    items: vec![ItemResult {
+                        source: Some("/renamed".into()),
+                        target: None,
+                        result: Ok(()),
+                    }],
+                },
+                0,
+            );
+            assert_eq!(state.paths.as_ref(), [PathBuf::from("/source-other")]);
+            assert_eq!(state.mode_for_path(Path::new("/renamed")), None);
+        }
     }
 
     #[test]
@@ -1043,7 +1071,7 @@ mod tests {
         assert_eq!(state.paths.len(), 3);
         state.finish_job(&result, 2);
         assert_eq!(
-            state.pending_cut_paths(),
+            state.paths.as_ref(),
             ["/failed", "/other"].map(PathBuf::from)
         );
         assert!(!state.pasting);

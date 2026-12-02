@@ -24,8 +24,37 @@ use crate::style::{SIDEBAR_WIDTH, TITLE_BAR_HEIGHT};
 const MAX_COLUMNS: usize = 3;
 const MAX_PANES: usize = 6;
 
-const GRID_ZOOM_SIZES: [Pixels; 5] = [px(48.), px(64.), px(96.), px(168.), px(256.)];
-const LIST_ZOOM_SIZES: [Pixels; 3] = [px(16.), px(32.), px(64.)];
+const GRID_ZOOM_SIZES: [Pixels; 17] = [
+    px(48.),
+    px(52.),
+    px(56.),
+    px(60.),
+    px(64.),
+    px(72.),
+    px(80.),
+    px(88.),
+    px(96.),
+    px(114.),
+    px(132.),
+    px(150.),
+    px(168.),
+    px(190.),
+    px(212.),
+    px(234.),
+    px(256.),
+];
+const LIST_ZOOM_SIZES: [Pixels; 9] = [
+    px(16.),
+    px(20.),
+    px(24.),
+    px(28.),
+    px(32.),
+    px(40.),
+    px(48.),
+    px(56.),
+    px(64.),
+];
+const FINE_STEPS_PER_LEGACY_STEP: i8 = 4;
 
 fn zoom_sizes(mode: ViewMode) -> &'static [Pixels] {
     match mode {
@@ -43,6 +72,15 @@ pub(super) fn zoom_icon_size(mode: ViewMode, step: i8) -> Pixels {
     let sizes = zoom_sizes(mode);
     let index = sizes.len() as i8 / 2 + clamp_zoom_step(mode, step);
     sizes[index as usize]
+}
+
+fn restored_zoom_step(mode: ViewMode, step: i8, fine_zoom_steps: bool) -> i8 {
+    let step = if fine_zoom_steps {
+        step
+    } else {
+        step.saturating_mul(FINE_STEPS_PER_LEGACY_STEP)
+    };
+    clamp_zoom_step(mode, step)
 }
 
 mod layout;
@@ -67,11 +105,16 @@ pub(super) struct BrowserPane {
 }
 
 impl BrowserPane {
-    pub(super) fn restore_view(&mut self, mode: Option<ViewMode>, zoom_step: i8) {
+    pub(super) fn restore_view(
+        &mut self,
+        mode: Option<ViewMode>,
+        zoom_step: i8,
+        fine_zoom_steps: bool,
+    ) {
         if let Some(mode) = mode {
             self.view_mode = mode;
         }
-        self.zoom_step = clamp_zoom_step(self.view_mode, zoom_step);
+        self.zoom_step = restored_zoom_step(self.view_mode, zoom_step, fine_zoom_steps);
     }
 
     pub(super) fn new(
@@ -137,6 +180,9 @@ impl App {
     }
 
     fn select_pane(&mut self, index: usize) {
+        for pane in &mut self.panes {
+            pane.browser.finish_selection_drag();
+        }
         self.active_pane = index;
         self.pane_target = index;
     }
@@ -187,6 +233,7 @@ impl App {
     pub(super) fn restore_split(
         &mut self,
         grid: Option<GridSession>,
+        fine_zoom_steps: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -213,7 +260,7 @@ impl App {
                 self.home().map(ToOwned::to_owned),
             );
             let mut restored = BrowserPane::new(tabs, selected, window, cx);
-            restored.restore_view(pane.view_mode, pane.zoom_step);
+            restored.restore_view(pane.view_mode, pane.zoom_step, fine_zoom_steps);
             self.panes.push(restored);
         }
         let inactive: Vec<_> = self
@@ -588,8 +635,24 @@ fn pane_extents(extent: Pixels, minimum: Pixels, count: usize, ratios: [f32; 3])
 
 #[cfg(test)]
 mod tests {
-    use super::pane_extents;
+    use super::{ViewMode, pane_extents, restored_zoom_step, zoom_icon_size};
     use gpui_kit::px;
+
+    #[test]
+    fn zoom_restore_keeps_legacy_sizes_and_preserves_fine_steps() {
+        for (mode, legacy_sizes) in [
+            (ViewMode::Grid, &[48., 64., 96., 168., 256.][..]),
+            (ViewMode::List, &[16., 32., 64.][..]),
+        ] {
+            let default_index = (legacy_sizes.len() / 2) as i8;
+            for (index, &expected) in legacy_sizes.iter().enumerate() {
+                let step = restored_zoom_step(mode, index as i8 - default_index, false);
+                assert_eq!(zoom_icon_size(mode, step), px(expected));
+            }
+            assert_eq!(restored_zoom_step(mode, -1, true), -1);
+            assert_eq!(restored_zoom_step(mode, 1, true), 1);
+        }
+    }
 
     #[test]
     fn three_panes_share_space_equally_including_narrow_windows() {

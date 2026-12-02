@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -167,6 +169,17 @@ struct GridScrollLayout {
 struct Selection {
     paths: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
+    range_end: Option<PathBuf>,
+}
+
+pub(super) type SelectionHitboxes = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
+struct SelectionDrag {
+    start: Point<Pixels>,
+    bounds: Option<Bounds<Pixels>>,
+    modifiers: Modifiers,
+    original: BTreeSet<PathBuf>,
+    revision: u64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -198,6 +211,8 @@ pub(super) struct Browser {
     child_count_scope: Option<ChildCountScope>,
     child_count_task: Option<ReadTask>,
     selection: Selection,
+    pub(super) selection_hitboxes: SelectionHitboxes,
+    selection_drag: Option<SelectionDrag>,
     pub(super) reveal_path: Option<PathBuf>,
     pub(super) reveal_row: Option<usize>,
     pub(super) scroll: UniformListScrollHandle,
@@ -268,6 +283,7 @@ impl Browser {
     }
 
     fn take_browse_position(&mut self) -> BrowsePosition {
+        self.selection_drag = None;
         // 快速切换时，保留还没应用到视图的选区和滚动位置。
         if let Some(saved) = self.tab_restore.take() {
             return saved.position;
@@ -331,6 +347,94 @@ impl Browser {
         self.reveal_row = None;
     }
 
+    pub(super) fn begin_selection_drag(&mut self, start: Point<Pixels>, modifiers: Modifiers) {
+        self.selection_drag = Some(SelectionDrag {
+            start,
+            bounds: None,
+            modifiers,
+            original: if modifiers.control || modifiers.shift {
+                self.selection.paths.clone()
+            } else {
+                BTreeSet::new()
+            },
+            revision: self.snapshot_revision,
+        });
+    }
+
+    pub(super) fn record_selection_hitbox(
+        &self,
+        index: usize,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut gpui_kit::App) + use<> {
+        let hitboxes = self.selection_hitboxes.clone();
+        move |bounds, window, _| {
+            let bounds = bounds.intersect(&window.content_mask().bounds);
+            if bounds.size.width > Pixels::ZERO && bounds.size.height > Pixels::ZERO {
+                hitboxes.borrow_mut().push((index, bounds));
+            }
+        }
+    }
+
+    pub(super) fn update_selection_drag(
+        &mut self,
+        position: Point<Pixels>,
+        viewport: Bounds<Pixels>,
+    ) -> bool {
+        let Some(drag) = &mut self.selection_drag else {
+            return false;
+        };
+        if drag.revision != self.snapshot_revision {
+            return false;
+        }
+        let position = position.clamp(&viewport.origin, &viewport.bottom_right());
+        let start = drag.start.clamp(&viewport.origin, &viewport.bottom_right());
+        let (left, right) = (start.x.min(position.x), start.x.max(position.x));
+        let (top, bottom) = (start.y.min(position.y), start.y.max(position.y));
+        if drag.bounds.is_none() && (right - left).max(bottom - top) < px(4.) {
+            return false;
+        }
+        let bounds = Bounds::from_corners(
+            point(left, top),
+            point(right.max(left + px(1.)), bottom.max(top + px(1.))),
+        );
+        drag.bounds = Some(bounds);
+        let mut paths = drag.original.clone();
+        let modifiers = drag.modifiers;
+        let mut touched = HashSet::new();
+        let mut first = None;
+        for (index, hitbox) in self.selection_hitboxes.borrow().iter() {
+            if bounds.intersects(hitbox)
+                && touched.insert(*index)
+                && let Some(entry) = self.entry(*index)
+                && (!modifiers.control || !paths.remove(&entry.path))
+            {
+                paths.insert(entry.path.clone());
+                first.get_or_insert_with(|| entry.path.clone());
+            }
+        }
+        if !(modifiers.control || modifiers.shift) || self.selection.anchor.is_none() {
+            self.selection.anchor = first;
+        }
+        self.selection.paths = paths;
+        self.selection.range_end = None;
+        self.tab_restore = None;
+        self.reveal_path = None;
+        self.reveal_row = None;
+        true
+    }
+
+    pub(super) fn selection_drag_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.selection_drag
+            .as_ref()
+            .filter(|drag| drag.revision == self.snapshot_revision)?
+            .bounds
+    }
+
+    pub(super) fn finish_selection_drag(&mut self) -> bool {
+        self.selection_drag
+            .take()
+            .is_some_and(|drag| drag.bounds.is_some())
+    }
+
     pub(super) fn select_all(&mut self) {
         self.clear_selection();
         self.tab_restore = None;
@@ -370,6 +474,7 @@ impl Browser {
                 self.selection.paths.clear();
             }
             self.selection.paths.extend(paths);
+            self.selection.range_end = Some(path);
             return;
         }
         if modifiers.control {
@@ -381,19 +486,25 @@ impl Browser {
             self.selection.paths.insert(path.clone());
         }
         self.selection.anchor = Some(path);
+        self.selection.range_end = None;
     }
 
     fn move_selection(
         &mut self,
         direction: FileSelectionDirection,
         columns: Option<usize>,
+        extend: bool,
     ) -> bool {
+        let anchor = self.selection.anchor.as_deref();
+        let cursor = if extend {
+            self.selection.range_end.as_deref().or(anchor)
+        } else {
+            anchor
+        };
         let current = if self.selection.paths.is_empty() {
             None
         } else {
-            self.selection
-                .anchor
-                .as_deref()
+            cursor
                 .filter(|path| self.is_selected(path))
                 .and_then(|path| self.visible_position(path))
                 .or_else(|| {
@@ -406,7 +517,24 @@ impl Browser {
         let Some(target) = direction.target(current, self.visible.len(), columns) else {
             return false;
         };
-        self.select_entry(self.visible[target], Modifiers::default());
+        let shift = extend && current.is_some();
+        if shift
+            && anchor
+                .filter(|path| self.is_selected(path))
+                .and_then(|path| self.visible_position(path))
+                .is_none()
+        {
+            self.selection.anchor = current
+                .and_then(|position| self.entry(self.visible[position]))
+                .map(|entry| entry.path.clone());
+        }
+        self.select_entry(
+            self.visible[target],
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
         self.restore_row = None;
         self.reveal_row = Some(target);
         true
@@ -427,7 +555,10 @@ impl Browser {
         let DirectoryState::Ready(snapshot) = &self.state else {
             return;
         };
-        if self.selection.paths.is_empty() && self.selection.anchor.is_none() {
+        if self.selection.paths.is_empty()
+            && self.selection.anchor.is_none()
+            && self.selection_drag.is_none()
+        {
             return;
         }
         let visible_indices: HashSet<_> = self.visible.iter().copied().collect();
@@ -439,6 +570,17 @@ impl Browser {
             })
         };
         self.selection.paths.retain(|path| visible(path));
+        if let Some(drag) = &mut self.selection_drag {
+            drag.original.retain(|path| visible(path));
+        }
+        if self
+            .selection
+            .range_end
+            .as_deref()
+            .is_some_and(|path| !visible(path))
+        {
+            self.selection.range_end = None;
+        }
         if self
             .selection
             .anchor
@@ -590,6 +732,8 @@ impl Browser {
             child_count_scope: None,
             child_count_task: None,
             selection: Selection::default(),
+            selection_hitboxes: SelectionHitboxes::default(),
+            selection_drag: None,
             reveal_path: None,
             reveal_row: None,
             scroll: UniformListScrollHandle::new(),
@@ -1129,6 +1273,7 @@ impl App {
         {
             browser.selection.paths = BTreeSet::from([path.clone()]);
             browser.selection.anchor = Some(path);
+            browser.selection.range_end = None;
             browser.restore_row = None;
             browser.reveal_row = Some(position);
         }
@@ -1235,6 +1380,7 @@ impl App {
     pub(super) fn move_file_selection(
         &mut self,
         direction: FileSelectionDirection,
+        extend: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1249,7 +1395,7 @@ impl App {
                 .as_ref()
                 .map_or(1, |layout| layout.columns)
         });
-        if pane.browser.move_selection(direction, columns) {
+        if pane.browser.move_selection(direction, columns, extend) {
             cx.notify();
         }
     }
@@ -1371,7 +1517,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Modifiers, px};
+    use gpui_kit::{Bounds, Modifiers, point, px, size};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -1446,17 +1592,17 @@ mod tests {
 
         let mut browser = browser_with_entries();
         browser.visible = vec![5, 2, 8, 0];
-        assert!(browser.move_selection(Down, None));
+        assert!(browser.move_selection(Down, None, false));
         assert_eq!(selected_names(&browser), ["5"]);
         assert_eq!(browser.reveal_row, Some(0));
 
-        assert!(browser.move_selection(Down, None));
+        assert!(browser.move_selection(Down, None, false));
         assert_eq!(selected_names(&browser), ["2"]);
         assert_eq!(browser.reveal_row, Some(1));
 
-        assert!(!browser.move_selection(Left, None));
-        assert!(browser.move_selection(Up, None));
-        assert!(!browser.move_selection(Up, None));
+        assert!(!browser.move_selection(Left, None, false));
+        assert!(browser.move_selection(Up, None, false));
+        assert!(!browser.move_selection(Up, None, false));
         assert_eq!(selected_names(&browser), ["5"]);
     }
 
@@ -1472,6 +1618,39 @@ mod tests {
         assert_eq!(Right.target(Some(2), 5, Some(3)), None);
         assert_eq!(Right.target(Some(3), 5, Some(3)), Some(4));
         assert_eq!(Down.target(Some(4), 5, Some(3)), None);
+    }
+
+    #[test]
+    fn shift_arrows_extend_and_contract_the_range_from_its_end() {
+        use super::FileSelectionDirection::{Down, Left, Right, Up};
+
+        let mut browser = browser_with_entries();
+        browser.visible = vec![2, 5, 8];
+        assert!(browser.move_selection(Down, None, true));
+        assert_eq!(selected_names(&browser), ["2"]);
+        browser.select_entry(
+            5,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert!(browser.move_selection(Down, None, true));
+        assert_eq!(selected_names(&browser), ["2", "5", "8"]);
+        assert_eq!(browser.reveal_row, Some(2));
+        assert!(browser.move_selection(Up, None, true));
+        assert_eq!(selected_names(&browser), ["2", "5"]);
+        assert!(browser.move_selection(Up, None, true));
+        assert_eq!(selected_names(&browser), ["2"]);
+
+        browser.visible = (0..9).collect();
+        browser.select_entry(1, Modifiers::default());
+        assert!(browser.move_selection(Down, Some(3), true));
+        assert!(browser.move_selection(Right, Some(3), true));
+        assert_eq!(selected_names(&browser), ["1", "2", "3", "4", "5"]);
+        assert!(browser.move_selection(Left, Some(3), true));
+        assert!(browser.move_selection(Up, Some(3), true));
+        assert_eq!(selected_names(&browser), ["1"]);
     }
 
     #[test]
@@ -1579,6 +1758,53 @@ mod tests {
         browser.clear_selection();
         assert_eq!(browser.selection_len(), 0);
         assert_eq!(browser.selection.anchor, None);
+    }
+
+    #[test]
+    fn dragging_updates_selection_from_the_original_selection() {
+        let mut browser = browser_with_entries();
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        for (index, x) in [(2, 10.), (5, 40.), (5, 40.), (8, 70.)] {
+            browser.selection_hitboxes.borrow_mut().push((
+                index,
+                Bounds::new(point(px(x), px(10.)), size(px(10.), px(10.))),
+            ));
+        }
+        browser.select_entry(2, Modifiers::default());
+        let start = point(px(0.), px(0.));
+        browser.begin_selection_drag(
+            start,
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        assert!(!browser.update_selection_drag(point(px(1.), px(1.)), viewport));
+        assert!(browser.update_selection_drag(point(px(55.), px(22.)), viewport));
+        assert_eq!(selected_names(&browser), ["5"]);
+        assert!(browser.update_selection_drag(point(px(80.), px(22.)), viewport));
+        assert_eq!(selected_names(&browser), ["5", "8"]);
+        assert!(browser.finish_selection_drag());
+        assert!(browser.selection_drag_bounds().is_none());
+
+        browser.begin_selection_drag(
+            start,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        browser.update_selection_drag(point(px(22.), px(22.)), viewport);
+        assert_eq!(selected_names(&browser), ["2", "5", "8"]);
+        browser.visible.retain(|&index| index != 8);
+        browser.prune_selection(false);
+        browser.update_selection_drag(point(px(23.), px(22.)), viewport);
+        assert_eq!(selected_names(&browser), ["2", "5"]);
+        browser.finish_selection_drag();
+
+        browser.begin_selection_drag(point(px(22.), px(22.)), Modifiers::default());
+        browser.update_selection_drag(start, viewport);
+        assert_eq!(selected_names(&browser), ["2"]);
     }
 
     #[test]

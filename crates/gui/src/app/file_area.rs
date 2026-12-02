@@ -23,8 +23,8 @@ use super::App;
 use super::bookmarks::BookmarkDrag;
 use super::browser::{DirectoryState, FilterPhase, SelectedSize};
 use super::file_icon::file_icon;
-use super::file_operations::FileClipboard;
-use super::file_table::file_columns_controls;
+use super::file_operations::{FileClipboard, clipboard_marker};
+use super::file_table::{HEADER_HEIGHT, SCROLLBAR_WIDTH, file_columns_controls};
 use super::menu::file_menu_trigger;
 use super::panes::{clamp_zoom_step, zoom_icon_size};
 use super::preferences::ActivePreferences;
@@ -339,6 +339,8 @@ impl App {
         let status_has_error = status_error.is_some();
         let status_foreground = cx.theme().foreground;
         let status_hover = cx.theme().list_hover;
+        let selection_color = cx.theme().primary;
+        let selection_bounds = self.pane().browser.selection_drag_bounds();
 
         v_flex()
             .flex_1()
@@ -349,7 +351,10 @@ impl App {
                 div()
                     .id("file-area-entries")
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if this.pane().id == pane_id {
+                        if this.pane().id == pane_id
+                            && !event.modifiers().control
+                            && !event.modifiers().shift
+                        {
                             window.focus(&this.focus, cx);
                             this.click_file_area_background(event.click_count(), window, cx);
                         }
@@ -358,6 +363,7 @@ impl App {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .child(self.selection_drag_input(layout.grid, cx))
                     .child(
                         canvas(
                             |bounds, window, _| {
@@ -415,6 +421,25 @@ impl App {
                             .vertical_scrollbar(scroll)
                     })
                     .children(file_table)
+                    .when_some(selection_bounds, |area, selection| {
+                        area.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, _| {
+                                    window.paint_quad(quad(
+                                        selection.intersect(&bounds),
+                                        px(0.),
+                                        selection_color.opacity(0.16),
+                                        px(1.),
+                                        selection_color,
+                                        BorderStyle::Solid,
+                                    ));
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    })
                     .map(|area| {
                         if self.location().is_none() && count == 0 {
                             return area.into_any_element();
@@ -542,6 +567,97 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn selection_drag_input(&self, grid: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let pane_id = self.pane().id;
+        let hitboxes = self.pane().browser.selection_hitboxes.clone();
+        let owner = cx.weak_entity();
+        canvas(
+            move |bounds, window, _| {
+                hitboxes.borrow_mut().clear();
+                // 表头和滚动条保留原有的鼠标交互。
+                let header = if grid { px(0.) } else { HEADER_HEIGHT };
+                let viewport = Bounds::from_corners(
+                    point(bounds.left(), (bounds.top() + header).min(bounds.bottom())),
+                    point(
+                        (bounds.right() - SCROLLBAR_WIDTH).max(bounds.left()),
+                        bounds.bottom(),
+                    ),
+                )
+                .intersect(&window.content_mask().bounds);
+                window.insert_hitbox(viewport, HitboxBehavior::Normal)
+            },
+            move |_, hitbox, window, _| {
+                let viewport = hitbox.bounds;
+                let down_owner = owner.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture
+                        || event.button != MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    let _ = down_owner.update(cx, |app, _| {
+                        if app.pane().id != pane_id || !app.pane_changes_allowed() {
+                            return;
+                        }
+                        let browser = &mut app.panes[app.pane_target].browser;
+                        let over_entry = browser
+                            .selection_hitboxes
+                            .borrow()
+                            .iter()
+                            .any(|(_, bounds)| bounds.contains(&event.position));
+                        if !over_entry {
+                            browser.begin_selection_drag(event.position, event.modifiers);
+                        }
+                    });
+                });
+
+                let move_owner = owner.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = move_owner.update(cx, |app, cx| {
+                        if app.pane().id != pane_id {
+                            return;
+                        }
+                        let browser = &mut app.panes[app.pane_target].browser;
+                        let changed = if event.dragging() {
+                            browser.update_selection_drag(event.position, viewport)
+                        } else {
+                            browser.finish_selection_drag()
+                        };
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                });
+
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    // 先让控件清除按下状态，再阻止外层把框选当作空白点击。
+                    if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = owner.update(cx, |app, cx| {
+                        if app.pane().id != pane_id {
+                            return;
+                        }
+                        let browser = &mut app.panes[app.pane_target].browser;
+                        browser.update_selection_drag(event.position, viewport);
+                        if browser.finish_selection_drag() {
+                            window.focus(&app.focus, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     pub(super) fn copy_path_button(
@@ -801,8 +917,7 @@ impl App {
         let rename_anchor = self.file_rename_anchor(pane_id, &file.path);
         let name = SharedString::from(file.name.to_string_lossy().into_owned());
         let (icon, _, previewable) = entry_appearance(file.kind, &file.path);
-        let cut_paths = cx.global::<FileClipboard>().pending_cut_paths();
-        let pending_cut = cut_paths.contains(&file.path);
+        let clipboard_mode = cx.global::<FileClipboard>().mode_for_path(&file.path);
         let folder_drag =
             (file.kind == EntryKind::Directory).then(|| BookmarkDrag::Folder(file.path.clone()));
         let thumbnail = if previewable {
@@ -813,7 +928,11 @@ impl App {
             None
         };
         let is_directory = file.kind == EntryKind::Directory;
-        let content_opacity = if pending_cut { PENDING_CUT_OPACITY } else { 1. };
+        let content_opacity = if clipboard_mode == Some(TransferMode::Move) {
+            PENDING_CUT_OPACITY
+        } else {
+            1.
+        };
         let owner = cx.weak_entity();
         let selected = self.panes[self.pane_target].browser.is_selected(&file.path);
         let theme = cx.theme();
@@ -839,6 +958,7 @@ impl App {
                 .rounded(GRID_CARD_RADIUS)
                 .w(tile_width)
                 .flex_shrink_0()
+                .on_prepaint(self.pane().browser.record_selection_hitbox(index))
                 .when_some(rename_anchor, |entry, anchor| entry.on_prepaint(anchor))
                 .when_some(folder_drag, |entry, folder| {
                     entry.on_drag(folder, BookmarkDrag::preview)
@@ -917,7 +1037,10 @@ impl App {
                     Self::build_file_item_menu(
                         pane_id, snapshot_revision, index, menu, &owner, window, cx,
                     )
-                })),
+                }))
+                .when_some(clipboard_mode, |entry, mode| {
+                    entry.child(clipboard_marker(mode, cx).absolute().top_1().right_1())
+                }),
         )
     }
 }
@@ -930,11 +1053,11 @@ mod tests {
 
     #[test]
     fn grid_reflows_at_the_next_icon_size() {
-        let width = px(610.);
+        let width = px(550.);
         let original = FileLayout::new(ViewMode::Grid, 0, width);
         let enlarged = FileLayout::new(ViewMode::Grid, 1, width);
         assert_eq!(original.icon_size, px(96.));
-        assert_eq!(enlarged.icon_size, px(168.));
+        assert_eq!(enlarged.icon_size, px(114.));
         assert!(enlarged.columns < original.columns);
         assert!(enlarged.tile_width > original.tile_width);
         let used = enlarged.tile_width * enlarged.columns + GRID_GAP * (enlarged.columns - 1);
@@ -956,8 +1079,11 @@ mod tests {
     fn zoom_sizes_clamp_to_each_view_modes_limits() {
         assert_eq!(zoom_icon_size(ViewMode::Grid, i8::MIN), px(48.));
         assert_eq!(zoom_icon_size(ViewMode::Grid, i8::MAX), px(256.));
+        assert_eq!(zoom_icon_size(ViewMode::Grid, -1), px(88.));
         assert_eq!(zoom_icon_size(ViewMode::List, i8::MIN), px(16.));
+        assert_eq!(zoom_icon_size(ViewMode::List, -1), px(28.));
         assert_eq!(zoom_icon_size(ViewMode::List, 0), px(32.));
+        assert_eq!(zoom_icon_size(ViewMode::List, 1), px(40.));
         assert_eq!(zoom_icon_size(ViewMode::List, i8::MAX), px(64.));
     }
 

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::panes::{BrowserPane, PaneLayout};
+use daemon::files::TransferMode;
 use gpui_kit::component::{ActiveTheme, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -18,6 +18,7 @@ use super::keymap::{
     ClosePane, CloseTab, NewTab, OpenPreferences, OpenTerminal, PaneDown, PaneLeft, PaneRight,
     PaneUp, SplitDown, SplitLeft, SplitPane, SplitUp,
 };
+use super::panes::{BrowserPane, PaneLayout};
 use super::preferences::{ActivePreferences, Preferences};
 use super::tabs::{BrowserTab, restore_tabs};
 use super::tags::{TagEditor, TagState};
@@ -229,7 +230,11 @@ impl App {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pane = BrowserPane::new(tabs, active_tab, window, cx);
-        pane.restore_view(workspace.session.view_mode, workspace.session.zoom_step);
+        pane.restore_view(
+            workspace.session.view_mode,
+            workspace.session.zoom_step,
+            workspace.session.fine_zoom_steps,
+        );
         let mut app = Self {
             focus,
             file_job: None,
@@ -298,6 +303,7 @@ impl App {
                     .session
                     .grid
                     .or_else(|| workspace.session.split.map(Into::into)),
+                workspace.session.fine_zoom_steps,
                 window,
                 cx,
             );
@@ -316,23 +322,27 @@ impl Render for App {
         let radius = if square { px(0.) } else { WINDOW_RADIUS };
         // 窗口最大化或全屏时，边框为 0
         let border = if square { px(0.) } else { px(1.) };
-        let pending_cut = cx.global::<FileClipboard>().can_cancel_cut();
+        let clipboard_mode = cx.global::<FileClipboard>().cancellable_mode();
         v_flex()
             .id("file-manager")
             .font_family(cx.theme().font_family.clone())
-            .key_context(match (pending_cut, self.recursive_search()) {
-                (true, true) => "FileManager PendingFileCut SearchingDirectory",
-                (true, false) => "FileManager PendingFileCut",
-                (false, true) => "FileManager SearchingDirectory",
-                (false, false) => "FileManager",
+            .key_context(match (clipboard_mode, self.recursive_search()) {
+                (Some(TransferMode::Move), true) => "FileManager PendingFileCut SearchingDirectory",
+                (Some(TransferMode::Move), false) => "FileManager PendingFileCut",
+                (Some(TransferMode::Copy), false) => "FileManager PendingFileCopy",
+                (_, true) => "FileManager SearchingDirectory",
+                (None, false) => "FileManager",
             })
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &keymap::CancelCut, window, cx| {
-                if this.focus.is_focused(window) && cx.global::<FileClipboard>().can_cancel_cut() {
-                    cx.stop_propagation();
-                    cx.global_mut::<FileClipboard>().cancel_cut();
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::CancelFileClipboard, window, cx| {
+                    if this.focus.is_focused(window) && this.pane_changes_allowed() {
+                        cx.global_mut::<FileClipboard>().cancel();
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, action: &FileAction, window, cx| {
                 this.file_shortcut(*action, window, cx);
             }))
@@ -409,17 +419,37 @@ impl Render for App {
                 this.focus_split_pane(SplitLayout::Stacked, true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::SelectFileUp, window, cx| {
-                this.move_file_selection(FileSelectionDirection::Up, window, cx);
+                this.move_file_selection(FileSelectionDirection::Up, false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::SelectFileDown, window, cx| {
-                this.move_file_selection(FileSelectionDirection::Down, window, cx);
+                this.move_file_selection(FileSelectionDirection::Down, false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::SelectFileLeft, window, cx| {
-                this.move_file_selection(FileSelectionDirection::Left, window, cx);
+                this.move_file_selection(FileSelectionDirection::Left, false, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &keymap::SelectFileRight, window, cx| {
-                    this.move_file_selection(FileSelectionDirection::Right, window, cx);
+                    this.move_file_selection(FileSelectionDirection::Right, false, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ExtendFileSelectionUp, window, cx| {
+                    this.move_file_selection(FileSelectionDirection::Up, true, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ExtendFileSelectionDown, window, cx| {
+                    this.move_file_selection(FileSelectionDirection::Down, true, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ExtendFileSelectionLeft, window, cx| {
+                    this.move_file_selection(FileSelectionDirection::Left, true, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ExtendFileSelectionRight, window, cx| {
+                    this.move_file_selection(FileSelectionDirection::Right, true, window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
