@@ -15,11 +15,46 @@ pub enum EntryKind {
     Missing,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryOrigin {
+    Local,
+    Trash {
+        original_path: Option<PathBuf>,
+        deletion_date: Option<String>,
+        identity: Option<FileIdentity>,
+        top_level: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity(u64, u64, i64, i64);
+
+impl FileIdentity {
+    #[cfg(unix)]
+    pub fn read(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let metadata = fs::symlink_metadata(path)?;
+        Ok(Self(
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ))
+    }
+
+    #[cfg(not(unix))]
+    pub fn read(_: &Path) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 /// 路径及其已知元数据。无法读取的元数据保留为空。
 pub struct Entry {
     pub name: OsString,
     pub path: PathBuf,
+    pub origin: EntryOrigin,
     pub kind: EntryKind,
     pub size: Option<u64>,
     pub modified: Option<SystemTime>,
@@ -29,6 +64,15 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// 回收站条目展示原位置，文件操作仍使用实际路径。
+    #[must_use]
+    pub fn display_path(&self) -> Option<&Path> {
+        match &self.origin {
+            EntryOrigin::Local => Some(&self.path),
+            EntryOrigin::Trash { original_path, .. } => original_path.as_deref(),
+        }
+    }
+
     /// 按 Unix 文件名惯例，以点开头的名称视为隐藏。
     #[must_use]
     pub fn is_hidden(&self) -> bool {
@@ -36,15 +80,40 @@ impl Entry {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 /// 一批可读取的条目，连同枚举期间遇到的局部错误数。
+#[derive(Clone)]
 pub struct Directory {
     pub entries: Vec<Entry>,
     pub read_errors: usize,
 }
 
+impl Directory {
+    pub fn sort_entries(&mut self) {
+        sort_directory_entries(&mut self.entries);
+    }
+}
+
 /// 枚举当前目录，不递归。取消时返回 Interrupted。
 pub fn read_directory(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<Directory> {
+    read_directory_inner(path, cancelled, None)
+}
+
+/// 每读取 100 项报告一次累积进度，由调用方决定何时提交视图。
+pub fn read_directory_progressively(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+    mut publish: impl FnMut(&Directory),
+) -> io::Result<Directory> {
+    read_directory_inner(path, cancelled, Some(&mut publish))
+}
+
+fn read_directory_inner(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+    mut publish: Option<&mut dyn FnMut(&Directory)>,
+) -> io::Result<Directory> {
+    let mut next_batch = 100;
     let check_cancelled = || {
         if cancelled() {
             Err(io::Error::from(io::ErrorKind::Interrupted))
@@ -81,6 +150,7 @@ pub fn read_directory(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<D
         directory.entries.push(Entry {
             name: item.file_name(),
             path,
+            origin: EntryOrigin::Local,
             kind,
             size: metadata
                 .as_ref()
@@ -95,15 +165,58 @@ pub fn read_directory(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<D
             access: metadata.as_ref().and_then(|metadata| access.read(metadata)),
             accessed: metadata.and_then(|metadata| metadata.accessed().ok()),
         });
+        if directory.entries.len() == next_batch
+            && let Some(publish) = publish.as_mut()
+        {
+            next_batch += 100;
+            publish(&directory);
+        }
     }
 
     check_cancelled()?;
-    // 同类条目按原始名称排序，保留非 UTF-8 文件名。
-    directory.entries.sort_unstable_by(|a, b| {
-        (a.kind != EntryKind::Directory, &a.name).cmp(&(b.kind != EntryKind::Directory, &b.name))
-    });
+    sort_directory_entries(&mut directory.entries);
     check_cancelled()?;
     Ok(directory)
+}
+
+/// 只读取监听器报告的路径，并复用其余条目的元数据。
+pub fn update_directory<S: std::hash::BuildHasher>(
+    previous: &Directory,
+    paths: std::collections::HashSet<PathBuf, S>,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Directory> {
+    let mut reader = PathEntryReader::default();
+    let mut entries = Vec::with_capacity(previous.entries.len());
+    for entry in &previous.entries {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if !paths.contains(&entry.path) {
+            entries.push(entry.clone());
+        }
+    }
+    for path in paths {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match reader.try_read(path) {
+            Ok(entry) => entries.push(entry),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    sort_directory_entries(&mut entries);
+    Ok(Directory {
+        entries,
+        read_errors: previous.read_errors,
+    })
+}
+
+fn sort_directory_entries(entries: &mut [Entry]) {
+    // 同类条目按原始名称排序，保留非 UTF-8 文件名。
+    entries.sort_unstable_by(|a, b| {
+        (a.kind != EntryKind::Directory, &a.name).cmp(&(b.kind != EntryKind::Directory, &b.name))
+    });
 }
 
 /// 读取标签引用，并保留暂时不可访问的路径供用户管理。
@@ -139,6 +252,16 @@ pub struct PathEntryReader(AccessReader);
 impl PathEntryReader {
     pub fn read(&mut self, path: PathBuf) -> Entry {
         let metadata = fs::symlink_metadata(&path).ok();
+        self.entry_from_metadata(path, metadata)
+    }
+
+    /// 读取已知变动的条目，调用者可区分删除和权限等错误。
+    pub fn try_read(&mut self, path: PathBuf) -> io::Result<Entry> {
+        let metadata = fs::symlink_metadata(&path)?;
+        Ok(self.entry_from_metadata(path, Some(metadata)))
+    }
+
+    fn entry_from_metadata(&mut self, path: PathBuf, metadata: Option<fs::Metadata>) -> Entry {
         let kind = metadata.as_ref().map_or(EntryKind::Missing, |metadata| {
             entry_kind(metadata.file_type())
         });
@@ -146,6 +269,7 @@ impl PathEntryReader {
         Entry {
             name,
             path,
+            origin: EntryOrigin::Local,
             kind,
             size: metadata
                 .as_ref()
@@ -198,30 +322,122 @@ fn entry_kind(kind: fs::FileType) -> EntryKind {
 
 /// 计算逻辑字节数。目录累加其内容，符号链接只计链接自身。
 pub fn entry_size(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<u64> {
-    let mut pending = vec![path.to_owned()];
-    let mut total = 0u64;
-    while let Some(path) = pending.pop() {
+    Ok(measure_entry(path, cancelled, false)?.bytes)
+}
+
+#[derive(Debug, Default)]
+pub struct DirectoryStats {
+    pub children: usize,
+    pub files: usize,
+    pub folders: usize,
+    pub other: usize,
+    pub bytes: u64,
+    pub read_errors: usize,
+}
+
+/// 统计目录及子目录的内容。逐项保留读取失败数，并跳过符号链接的目标。
+pub fn directory_stats(path: &Path, cancelled: impl Fn() -> bool) -> io::Result<DirectoryStats> {
+    measure_entry(path, cancelled, true)
+}
+
+fn measure_entry(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+    allow_partial: bool,
+) -> io::Result<DirectoryStats> {
+    let mut pending = vec![(path.to_owned(), 0usize)];
+    let mut stats = DirectoryStats::default();
+    while let Some((path, depth)) = pending.pop() {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let metadata = fs::symlink_metadata(&path)?;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) if allow_partial && depth > 0 => {
+                stats.read_errors += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if allow_partial && depth == 0 && !metadata.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        if depth > 0 {
+            if metadata.is_dir() {
+                stats.folders += 1;
+            } else if metadata.is_file() {
+                stats.files += 1;
+            } else {
+                stats.other += 1;
+            }
+        }
         if metadata.is_dir() {
-            for item in fs::read_dir(path)? {
+            let children = match fs::read_dir(path) {
+                Ok(children) => children,
+                Err(_) if allow_partial && depth > 0 => {
+                    stats.read_errors += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            for item in children {
                 if cancelled() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                pending.push(item?.path());
+                match item {
+                    Ok(item) => {
+                        stats.children += usize::from(depth == 0);
+                        pending.push((item.path(), depth + 1));
+                    }
+                    Err(_) if allow_partial => stats.read_errors += 1,
+                    Err(error) => return Err(error),
+                }
             }
         } else if metadata.is_file() || metadata.is_symlink() {
-            total = total.saturating_add(metadata.len());
+            stats.bytes = stats.bytes.saturating_add(metadata.len());
         }
     }
-    Ok(total)
+    Ok(stats)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_stats_counts_nested_entries_without_following_links() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("ktfm-test-directory-stats-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            let folder = root.join("folder");
+            fs::create_dir_all(folder.join("nested"))?;
+            fs::write(folder.join(".hidden"), b"abc")?;
+            fs::write(folder.join("nested/child"), b"defg")?;
+            fs::write(root.join("outside"), vec![0; 512])?;
+            let link = folder.join("link");
+            symlink("../outside", &link)?;
+
+            let stats = directory_stats(&folder, || false)?;
+            assert_eq!(
+                (stats.children, stats.files, stats.folders, stats.other),
+                (3, 2, 1, 1)
+            );
+            assert_eq!(stats.bytes, 7 + fs::symlink_metadata(link)?.len());
+            assert_eq!(stats.bytes, entry_size(&folder, || false)?);
+            assert_eq!(stats.read_errors, 0);
+            assert_eq!(
+                directory_stats(&folder, || true).unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 
     #[test]
     fn preserves_distinct_paths_for_same_name_and_missing_references() -> io::Result<()> {
@@ -254,6 +470,71 @@ mod tests {
             Ok(())
         })();
         fs::remove_dir_all(root)?;
+        result
+    }
+
+    #[test]
+    fn applies_only_reported_directory_changes() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("ktfm-test-delta-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let result = (|| {
+            let old = path.join("old.mp4");
+            let new = path.join("new.mp4");
+            let modified = path.join("modified.mp4");
+            let untouched = path.join("untouched.mp4");
+            for file in [&old, &modified, &untouched] {
+                fs::write(file, b"x")?;
+            }
+            let before = read_directory(&path, || false)?;
+            fs::rename(&old, &new)?;
+            fs::write(&modified, b"changed")?;
+            fs::write(&untouched, b"not reported yet")?;
+            let delta = update_directory(
+                &before,
+                std::collections::HashSet::from([old, new, modified]),
+                || false,
+            )?;
+            let entries = delta
+                .entries
+                .iter()
+                .map(|entry| (entry.name.to_string_lossy(), entry.size))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                entries,
+                [
+                    ("modified.mp4".into(), Some(7)),
+                    ("new.mp4".into(), Some(1)),
+                    ("untouched.mp4".into(), Some(1)),
+                ]
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(path)?;
+        result
+    }
+
+    #[test]
+    fn reports_each_batch_before_the_complete_directory() -> io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("ktfm-test-progressive-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let result = (|| {
+            for index in (0..225).rev() {
+                fs::write(path.join(format!("{index:03}.jpg")), "")?;
+            }
+            let mut lengths = Vec::new();
+            let directory = read_directory_progressively(
+                &path,
+                || false,
+                |batch| {
+                    lengths.push(batch.entries.len());
+                },
+            )?;
+            assert_eq!(lengths, [100, 200]);
+            assert_eq!(directory, read_directory(&path, || false)?);
+            Ok(())
+        })();
+        fs::remove_dir_all(path)?;
         result
     }
 

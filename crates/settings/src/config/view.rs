@@ -19,6 +19,8 @@ pub struct ViewConfig {
     pub remember_tab_state: bool,
     /// 文件列表时间列共用的日期显示方式。
     pub file_date_format: FileDateFormat,
+    /// 使用 Nautilus 同款的 GNOME 工厂生成媒体缩略图。
+    pub use_gnome_thumbnail_factory: bool,
 }
 
 impl Default for ViewConfig {
@@ -28,6 +30,7 @@ impl Default for ViewConfig {
             show_hidden_files: false,
             remember_tab_state: true,
             file_date_format: FileDateFormat::default(),
+            use_gnome_thumbnail_factory: true,
         }
     }
 }

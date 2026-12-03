@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::resizable::{
@@ -6,8 +9,8 @@ use gpui_kit::component::resizable::{
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Div, Entity, Pixels, SharedString, Size, Stateful, Window, div, px,
-    size,
+    AnyElement, AppContext, Bounds, Div, Entity, MouseButton, MouseDownEvent, Pixels, SharedString,
+    Size, Stateful, Window, div, px, size,
 };
 use settings::config::tab::{GridSession, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
@@ -108,6 +111,10 @@ pub(super) struct BrowserPane {
 }
 
 impl BrowserPane {
+    pub(super) fn active_tab_id(&self) -> Uuid {
+        self.tabs[self.active_tab].id
+    }
+
     pub(super) fn restore_view(
         &mut self,
         mode: Option<ViewMode>,
@@ -174,15 +181,28 @@ impl App {
         &self.panes[self.pane_target]
     }
 
+    pub(super) fn visible_thumbnail_tabs(&self) -> Vec<Uuid> {
+        std::iter::once(&self.panes[self.active_pane])
+            .chain(
+                self.panes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, pane)| (index != self.active_pane).then_some(pane)),
+            )
+            .filter(|pane| pane.view_mode == ViewMode::Grid)
+            .map(BrowserPane::active_tab_id)
+            .collect()
+    }
+
     pub(super) fn ordered_panes(&self) -> impl Iterator<Item = &BrowserPane> {
         self.panes.iter()
     }
 
-    fn pane_index(&self, id: Uuid) -> Option<usize> {
+    pub(super) fn pane_index(&self, id: Uuid) -> Option<usize> {
         self.panes.iter().position(|pane| pane.id == id)
     }
 
-    fn select_pane(&mut self, index: usize) {
+    pub(super) fn select_pane(&mut self, index: usize) {
         for pane in &mut self.panes {
             pane.browser.finish_selection_drag();
         }
@@ -197,6 +217,7 @@ impl App {
         }
         self.file_name_editor.is_none()
             && self.file_properties.is_none()
+            && self.trash_confirmation.is_none()
             && self.tag_editor.is_none()
             && self.bookmark_rename.is_none()
             && self.bookmark_properties.is_none()
@@ -282,7 +303,7 @@ impl App {
         self.select_pane(grid.active_index.min(self.panes.len() - 1));
     }
 
-    fn focus_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.active_pane && self.pane_changes_allowed() {
             self.select_pane(index);
             window.focus(&self.focus, cx);
@@ -298,8 +319,13 @@ impl App {
         self.with_pane(id, |app| app.remember_active_tab(cx));
         let (column, row, _) = self.pane_layout.pane_row(index);
         self.pane_layout.remove_pane(column, row);
-        let pane = self.panes.remove(index);
+        let mut pane = self.panes.remove(index);
         self.select_pane(self.active_pane - usize::from(index < self.active_pane));
+        let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
+        for tab in &mut pane.tabs {
+            self.thumbnails.release_tab(tab.id);
+            tab.release_resident_view(remember);
+        }
         self.panes[self.pane_target].tabs.extend(pane.tabs);
         window.focus(&self.focus, cx);
         self.save_workspace(cx);
@@ -347,7 +373,12 @@ impl App {
             self.with_pane(id, |app| app.remember_active_tab(cx));
         }
         let mut active = self.panes.remove(self.active_pane);
-        for pane in self.panes.drain(..) {
+        let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
+        for mut pane in self.panes.drain(..) {
+            for tab in &mut pane.tabs {
+                self.thumbnails.release_tab(tab.id);
+                tab.release_resident_view(remember);
+            }
             active.tabs.extend(pane.tabs);
         }
         self.panes.push(active);
@@ -373,7 +404,10 @@ impl App {
                 self.active_pane.min(self.panes.len() - 2)
             };
             self.pane_layout.remove_pane(column, row);
-            self.panes.remove(self.active_pane);
+            let pane = self.panes.remove(self.active_pane);
+            for tab in &pane.tabs {
+                self.thumbnails.release_tab(tab.id);
+            }
             self.select_pane(index);
             window.focus(&self.focus, cx);
             self.save_workspace(cx);
@@ -561,6 +595,8 @@ impl App {
         let owner = cx.weak_entity();
         let theme = cx.theme();
         let top_border = if active { theme.primary } else { theme.border };
+        let tab_bar_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+        let mouse_down_tab_bounds = tab_bar_bounds.clone();
         v_flex()
             .id(SharedString::from(id.to_string()))
             .min_w_0()
@@ -584,17 +620,23 @@ impl App {
                         });
                     })
                     .child(div().h(px(2.)).flex_shrink_0().bg(top_border))
-                    .capture_any_mouse_down(cx.listener(move |app, _, window, cx| {
-                        if let Some(index) = app.pane_index(id)
-                            && index != app.active_pane
-                        {
-                            if app.pane_changes_allowed() {
-                                app.focus_pane(index, window, cx);
-                            } else {
-                                cx.stop_propagation();
+                    .capture_any_mouse_down(cx.listener(
+                        move |app, event: &MouseDownEvent, window, cx| {
+                            if let Some(index) = app.pane_index(id)
+                                && index != app.active_pane
+                            {
+                                if !app.pane_changes_allowed() {
+                                    cx.stop_propagation();
+                                } else if event.button != MouseButton::Left
+                                    || !mouse_down_tab_bounds
+                                        .get()
+                                        .is_some_and(|bounds| bounds.contains(&event.position))
+                                {
+                                    app.focus_pane(index, window, cx);
+                                }
                             }
-                        }
-                    }))
+                        },
+                    ))
             })
             .when(!split, Styled::flex_1)
             .on_drag_move::<TerminalResize>(cx.listener(move |app, event, window, cx| {
@@ -603,7 +645,13 @@ impl App {
                 }
             }))
             .when(split || self.show_tab_bar(), |pane| {
-                pane.child(self.tab_bar(size.width, cx))
+                // 标签栏的左键点击同时选择窗格和标签，按下时不用先高亮旧标签。
+                pane.child(
+                    self.tab_bar(size.width, cx)
+                        .on_prepaint(move |bounds, _, _| {
+                            tab_bar_bounds.set(Some(bounds));
+                        }),
+                )
             })
             .child(self.file_area(size.width, window, cx))
             .children(self.embedded_terminal_panel(size.height))

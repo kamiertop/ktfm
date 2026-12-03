@@ -9,8 +9,18 @@ use super::workspace::SavedPath;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Location {
-    Directory { path: SavedPath },
-    Tag { id: Uuid },
+    Directory {
+        path: SavedPath,
+    },
+    Tag {
+        id: Uuid,
+    },
+    Trash,
+    TrashFolder {
+        root: SavedPath,
+        relative: SavedPath,
+        name: String,
+    },
 }
 
 impl Location {

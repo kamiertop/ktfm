@@ -156,6 +156,9 @@ impl PreferenceValues {
         if self.view.file_date_format != baseline.view.file_date_format {
             config.view.file_date_format = self.view.file_date_format;
         }
+        if self.view.use_gnome_thumbnail_factory != baseline.view.use_gnome_thumbnail_factory {
+            config.view.use_gnome_thumbnail_factory = self.view.use_gnome_thumbnail_factory;
+        }
         if self.blank_double_click != baseline.blank_double_click {
             config.actions.blank_double_click = self.blank_double_click;
         }
@@ -896,6 +899,13 @@ impl Preferences {
                 "切换标签页时保留浏览状态",
                 self.draft.view.remember_tab_state,
                 |view, checked| view.remember_tab_state = checked,
+                cx,
+            ))
+            .child(self.view_switch(
+                "use-gnome-thumbnail-factory",
+                "使用 GNOME 缩略图工厂",
+                self.draft.view.use_gnome_thumbnail_factory,
+                |view, checked| view.use_gnome_thumbnail_factory = checked,
                 cx,
             ))
             .child(preference_row(

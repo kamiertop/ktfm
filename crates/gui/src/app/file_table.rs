@@ -1,10 +1,11 @@
 use std::ops::Range;
+use std::path::Path;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use daemon::browse::{FileSort, SortColumn, SortDirection};
 use daemon::files::TransferMode;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable as _, ElementExt};
+use gpui_kit::base::{Disableable as _, ElementExt, ScrollbarMode};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::scroll::Scrollbar;
@@ -16,18 +17,18 @@ use gpui_kit::component::{ActiveTheme, FocusableExt as _, Sizable as _, h_flex, 
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AppContext, ClickEvent, Div, Entity, FontWeight, Global, MouseButton, Pixels,
-    SharedString, Stateful, WeakEntity, Window, div, px, transparent_black,
+    SharedString, Stateful, WeakEntity, Window, div, px, size, transparent_black,
 };
 use settings::config::file_columns::{FileColumn, FileColumnSetting, FileListColumns};
 use settings::config::view::FileDateFormat;
 use settings::config::workspace::Workspace;
 use uuid::Uuid;
-use vfs::{Entry, EntryKind};
+use vfs::{Entry, EntryKind, EntryOrigin};
 
 use super::App;
 use super::bookmarks::BookmarkDrag;
 use super::browser::Browser;
-use super::file_area::{PENDING_CUT_OPACITY, format_size};
+use super::file_area::{PENDING_CUT_OPACITY, entry_source, format_size};
 use super::file_icon::file_icon;
 use super::file_operations::{FileClipboard, clipboard_marker};
 use super::io_queue::IoQueue;
@@ -39,7 +40,7 @@ use crate::style::file_selection_color;
 pub(super) const HEADER_HEIGHT: Pixels = px(34.);
 // 表格底部的空白高度，方便取消选中、右键操作
 const LIST_BOTTOM_SPACE: Pixels = px(24.);
-const RIGHT_CLICK_WIDTH: Pixels = px(24.);
+pub(super) const RIGHT_CLICK_WIDTH: Pixels = px(24.);
 pub(super) const SCROLLBAR_WIDTH: Pixels = px(12.);
 const SIZE_COLUMN_WIDTH: Pixels = px(92.);
 const TYPE_COLUMN_WIDTH: Pixels = px(122.);
@@ -121,11 +122,15 @@ fn column_text(
         FileColumn::Size => entry
             .size
             .map_or_else(|| "—".into(), |size| format_size(size).into()),
-        FileColumn::Kind => entry_appearance(entry.kind, &entry.path).1.into(),
+        FileColumn::Kind => {
+            entry_appearance(entry.kind, entry.display_path().unwrap_or(&entry.path))
+                .1
+                .into()
+        }
         FileColumn::Modified => format_time(entry.modified, time_format),
         FileColumn::Created => format_time(entry.created, time_format),
         FileColumn::Accessed => format_time(entry.accessed, time_format),
-        FileColumn::Location => entry.path.parent().map_or_else(
+        FileColumn::Location => entry.display_path().and_then(Path::parent).map_or_else(
             || "—".into(),
             |directory| directory.to_string_lossy().into_owned().into(),
         ),
@@ -144,7 +149,7 @@ fn column_text(
     }
 }
 
-fn format_permissions(mode: u32) -> String {
+pub(super) fn format_permissions(mode: u32) -> String {
     let mut text = String::with_capacity(9);
     for (shift, special, lowercase, uppercase) in [
         (6, 0o4000, 's', 'S'),
@@ -346,8 +351,9 @@ impl TableDelegate for FileTableDelegate {
         let selected = browser.is_selected(&entry.path);
         let theme = cx.theme();
         let selection = file_selection_color(theme.mode);
-        let folder =
-            (entry.kind == EntryKind::Directory).then(|| BookmarkDrag::Folder(entry.path.clone()));
+        let folder = (entry.kind == EntryKind::Directory
+            && matches!(entry.origin, EntryOrigin::Local))
+        .then(|| BookmarkDrag::Folder(entry.path.clone()));
         let click_owner = self.owner.clone();
         let middle_owner = self.owner.clone();
         let menu_owner = self.owner.clone();
@@ -357,7 +363,6 @@ impl TableDelegate for FileTableDelegate {
             // 表身保持无横线，表头的列宽手柄使用主题分隔线。
             .border_color(transparent_black())
             .relative()
-            .on_prepaint(browser.record_selection_hitbox(index))
             .child(file_menu_trigger(move |menu, window, cx| {
                 App::build_file_item_menu(pane_id, revision, index, menu, &menu_owner, window, cx)
             }))
@@ -415,14 +420,9 @@ impl TableDelegate for FileTableDelegate {
         // 占满单元格的内容区，让图标和文字共用行的垂直中心。
         let cell = h_flex().size_full().items_center().min_w_0();
         if matches!(column, FileColumn::Name) {
-            let icon = file_icon(
-                kind,
-                &path,
-                entry_appearance(kind, &path).0,
-                self.icon_size,
-                window,
-                cx,
-            );
+            let icon = entry_appearance(kind, entry.display_path().unwrap_or(&path)).0;
+            let source = self.show_source.then(|| entry_source(entry)).flatten();
+            let icon = file_icon(kind, &path, icon, self.icon_size, window, cx);
             let name = v_flex()
                 .flex_1()
                 .min_w_0()
@@ -433,18 +433,15 @@ impl TableDelegate for FileTableDelegate {
                         .font_weight(FontWeight::MEDIUM)
                         .child(truncated_text(text.clone(), text)),
                 )
-                .when_some(
-                    self.show_source.then(|| path.parent()).flatten(),
-                    |name, source| {
-                        name.child(
-                            div()
-                                .text_xs()
-                                .truncate()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(source.to_string_lossy().into_owned()),
-                        )
-                    },
-                )
+                .when_some(source, |name, source| {
+                    name.child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(source),
+                    )
+                })
                 .when_some(
                     owner.read(cx).file_rename_anchor(self.pane_id, &path),
                     ElementExt::on_prepaint,
@@ -664,6 +661,7 @@ impl App {
             .view
             .file_date_format;
         let pane = &mut self.panes[self.pane_target];
+        let sort = pane.browser.sort();
         let table = if let Some(table) = &pane.file_table {
             table.clone()
         } else {
@@ -674,7 +672,7 @@ impl App {
                         pane_id: pane.id,
                         viewport_width: width,
                         columns: columns.clone(),
-                        sort: FileSort::default(),
+                        sort,
                         icon_size,
                         empty_message: None,
                         show_source,
@@ -727,7 +725,8 @@ impl App {
         let pane = &self.panes[self.pane_target];
         let scroll = pane.browser.scroll.clone();
         let row_count = pane.browser.visible.len();
-        let show_scrollbar = row_count > 0 && !window.is_inspector_picking(cx);
+        let show_scrollbar =
+            row_count > 0 && pane.browser.scrollbar_ready() && !window.is_inspector_picking(cx);
         let row_height = icon_size + px(24.);
         let rows_end = HEADER_HEIGHT + row_height * row_count;
         table.update(cx, |table, cx| {
@@ -738,10 +737,12 @@ impl App {
             table.delegate_mut().time_format = time_format;
             let delegate = table.delegate_mut();
             let refresh = delegate.columns != columns
+                || delegate.sort != sort
                 || (columns[0].width.is_none() && delegate.viewport_width != width);
             delegate.viewport_width = width;
             if refresh {
                 delegate.columns = columns;
+                delegate.sort = sort;
                 table.refresh(cx);
             }
             cx.notify();
@@ -791,6 +792,8 @@ impl App {
                             Scrollbar::vertical(&scroll)
                                 .id("file-list-scrollbar")
                                 .viewport_from_layout()
+                                .scroll_size(size(Pixels::ZERO, row_height * row_count))
+                                .mode(ScrollbarMode::Always)
                                 .styles(|style| style.track(|track| track.width(SCROLLBAR_WIDTH))),
                         ),
                 )

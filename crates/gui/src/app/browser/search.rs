@@ -46,7 +46,11 @@ impl App {
     }
 
     pub(in crate::app) fn show_entry_location(&self) -> bool {
-        self.recursive_search() || matches!(self.current_location(), Some(Location::Tag { .. }))
+        self.recursive_search()
+            || matches!(
+                self.current_location(),
+                Some(Location::Tag { .. } | Location::Trash)
+            )
     }
 
     pub(in crate::app) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -86,7 +90,9 @@ impl App {
         if browser.query.is_empty() && !query.is_empty() && self.location().is_some() {
             let browser = &mut self.panes[self.pane_target].browser;
             browser.search_origin = Some(browser.take_browse_position());
-            if let DirectoryState::Ready(snapshot) = &browser.state {
+            if browser.coverage == super::SnapshotCoverage::Complete
+                && let DirectoryState::Ready(snapshot) = &browser.state
+            {
                 browser.search_base = Some(BrowseBeforeSearch {
                     snapshot: snapshot.clone(),
                     visible: std::mem::take(&mut browser.visible),
@@ -192,6 +198,7 @@ impl App {
         let pane = &mut self.panes[self.pane_target];
         let pane_id = pane.id;
         let browser = &mut pane.browser;
+        browser.cached_refresh = None;
         let Ok(matcher) = browser.matcher.clone() else {
             browser.reset_entries();
             browser.filtering = FilterPhase::Idle;
@@ -202,6 +209,10 @@ impl App {
         let mut provisional = HashSet::new();
         let keep_results = matches!(update, SearchUpdate::Refresh)
             && matches!(browser.state, DirectoryState::Ready(_));
+        let previous_snapshot = match &browser.state {
+            DirectoryState::Ready(snapshot) if keep_results => Some(snapshot.clone()),
+            _ => None,
+        };
         if keep_results {
             browser.read_task = None;
             browser.refresh_pending = false;
@@ -295,7 +306,7 @@ impl App {
                     let snapshot = Arc::new(snapshot);
                     let read_snapshot = snapshot.clone();
                     let sort_cancelled = request.clone();
-                    let (visible, counts) = executor
+                    let (visible, counts, unchanged) = executor
                         .spawn(async move {
                             let counts = previous_counts.map(|(previous, counts)| {
                                 read_snapshot.remap_child_counts(&previous, &counts)
@@ -307,10 +318,13 @@ impl App {
                                 counts.as_ref().unwrap_or(&HashMap::new()),
                                 &sort_cancelled,
                             );
-                            (visible, counts)
+                            let unchanged = previous_snapshot.is_some_and(|previous| {
+                                previous.directory == read_snapshot.directory
+                            });
+                            (visible, counts, unchanged)
                         })
                         .await;
-                    Ok(Some((snapshot, visible, counts, sort)))
+                    Ok(Some((snapshot, visible, counts, sort, unchanged)))
                 }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
@@ -324,11 +338,18 @@ impl App {
                     browser.read_task = None;
                     let pending = std::mem::take(&mut browser.refresh_pending);
                     match result {
-                        Ok(Some((snapshot, visible, counts, sort))) => {
+                        Ok(Some((snapshot, visible, counts, sort, unchanged))) => {
                             let sort_changed = browser.search_sort() != sort;
-                            app.replace_snapshot(snapshot, visible, counts);
+                            if unchanged && !sort_changed && browser.visible == visible {
+                                browser.filtering = FilterPhase::Idle;
+                                app.restore_snapshot_position();
+                            } else {
+                                app.replace_snapshot(snapshot, visible, counts);
+                            }
                             if !pending && sort_changed {
                                 app.filter_directory(false, true, cx);
+                            } else if !pending {
+                                app.remember_directory_view();
                             }
                         }
                         Ok(None) => {
@@ -383,7 +404,10 @@ impl Browser {
 
     pub(super) fn reset_entries(&mut self) {
         self.snapshot_revision += 1;
+        self.coverage = super::SnapshotCoverage::Complete;
+        self.validated_watch_revision = None;
         self.read_task = None;
+        self.cached_refresh = None;
         self.refresh_pending = false;
         self.filter_task = None;
         self.stop_child_counts();
@@ -448,6 +472,7 @@ mod tests {
     #[test]
     fn confirmed_search_hits_replace_cached_entries_without_duplicates() {
         let entry = |path: &str, size| Entry {
+            origin: vfs::EntryOrigin::Local,
             path: path.into(),
             name: Path::new(path).file_name().unwrap().into(),
             kind: EntryKind::File,

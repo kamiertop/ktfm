@@ -1,4 +1,5 @@
 use std::cmp::{Ordering, Reverse};
+use std::path::Path;
 
 use vfs::{Entry, EntryKind};
 
@@ -110,15 +111,19 @@ impl FileSort {
             }
             SortColumn::Size => compare_optional(a.size, b.size, direction),
             SortColumn::Kind => direction_order(
-                file_type(a.kind, &a.path)
+                file_type(a.kind, a.display_path().unwrap_or(&a.path))
                     .label()
-                    .cmp(file_type(b.kind, &b.path).label()),
+                    .cmp(file_type(b.kind, b.display_path().unwrap_or(&b.path)).label()),
                 direction,
             ),
             SortColumn::Modified => compare_optional(a.modified, b.modified, direction),
             SortColumn::Created => compare_optional(a.created, b.created, direction),
             SortColumn::Accessed => compare_optional(a.accessed, b.accessed, direction),
-            SortColumn::Location => compare_optional(a.path.parent(), b.path.parent(), direction),
+            SortColumn::Location => compare_optional(
+                a.display_path().and_then(Path::parent),
+                b.display_path().and_then(Path::parent),
+                direction,
+            ),
             SortColumn::Owner => compare_optional(
                 a.access.as_ref().map(|access| access.owner.as_ref()),
                 b.access.as_ref().map(|access| access.owner.as_ref()),
@@ -156,10 +161,10 @@ pub fn type_sort_key(
     Option<&'static str>,
     Option<Reverse<&'static str>>,
     &std::ffi::OsStr,
-    &std::path::Path,
+    &Path,
 ) {
     let entry = &entries[index];
-    let kind = file_type(entry.kind, &entry.path).label();
+    let kind = file_type(entry.kind, entry.display_path().unwrap_or(&entry.path)).label();
     let (ascending, descending) = if direction == SortDirection::Descending {
         (None, Some(Reverse(kind)))
     } else {
@@ -199,6 +204,7 @@ mod tests {
     #[test]
     fn identical_names_sort_by_full_path() {
         let entries = ["/root/z/hit", "/root/a/hit"].map(|path| Entry {
+            origin: vfs::EntryOrigin::Local,
             name: "hit".into(),
             path: path.into(),
             kind: EntryKind::File,
@@ -217,6 +223,7 @@ mod tests {
     #[test]
     fn size_sort_uses_cached_directory_counts() {
         let entries = ["first", "second", "unknown"].map(|name| Entry {
+            origin: vfs::EntryOrigin::Local,
             name: name.into(),
             path: name.into(),
             kind: EntryKind::Directory,
@@ -239,6 +246,7 @@ mod tests {
     #[test]
     fn list_sort_uses_raw_metadata_and_keeps_missing_values_last() {
         let entry = |name: &str, kind, size, seconds: Option<u64>| Entry {
+            origin: vfs::EntryOrigin::Local,
             name: name.into(),
             path: name.into(),
             kind,

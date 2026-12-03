@@ -1,11 +1,19 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry as CellEntry;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use daemon::files::TransferMode;
 use daemon::job::JobKind;
 use gpui_kit::assets::IconName;
 
-use gpui_kit::base::{Disableable as _, ElementExt, Selectable as _};
+use gpui_kit::base::{
+    Disableable as _, ElementExt, Scrollbar, ScrollbarHandle, ScrollbarMode, Selectable as _,
+};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::popover::Popover;
@@ -14,29 +22,33 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, BorderStyle, Bounds, ClickEvent, ClipboardItem, DispatchPhase, Focusable,
-    HitboxBehavior, ListOffset, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Role, ScrollEvent, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, canvas, div, img, list, point, px, quad,
+    Anchor, BorderStyle, Bounds, ClickEvent, ClipboardItem, DispatchPhase, Entity, Focusable,
+    HitboxBehavior, ListOffset, ListState, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, Role, ScrollEvent, ScrollStrategy,
+    SharedString, Size, StyleRefinement, UniformListScrollHandle, WeakEntity, Window, canvas, div,
+    img, list, point, px, quad, size,
 };
 use settings::command::AppCommand;
 use settings::config::terminal::TerminalMode;
 use settings::config::view::ViewMode;
-use vfs::EntryKind;
+use uuid::Uuid;
+use vfs::{Entry, EntryKind, EntryOrigin};
 
 use super::App;
 use super::bookmarks::BookmarkDrag;
 use super::browser::{DirectoryState, FilterPhase, SelectedSize};
 use super::file_icon::file_icon;
-use super::file_operations::{FileClipboard, clipboard_marker};
-use super::file_table::{HEADER_HEIGHT, SCROLLBAR_WIDTH, file_columns_controls};
+use super::file_operations::{FileAction, FileClipboard, clipboard_marker};
+use super::file_table::{HEADER_HEIGHT, RIGHT_CLICK_WIDTH, SCROLLBAR_WIDTH, file_columns_controls};
 use super::menu::file_menu_trigger;
 use super::panes::{clamp_zoom_step, zoom_icon_size};
 use super::preferences::ActivePreferences;
+use super::thumbnails::{FAILED_RETRY, ThumbnailKey, Thumbnails};
 use super::workspace::WorkspaceWriter;
 use crate::components::{icon_button, truncated_text, with_anchored_tooltip};
 use crate::model::entry_appearance;
 use crate::style::file_selection_color;
+use sys::desktop_thumbnail::DesktopThumbnailSize;
 
 // 网格列宽按窗格宽度计算，背景点击使用卡片之间的空隙。
 const GRID_MARGIN: Pixels = px(18.);
@@ -49,6 +61,309 @@ const GRID_LABEL_GAP: Pixels = px(6.);
 pub(super) const PENDING_CUT_OPACITY: f32 = 0.5;
 const ZOOM_SCROLL_STEP: Pixels = px(48.);
 const ZOOM_SCROLL_INTERVAL: Duration = Duration::from_millis(100);
+
+fn grid_row_height(icon_size: Pixels, show_source: bool) -> Pixels {
+    let source = if show_source { px(14.) } else { Pixels::ZERO };
+    icon_size + GRID_CARD_PADDING * 2. + GRID_LABEL_GAP + px(54.) + source + GRID_GAP
+}
+
+/// 视口前后的预取条目上限，避免一口气加载整个目录。
+const GRID_PREFETCH_LIMIT: usize = 96;
+
+fn grid_thumbnail_ranges(
+    top: ListOffset,
+    height: Pixels,
+    row_height: Pixels,
+    columns: usize,
+    count: usize,
+) -> (Range<usize>, Range<usize>) {
+    let end = height + top.offset_in_item;
+    let mut rows = 1;
+    let mut measured = row_height;
+    while measured < end && (top.item_ix + rows) * columns < count {
+        rows += 1;
+        measured += row_height;
+    }
+    let start = (top.item_ix * columns).min(count);
+    let end = ((top.item_ix + rows) * columns).min(count);
+    let ahead = ((end - start) * 2).clamp(columns, GRID_PREFETCH_LIMIT.max(columns));
+    let behind = (ahead / 3).max(columns);
+    (
+        start..end,
+        start.saturating_sub(behind)..(end + ahead).min(count),
+    )
+}
+
+#[derive(Clone)]
+struct ObservedGridScrollbar {
+    list: ListState,
+    row_height: Pixels,
+    rows: usize,
+    changed: Rc<dyn Fn()>,
+}
+
+impl ObservedGridScrollbar {
+    fn max_offset(&self) -> Pixels {
+        (self.content_size().height - self.viewport_bounds().size.height).max(Pixels::ZERO)
+    }
+}
+
+impl ScrollbarHandle for ObservedGridScrollbar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        let top = self.list.logical_scroll_top();
+        point(
+            Pixels::ZERO,
+            -(self.row_height * top.item_ix + top.offset_in_item).min(self.max_offset()),
+        )
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let distance = (-offset.y).clamp(Pixels::ZERO, self.max_offset());
+        // 用固定行高换算逻辑行，滑块位置不受列表内部测量状态影响。
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let row = (distance / self.row_height).floor() as usize;
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: distance - self.row_height * row,
+        });
+        (self.changed)();
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        size(Pixels::ZERO, self.row_height * self.rows + GRID_MARGIN * 2.)
+    }
+
+    fn start_drag(&self) {
+        self.list.start_drag();
+    }
+
+    fn end_drag(&self) {
+        self.list.end_drag();
+        (self.changed)();
+    }
+}
+
+struct GridThumbnailViewport {
+    visible: Range<usize>,
+    nearby: Range<usize>,
+    preference_revision: u64,
+    updated: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct GridBindings {
+    layout: Option<(u64, Pixels, bool)>,
+    cells: HashMap<PathBuf, GridCell>,
+    resolution: u16,
+    viewport: Option<GridThumbnailViewport>,
+    viewport_pending: bool,
+    resident_revision: Option<(u64, u16)>,
+}
+
+impl GridBindings {
+    pub(super) fn carry_revision(&mut self, previous: u64, next: u64) {
+        self.viewport_pending = false;
+        if let Some((revision, _, _)) = &mut self.layout
+            && *revision == previous
+        {
+            *revision = next;
+        }
+    }
+
+    fn prepare(&mut self, revision: u64, icon_size: Pixels, show_source: bool, resolution: u16) {
+        let next = (revision, icon_size, show_source);
+        if self.layout == Some(next) && self.resolution == resolution {
+            return;
+        }
+        // 路径对应的预览跨排序和文件变更保留，版本只使视口订阅失效。
+        if self.resolution != resolution
+            || self
+                .layout
+                .is_some_and(|(_, _, source)| source != show_source)
+        {
+            self.cells.clear();
+        }
+        self.viewport = None;
+        self.layout = Some(next);
+        self.resolution = resolution;
+    }
+
+    fn bind(
+        &mut self,
+        position: usize,
+        file: &Entry,
+        thumbnails: &mut Thumbnails,
+        cx: &mut Context<App>,
+    ) -> &GridCell {
+        let (_, icon_size, show_source) = self.layout.expect("网格已设置绑定参数");
+        if self.cells.get(&file.path).is_some_and(|cell| {
+            cell.kind == file.kind
+                && cell.key.as_ref().map_or_else(
+                    || !cell.previewable || file.modified.is_none() || file.size.is_none(),
+                    |key| key.matches_entry(file),
+                )
+        }) {
+            let cell = self.cells.get_mut(&file.path).expect("已找到文件卡片");
+            cell.position = position;
+            if cell.icon_size != icon_size {
+                cell.icon_size = icon_size;
+                cell.preview.update(cx, |preview, cx| {
+                    preview.icon_size = icon_size;
+                    cx.notify();
+                });
+            }
+            return cell;
+        }
+        let (icon, _, previewable) =
+            entry_appearance(file.kind, file.display_path().unwrap_or(&file.path));
+        let key = previewable
+            .then(|| ThumbnailKey::new(file))
+            .flatten()
+            .map(|key| key.at_resolution(self.resolution));
+        // 绑定时就带上内存缓存里的缩略图，首帧直接显示封面；留到 `on_prepaint` 再命中缓存的话，
+        // 绘制期间的通知不会安排新帧，封面要等下一次无关重绘才出现。
+        let image = key
+            .as_ref()
+            .map_or_else(Weak::new, |key| thumbnails.cached_image(key));
+        let preview = cx.new(|_| GridPreview {
+            fallback: icon,
+            path: file.path.clone(),
+            kind: file.kind,
+            icon_size,
+            image,
+            availability: if key.is_some() {
+                PreviewAvailability::Loading
+            } else {
+                PreviewAvailability::Unavailable
+            },
+        });
+        if let Some(key) = key.as_ref() {
+            thumbnails.track_preview(key, &preview);
+        }
+        let owner = cx.weak_entity();
+        let card = cx.new(|_| GridCard {
+            owner,
+            state: None,
+            preview: preview.clone(),
+        });
+        let cell = GridCell {
+            card,
+            name: file.name.to_string_lossy().into_owned().into(),
+            source: show_source
+                .then(|| entry_source(file))
+                .flatten()
+                .map(Into::into),
+            preview,
+            key,
+            icon_size,
+            kind: file.kind,
+            previewable,
+            position,
+        };
+        match self.cells.entry(file.path.clone()) {
+            CellEntry::Occupied(mut entry) => {
+                entry.insert(cell);
+                entry.into_mut()
+            }
+            CellEntry::Vacant(entry) => entry.insert(cell),
+        }
+    }
+}
+
+struct GridCell {
+    card: Entity<GridCard>,
+    kind: EntryKind,
+    previewable: bool,
+    position: usize,
+    name: SharedString,
+    source: Option<SharedString>,
+    preview: Entity<GridPreview>,
+    key: Option<ThumbnailKey>,
+    icon_size: Pixels,
+}
+
+pub(super) struct GridPreview {
+    fallback: IconName,
+    path: PathBuf,
+    kind: EntryKind,
+    icon_size: Pixels,
+    image: Weak<RenderImage>,
+    availability: PreviewAvailability,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreviewAvailability {
+    Loading,
+    Unavailable,
+}
+
+impl GridPreview {
+    pub(super) fn show_thumbnail(
+        entity: &Entity<Self>,
+        image: &Arc<RenderImage>,
+        cx: &mut Context<App>,
+    ) {
+        entity.update(cx, |preview, cx| {
+            let image = Arc::downgrade(image);
+            if !preview.image.ptr_eq(&image) {
+                preview.image = image;
+                cx.notify();
+            }
+        });
+    }
+
+    pub(super) fn set_availability(
+        entity: &Entity<Self>,
+        availability: PreviewAvailability,
+        cx: &mut Context<App>,
+    ) {
+        entity.update(cx, |preview, cx| {
+            if preview.availability != availability || preview.image.upgrade().is_some() {
+                preview.image = Weak::new();
+                preview.availability = availability;
+                cx.notify();
+            }
+        });
+    }
+}
+
+impl Render for GridPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(image) = self.image.upgrade() {
+            // `img` 会把图片固有宽高比写进 aspect_ratio；本视图经 `cached` 嵌入后作为根节点布局，
+            // Taffy 会按该比例把竖图撑到 icon_size 之外，盖住下方的文件名。
+            // 元素框固定为 1:1，等比缩放交给 Contain 在框内完成；尺寸跟随 `cached` 给定的边界。
+            img(image)
+                .size_full()
+                .aspect_square()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        } else if self.availability == PreviewAvailability::Unavailable {
+            div()
+                .size_full()
+                .child(file_icon(
+                    self.kind,
+                    &self.path,
+                    self.fallback,
+                    self.icon_size,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            // 冷缓存解码期间保持稳定的底色，避免先闪过一个文件类型图标。
+            div()
+                .size_full()
+                .rounded(px(6.))
+                .bg(cx.theme().muted)
+                .into_any_element()
+        }
+    }
+}
 
 pub(super) fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
@@ -66,6 +381,20 @@ pub(super) fn format_size(bytes: u64) -> String {
         unit = next_unit;
     }
     format!("{value:.1} {unit}")
+}
+
+pub(super) fn entry_source(entry: &Entry) -> Option<String> {
+    if matches!(
+        entry.origin,
+        EntryOrigin::Trash {
+            original_path: None,
+            ..
+        }
+    ) {
+        return Some("原位置未知".to_owned());
+    }
+    let parent = entry.display_path()?.parent()?;
+    Some(parent.to_string_lossy().into_owned())
 }
 
 #[derive(Clone, Copy)]
@@ -248,12 +577,21 @@ impl App {
         let (message, status) = match &self.panes[self.pane_target].browser.state {
             DirectoryState::Unavailable => (Some("无法定位主文件夹".to_owned()), String::new()),
             DirectoryState::Loading { show_message } => (
-                show_message.then(|| "正在读取目录…".to_owned()),
+                show_message.then(|| {
+                    if self.in_trash() {
+                        "正在读取回收站…"
+                    } else {
+                        "正在读取目录…"
+                    }
+                    .to_owned()
+                }),
                 String::new(),
             ),
             DirectoryState::Failed(error) => {
                 let message = if recursive_search {
                     "无法搜索目录"
+                } else if self.in_trash() {
+                    "无法读取回收站"
                 } else {
                     "无法读取目录"
                 };
@@ -265,6 +603,11 @@ impl App {
                     Some("正则表达式无效")
                 } else if filtering_search && count == 0 {
                     Some(search_label)
+                } else if self.at_trash_root()
+                    && directory.entries.is_empty()
+                    && directory.read_errors == 0
+                {
+                    Some("回收站是空的")
                 } else if count == 0 && self.panes[self.pane_target].browser.query.is_empty() {
                     Some("没有可显示的项目")
                 } else if count == 0 {
@@ -286,11 +629,20 @@ impl App {
                         JobKind::Rename => " · 正在重命名…",
                         JobKind::Transfer {
                             mode: TransferMode::Copy,
+                        }
+                        | JobKind::TransferFromTrash {
+                            mode: TransferMode::Copy,
                         } => " · 正在复制…",
                         JobKind::Transfer {
                             mode: TransferMode::Move,
+                        }
+                        | JobKind::TransferFromTrash {
+                            mode: TransferMode::Move,
                         } => " · 正在移动…",
                         JobKind::Trash => " · 正在移到回收站…",
+                        JobKind::RestoreTrash => " · 正在还原…",
+                        JobKind::DeleteFromTrash => " · 正在彻底删除…",
+                        JobKind::EmptyTrash => " · 正在清空回收站…",
                     });
                 }
                 if filtering_search {
@@ -304,10 +656,13 @@ impl App {
             }
         };
 
+        let row_height = grid_row_height(layout.icon_size, self.show_entry_location());
         let browser = &mut self.panes[self.pane_target].browser;
+        let positioning_grid =
+            layout.grid && (browser.restore_row.is_some() || browser.reveal_row.is_some());
         if layout.grid {
             browser.stop_child_counts();
-            browser.prepare_grid_scroll(layout.columns, layout.tile_width, layout.icon_size);
+            browser.prepare_grid_scroll(layout.columns, layout.tile_width, row_height);
             if let Some(restore) = browser.restore_row.take() {
                 browser.grid_scroll.scroll_to(ListOffset {
                     item_ix: restore.position / layout.columns,
@@ -335,6 +690,9 @@ impl App {
             if let Some(row) = browser.reveal_row.take() {
                 browser.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
+        }
+        if positioning_grid {
+            self.schedule_grid_viewport(layout, row_height, window.scale_factor(), cx);
         }
         let mut message = message;
         let file_table = (!layout.grid)
@@ -376,7 +734,7 @@ impl App {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(self.selection_drag_input(layout.grid, cx))
+                    .child(self.selection_drag_input(layout, row_height, cx))
                     .child(
                         canvas(
                             |bounds, window, _| {
@@ -415,14 +773,42 @@ impl App {
                         )
                     })
                     .when(count > 0 && layout.grid, |content| {
-                        let scroll = &self.panes[self.pane_target].browser.grid_scroll;
+                        let pane = self.pane();
+                        let scroll = &pane.browser.grid_scroll;
+                        let request = self.grid_viewport_observer(
+                            layout,
+                            row_height,
+                            window.scale_factor(),
+                            cx,
+                        );
+                        let wheel_request = request.clone();
+                        scroll.set_scroll_handler(move |_, _, cx| wheel_request(cx));
+                        let app = cx.to_async();
+                        let queued = Rc::new(Cell::new(false));
+                        let scrollbar = ObservedGridScrollbar {
+                            list: scroll.clone(),
+                            row_height,
+                            rows: count.div_ceil(layout.columns),
+                            changed: Rc::new(move || {
+                                if queued.replace(true) {
+                                    return;
+                                }
+                                let queued = queued.clone();
+                                let request = request.clone();
+                                app.spawn(async move |cx| {
+                                    queued.set(false);
+                                    cx.update(|cx| request(cx));
+                                })
+                                .detach();
+                            }),
+                        };
                         content
                             .child(
                                 list(
                                     scroll.clone(),
                                     cx.processor(move |this, row, window, cx| {
                                         this.with_pane(pane_id, |this| {
-                                            this.file_row(row, layout, window, cx)
+                                            this.file_row(row, layout, row_height, window, cx)
                                                 .into_any_element()
                                         })
                                         .unwrap_or_else(|| div().into_any_element())
@@ -431,7 +817,16 @@ impl App {
                                 .size_full()
                                 .p(GRID_MARGIN),
                             )
-                            .vertical_scrollbar(scroll)
+                            .when(pane.browser.scrollbar_ready(), |content| {
+                                content.child(
+                                    div().absolute().inset_0().child(
+                                        Scrollbar::vertical(&scrollbar)
+                                            .id("file-grid-scrollbar")
+                                            .viewport_from_layout()
+                                            .mode(ScrollbarMode::Always),
+                                    ),
+                                )
+                            })
                     })
                     .children(file_table)
                     .when_some(selection_bounds, |area, selection| {
@@ -454,7 +849,7 @@ impl App {
                         )
                     })
                     .map(|area| {
-                        if self.location().is_none() && count == 0 {
+                        if !self.in_trash() && self.location().is_none() && count == 0 {
                             return area.into_any_element();
                         }
                         area.context_menu(move |menu, _, cx| {
@@ -574,23 +969,81 @@ impl App {
         match command {
             Some(AppCommand::RefreshCurrentDir) => self.refresh_directory(cx),
             Some(AppCommand::NavigateUp) => {
-                if let Some(parent) = self.location().and_then(std::path::Path::parent) {
-                    self.navigate(parent.to_owned(), window, cx);
+                if let Some(parent) = self.parent_location() {
+                    self.visit(parent, window, cx);
                 }
             }
             _ => {}
         }
     }
 
-    fn selection_drag_input(&self, grid: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    // 滚动层会平移旧行的绘制记录，命中几何在手势发生时按当前偏移计算。
+    fn measure_selection_hitboxes(
+        browser: &super::browser::Browser,
+        layout: FileLayout,
+        grid_row_height: Pixels,
+        viewport: Bounds<Pixels>,
+    ) {
+        let mut hitboxes = browser.selection_hitboxes.borrow_mut();
+        hitboxes.clear();
+        let (mut row, mut y, row_height, card_height, left, card_width, column_step) =
+            if layout.grid {
+                let top = browser.grid_scroll.logical_scroll_top();
+                let bounds = browser.grid_scroll.viewport_bounds();
+                (
+                    top.item_ix,
+                    bounds.top() + GRID_MARGIN - top.offset_in_item,
+                    grid_row_height,
+                    grid_row_height - GRID_GAP,
+                    bounds.left() + GRID_MARGIN + (layout.slot_width - layout.tile_width) / 2.,
+                    layout.tile_width,
+                    layout.slot_width + GRID_GAP,
+                )
+            } else {
+                let height = layout.row_height();
+                let offset = -browser.scroll.0.borrow().base_handle.offset().y;
+                // 仅把仍可能与视口相交的行加入命中范围。
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let first = (offset / height).floor().max(0.) as usize;
+                (
+                    first,
+                    viewport.top() + height * first - offset,
+                    height,
+                    height,
+                    viewport.left(),
+                    (viewport.size.width - RIGHT_CLICK_WIDTH).max(Pixels::ZERO),
+                    Pixels::ZERO,
+                )
+            };
+        while y < viewport.bottom() && row * layout.columns < browser.visible.len() {
+            let first = row * layout.columns;
+            let right = (first + layout.columns).min(browser.visible.len());
+            for (column, &index) in browser.visible[first..right].iter().enumerate() {
+                let origin = point(left + column_step * column, y);
+                let bounds =
+                    Bounds::from_corners(origin, point(origin.x + card_width, y + card_height))
+                        .intersect(&viewport);
+                if bounds.size.height > Pixels::ZERO && bounds.size.width > Pixels::ZERO {
+                    hitboxes.push((index, bounds));
+                }
+            }
+            row += 1;
+            y += row_height;
+        }
+    }
+
+    fn selection_drag_input(
+        &self,
+        layout: FileLayout,
+        grid_row_height: Pixels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let pane_id = self.pane().id;
-        let hitboxes = self.pane().browser.selection_hitboxes.clone();
         let owner = cx.weak_entity();
         canvas(
             move |bounds, window, _| {
-                hitboxes.borrow_mut().clear();
                 // 表头和滚动条保留原有的鼠标交互。
-                let header = if grid { px(0.) } else { HEADER_HEIGHT };
+                let header = if layout.grid { px(0.) } else { HEADER_HEIGHT };
                 let viewport = Bounds::from_corners(
                     point(bounds.left(), (bounds.top() + header).min(bounds.bottom())),
                     point(
@@ -616,6 +1069,12 @@ impl App {
                             return;
                         }
                         let browser = &mut app.panes[app.pane_target].browser;
+                        Self::measure_selection_hitboxes(
+                            browser,
+                            layout,
+                            grid_row_height,
+                            viewport,
+                        );
                         let over_entry = browser
                             .selection_hitboxes
                             .borrow()
@@ -637,7 +1096,13 @@ impl App {
                             return;
                         }
                         let browser = &mut app.panes[app.pane_target].browser;
-                        let changed = if event.dragging() {
+                        let changed = if event.dragging() && browser.selection_drag_active() {
+                            Self::measure_selection_hitboxes(
+                                browser,
+                                layout,
+                                grid_row_height,
+                                viewport,
+                            );
                             browser.update_selection_drag(event.position, viewport)
                         } else {
                             browser.finish_selection_drag()
@@ -705,6 +1170,8 @@ impl App {
         let pane = self.pane();
         let pane_id = pane.id;
         let list = pane.view_mode == ViewMode::List;
+        let in_trash = self.in_trash();
+        let at_trash_root = self.at_trash_root();
         let compact = width < px(190.);
         let tight = width < px(85.);
         let external = cx.global::<ActivePreferences>().0.terminal.mode == TerminalMode::External;
@@ -721,41 +1188,82 @@ impl App {
             .flex_shrink_0()
             .gap_1()
             .when(tight, |tools| tools.gap(px(1.)))
-            .child(with_anchored_tooltip(
-                "file-status-terminal",
-                icon_button(
-                    "file-status-terminal-trigger",
-                    IconName::SquareTerminal,
+            .when(!in_trash, |tools| {
+                tools.child(with_anchored_tooltip(
+                    "file-status-terminal",
+                    icon_button(
+                        "file-status-terminal-trigger",
+                        IconName::SquareTerminal,
+                        terminal_label,
+                    )
+                    .small()
+                    .when(tight, |button| button.with_size(px(16.)))
+                    .selected(terminal_visible)
+                    .toggled(terminal_visible)
+                    .disabled(external && self.location().is_none())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.with_pane(pane_id, |this| this.toggle_terminal(window, cx));
+                    })),
                     terminal_label,
-                )
-                .small()
-                .when(tight, |button| button.with_size(px(16.)))
-                .selected(terminal_visible)
-                .toggled(terminal_visible)
-                .disabled(external && self.location().is_none())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.with_pane(pane_id, |this| this.toggle_terminal(window, cx));
-                })),
-                terminal_label,
-            ))
+                ))
+            })
             .when(!compact, |tools| {
                 tools
                     .child(self.view_switch_button(cx))
-                    .child(self.hidden_files_button(cx))
+                    .when(!at_trash_root, |tools| {
+                        tools.child(self.hidden_files_button(cx))
+                    })
             })
-            .child(with_anchored_tooltip(
-                "file-status-properties",
-                icon_button("file-status-properties-trigger", IconName::Info, "属性")
-                    .small()
-                    .when(tight, |button| button.with_size(px(16.)))
-                    .disabled(
-                        pane.browser.single_selected_entry().is_none() && self.location().is_none(),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.with_pane(pane_id, |this| this.open_status_properties(window, cx));
-                    })),
-                "属性",
-            ))
+            .when(at_trash_root, |tools| {
+                tools.children(
+                    [
+                        (
+                            FileAction::RestoreTrash,
+                            IconName::RotateCcw,
+                            "还原",
+                            self.can_restore_trash(),
+                        ),
+                        (
+                            FileAction::EmptyTrash,
+                            IconName::Trash,
+                            "清空回收站",
+                            self.can_empty_trash(),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(action, icon, label, enabled)| {
+                        with_anchored_tooltip(
+                            label,
+                            icon_button(label, icon, label)
+                                .small()
+                                .when(tight, |button| button.with_size(px(16.)))
+                                .disabled(!enabled)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.with_pane(pane_id, |this| {
+                                        this.file_action(action, None, window, cx)
+                                    });
+                                })),
+                            label,
+                        )
+                    }),
+                )
+            })
+            .when(!in_trash, |tools| {
+                tools.child(with_anchored_tooltip(
+                    "file-status-properties",
+                    icon_button("file-status-properties-trigger", IconName::Info, "属性")
+                        .small()
+                        .when(tight, |button| button.with_size(px(16.)))
+                        .disabled(
+                            pane.browser.single_selected_entry().is_none()
+                                && self.location().is_none(),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.with_pane(pane_id, |this| this.open_status_properties(window, cx));
+                        })),
+                    "属性",
+                ))
+            })
             .when(compact || list, |tools| {
                 tools.child(
                     Popover::new("file-status-more")
@@ -795,19 +1303,21 @@ impl App {
                                         },
                                     ),
                                 );
-                                let pane_owner = owner.clone();
-                                panel = panel.child(
-                                    Button::new("toggle-hidden")
-                                        .small()
-                                        .label(hidden_files_control(show_hidden).1)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = pane_owner.update(cx, |app, cx| {
-                                                app.with_pane(pane_id, |app| {
-                                                    app.set_show_hidden_files(!show_hidden, cx)
+                                if !at_trash_root {
+                                    let pane_owner = owner.clone();
+                                    panel = panel.child(
+                                        Button::new("toggle-hidden")
+                                            .small()
+                                            .label(hidden_files_control(show_hidden).1)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = pane_owner.update(cx, |app, cx| {
+                                                    app.with_pane(pane_id, |app| {
+                                                        app.set_show_hidden_files(!show_hidden, cx)
+                                                    });
                                                 });
-                                            });
-                                        }),
-                                );
+                                            }),
+                                    );
+                                }
                             }
                             panel.when(
                                 status_actions.map_or(list, |(mode, _)| mode == ViewMode::List),
@@ -866,33 +1376,191 @@ impl App {
     pub(super) fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         let pane = &mut self.panes[self.pane_target];
         if pane.view_mode != mode {
+            self.thumbnails.release_tab(pane.active_tab_id());
             pane.view_mode = mode;
             pane.browser.stop_child_counts();
             pane.zoom_step = clamp_zoom_step(mode, pane.zoom_step);
             pane.browser.scroll = UniformListScrollHandle::new();
             pane.browser.reset_grid_scroll();
+            self.thumbnails.pump(&self.visible_thumbnail_tabs(), cx);
             self.save_workspace(cx);
         }
+    }
+
+    fn update_grid_thumbnails(
+        &mut self,
+        (visible, nearby): (Range<usize>, Range<usize>),
+        layout: FileLayout,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let show_source = self.show_entry_location();
+        let size = DesktopThumbnailSize::for_scale(scale);
+        let pane = &mut self.panes[self.pane_target];
+        let tab_id = pane.active_tab_id();
+        let browser = &mut pane.browser;
+        let DirectoryState::Ready(snapshot) = &browser.state else {
+            return;
+        };
+        let bindings = &mut browser.grid_bindings;
+        bindings.prepare(
+            browser.snapshot_revision,
+            layout.icon_size,
+            show_source,
+            size.pixels(),
+        );
+        let revision = (browser.snapshot_revision, size.pixels());
+        if bindings.resident_revision != Some(revision) {
+            self.thumbnails
+                .retain_tab_files(tab_id, |key| key.belongs_to(snapshot, size.pixels()));
+            bindings.resident_revision = Some(revision);
+        }
+        let preference_revision = self.thumbnails.preference_revision();
+        if bindings.viewport.as_ref().is_some_and(|previous| {
+            previous.visible == visible
+                && previous.nearby == nearby
+                && previous.preference_revision == preference_revision
+                && previous.updated.elapsed() < FAILED_RETRY
+        }) {
+            return;
+        }
+        bindings.viewport = Some(GridThumbnailViewport {
+            visible: visible.clone(),
+            nearby: nearby.clone(),
+            preference_revision,
+            updated: Instant::now(),
+        });
+        // 额外保留列表测量用的边缘行，避免滚动时反复创建这些实体。
+        let retained =
+            nearby.start.saturating_sub(GRID_PREFETCH_LIMIT)..nearby.end + GRID_PREFETCH_LIMIT;
+        bindings
+            .cells
+            .retain(|_, cell| retained.contains(&cell.position));
+        let entries = visible
+            .clone()
+            .map(|position| (position, true))
+            .chain((visible.end..nearby.end).map(|position| (position, false)))
+            .chain(
+                (nearby.start..visible.start)
+                    .rev()
+                    .map(|position| (position, false)),
+            );
+        let mut priorities = HashMap::new();
+        for (order, (position, pinned)) in entries.enumerate() {
+            let entry = &snapshot.directory.entries[browser.visible[position]];
+            let cell = bindings.cells.get(&entry.path);
+            if let Some(cell) = cell
+                && let Some(key) = &cell.key
+                && key.matches_entry(entry)
+            {
+                priorities.insert(key.clone(), (pinned, order));
+                self.thumbnails
+                    .request(key, size, tab_id, Some(&cell.preview), cx);
+            } else if entry_appearance(entry.kind, entry.display_path().unwrap_or(&entry.path)).2
+                && let Some(key) = ThumbnailKey::new(entry)
+            {
+                let key = key.at_resolution(size.pixels());
+                self.thumbnails.request(&key, size, tab_id, None, cx);
+                priorities.insert(key, (pinned, order));
+            }
+        }
+        tracing::trace!(target: "ktfm_perf", first = visible.start, last = visible.end, ahead = nearby.end, "缩略图视口更新");
+        self.thumbnails.update_viewport(tab_id, priorities);
+        self.thumbnails.pump(&self.visible_thumbnail_tabs(), cx);
+    }
+
+    fn grid_viewport_observer(
+        &self,
+        layout: FileLayout,
+        row_height: Pixels,
+        scale: f32,
+        cx: &Context<Self>,
+    ) -> Rc<impl Fn(&mut gpui_kit::App) + use<>> {
+        let pane = self.pane();
+        let pane_id = pane.id;
+        let tab_id = pane.active_tab_id();
+        let revision = pane.browser.snapshot_revision;
+        let owner = cx.weak_entity();
+        Rc::new(move |cx: &mut gpui_kit::App| {
+            let _ = owner.update(cx, |app, cx| {
+                app.with_pane(pane_id, |app| {
+                    let pane = app.pane();
+                    if pane.active_tab_id() == tab_id
+                        && pane.browser.snapshot_revision == revision
+                        && pane.view_mode == ViewMode::Grid
+                    {
+                        app.schedule_grid_viewport(layout, row_height, scale, cx);
+                    }
+                });
+            });
+        })
+    }
+
+    fn schedule_grid_viewport(
+        &mut self,
+        layout: FileLayout,
+        row_height: Pixels,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = &mut self.panes[self.pane_target];
+        if std::mem::replace(&mut pane.browser.grid_bindings.viewport_pending, true) {
+            return;
+        }
+        let pane_id = pane.id;
+        let tab_id = pane.active_tab_id();
+        let revision = pane.browser.snapshot_revision;
+        // 一轮布局中新绑定的行只提交一次预取，保留行仅平移时无需新建任务。
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |app, cx| {
+                app.with_pane(pane_id, |app| {
+                    let pane = &mut app.panes[app.pane_target];
+                    if pane.active_tab_id() != tab_id {
+                        return;
+                    }
+                    pane.browser.grid_bindings.viewport_pending = false;
+                    if pane.browser.snapshot_revision != revision
+                        || pane.view_mode != ViewMode::Grid
+                    {
+                        return;
+                    }
+                    let scroll = &pane.browser.grid_scroll;
+                    let viewport = grid_thumbnail_ranges(
+                        scroll.logical_scroll_top(),
+                        scroll.viewport_bounds().size.height,
+                        row_height,
+                        layout.columns,
+                        pane.browser.visible.len(),
+                    );
+                    app.update_grid_thumbnails(viewport, layout, scale, cx);
+                });
+            });
+        });
     }
 
     fn file_row(
         &mut self,
         row: usize,
         layout: FileLayout,
+        row_height: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        self.schedule_grid_viewport(layout, row_height, window.scale_factor(), cx);
         let start = row * layout.columns;
-        let end = (start + layout.columns).min(self.panes[self.pane_target].browser.visible.len());
+        let browser = &mut self.panes[self.pane_target].browser;
+        let end = (start + layout.columns).min(browser.visible.len());
         h_flex()
             .id(("file-row", row))
             .w_full()
+            .h(row_height)
             .items_start()
             .gap(GRID_GAP)
             .pb(GRID_GAP)
             .children((start..end).filter_map(|position| {
                 let index = self.panes[self.pane_target].browser.visible[position];
-                let entry = self.file_entry(index, layout, window, cx)?;
+                let entry = self.file_entry(position, index, layout, window, cx)?;
                 // 等宽列槽铺满视口，卡片居中；两侧空白由文件区处理点击。
                 Some(
                     h_flex()
@@ -906,12 +1574,15 @@ impl App {
 
     fn file_entry(
         &mut self,
+        position: usize,
         index: usize,
         layout: FileLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let DirectoryState::Ready(directory) = &self.panes[self.pane_target].browser.state else {
+    ) -> Option<gpui_kit::AnyElement> {
+        let show_source = self.show_entry_location();
+        let pane = &mut self.panes[self.pane_target];
+        let DirectoryState::Ready(directory) = &pane.browser.state else {
             return None;
         };
         let file = directory.directory.entries.get(index)?;
@@ -920,36 +1591,124 @@ impl App {
             icon_size,
             ..
         } = layout;
-        let source = self
-            .show_entry_location()
-            .then(|| file.path.parent())
-            .flatten()
-            .map(|parent| parent.to_string_lossy().into_owned());
-        let pane_id = self.panes[self.pane_target].id;
-        let snapshot_revision = self.panes[self.pane_target].browser.snapshot_revision;
+        let pane_id = pane.id;
+        let snapshot_revision = pane.browser.snapshot_revision;
+        let resolution = DesktopThumbnailSize::for_scale(window.scale_factor()).pixels();
+        let bindings = &mut pane.browser.grid_bindings;
+        bindings.prepare(snapshot_revision, icon_size, show_source, resolution);
+        let cell = bindings.bind(position, file, &mut self.thumbnails, cx);
+        let card = cell.card.clone();
+        let name = cell.name.clone();
+        let source = cell.source.clone();
+        let pane = self.pane();
+        let file = pane.browser.entry(index)?;
         let rename_anchor = self.file_rename_anchor(pane_id, &file.path);
-        let name = SharedString::from(file.name.to_string_lossy().into_owned());
-        let (icon, _, previewable) = entry_appearance(file.kind, &file.path);
         let clipboard_mode = cx.global::<FileClipboard>().mode_for_path(&file.path);
-        let folder_drag =
-            (file.kind == EntryKind::Directory).then(|| BookmarkDrag::Folder(file.path.clone()));
-        let thumbnail = if previewable {
-            // 缩略图请求使用向上取整并饱和到 u16 的设备像素尺寸。
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let device_size = (f32::from(icon_size) * window.scale_factor()).ceil() as u16;
-            super::thumbnails::ThumbnailKey::new(file)
-                .and_then(|key| self.thumbnails.get_or_request(key, device_size, cx))
-        } else {
-            None
+        let state = GridCardState {
+            name,
+            source,
+            tile_width,
+            icon_size,
+            pane_id,
+            snapshot_revision,
+            index,
+            clipboard_mode,
+            directory: file.kind == EntryKind::Directory,
+            folder_path: (file.kind == EntryKind::Directory && !self.in_trash())
+                .then(|| file.path.clone()),
+            selected: pane.browser.is_selected(&file.path),
         };
-        let is_directory = file.kind == EntryKind::Directory;
+        if card.read(cx).state.as_ref() != Some(&state) {
+            card.update(cx, |card, cx| {
+                card.state = Some(state);
+                cx.notify();
+            });
+        }
+        let height = grid_row_height(icon_size, show_source) - GRID_GAP;
+        Some(
+            div()
+                .w(tile_width)
+                .h(height)
+                .when_some(rename_anchor, ElementExt::on_prepaint)
+                .child(card.cached(StyleRefinement::default().w(tile_width).h(height)))
+                .into_any_element(),
+        )
+    }
+}
+
+#[derive(PartialEq)]
+struct GridCardState {
+    name: SharedString,
+    source: Option<SharedString>,
+    tile_width: Pixels,
+    icon_size: Pixels,
+    pane_id: Uuid,
+    snapshot_revision: u64,
+    index: usize,
+    clipboard_mode: Option<TransferMode>,
+    directory: bool,
+    folder_path: Option<PathBuf>,
+    selected: bool,
+}
+
+struct GridCard {
+    owner: WeakEntity<App>,
+    state: Option<GridCardState>,
+    preview: Entity<GridPreview>,
+}
+
+impl Render for GridCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(state) = &self.state else {
+            return div().into_any_element();
+        };
+        let GridCardState {
+            name,
+            source,
+            tile_width,
+            icon_size,
+            pane_id,
+            snapshot_revision,
+            index,
+            clipboard_mode,
+            directory: is_directory,
+            folder_path,
+            selected,
+        } = state;
+        let (
+            tile_width,
+            icon_size,
+            pane_id,
+            snapshot_revision,
+            index,
+            clipboard_mode,
+            is_directory,
+            selected,
+        ) = (
+            *tile_width,
+            *icon_size,
+            *pane_id,
+            *snapshot_revision,
+            *index,
+            *clipboard_mode,
+            *is_directory,
+            *selected,
+        );
+        let name = name.clone();
+        let source = source.clone();
+        let folder_drag = folder_path.clone().map(BookmarkDrag::Folder);
+        let owner = self.owner.clone();
+        let click_owner = owner.clone();
+        let middle_owner = owner.clone();
+        let preview = self
+            .preview
+            .clone()
+            .cached(StyleRefinement::default().size(icon_size));
         let content_opacity = if clipboard_mode == Some(TransferMode::Move) {
             PENDING_CUT_OPACITY
         } else {
             1.
         };
-        let owner = cx.weak_entity();
-        let selected = self.panes[self.pane_target].browser.is_selected(&file.path);
         let theme = cx.theme();
         let hover = theme.list_hover;
         let active = file_selection_color(theme.mode);
@@ -958,105 +1717,94 @@ impl App {
         } else {
             theme.muted_foreground
         };
-        Some(
-            div()
-                .id(SharedString::from(format!(
-                    "file-entry-{snapshot_revision}-{index}"
-                )))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .text_base()
-                .flex_col()
-                .gap(GRID_LABEL_GAP)
-                .p(GRID_CARD_PADDING)
-                .rounded(GRID_CARD_RADIUS)
-                .w(tile_width)
-                .flex_shrink_0()
-                .on_prepaint(self.pane().browser.record_selection_hitbox(index))
-                .when_some(rename_anchor, ElementExt::on_prepaint)
-                .when_some(folder_drag, |entry, folder| {
-                    entry.on_drag(folder, BookmarkDrag::preview)
-                })
-                .when(selected, |entry| entry.bg(active))
-                .when(!selected, |entry| entry.hover(|style| style.bg(hover)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    if this.pane().id == pane_id
-                        && this.pane().browser.snapshot_revision == snapshot_revision {
-                        window.focus(&this.focus, cx);
+        let card = div()
+            .id("file-entry")
+            .flex()
+            .items_center()
+            .rounded_md()
+            .text_base()
+            .flex_col()
+            .gap(GRID_LABEL_GAP)
+            .p(GRID_CARD_PADDING)
+            .rounded(GRID_CARD_RADIUS)
+            .w(tile_width)
+            .flex_shrink_0()
+            .when(selected, |entry| entry.bg(active));
+        let icon = h_flex()
+            .justify_center()
+            .min_w_0()
+            .flex_shrink_0()
+            .opacity(content_opacity)
+            .w_full()
+            .h(icon_size)
+            .child(div().size(icon_size).child(preview));
+        let label = v_flex()
+            .min_w_0()
+            .max_w_full()
+            .w_full()
+            .opacity(content_opacity)
+            .child(
+                div()
+                    .text_center()
+                    .text_sm()
+                    .line_height(px(18.))
+                    .whitespace_normal()
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .child(truncated_text(name.clone(), name)),
+            )
+            .when_some(source, |name, source| {
+                name.child(
+                    div()
+                        .truncate()
+                        .text_center()
+                        .line_height(px(14.))
+                        .text_xs()
+                        .text_color(detail_color)
+                        .child(source),
+                )
+            });
+        let card = card
+            .child(icon)
+            .child(label)
+            .when_some(clipboard_mode, |entry, mode| {
+                entry.child(clipboard_marker(mode, cx).absolute().top_1().right_1())
+            });
+        card
+            .when_some(folder_drag, |entry, folder| {
+                entry.on_drag(folder, BookmarkDrag::preview)
+            })
+            .when(!selected, |entry| entry.hover(|style| style.bg(hover)))
+            .cursor_pointer()
+            .on_click(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let _ = click_owner.update(cx, |app, cx| {
+                    if app.pane().id == pane_id && app.pane().browser.snapshot_revision == snapshot_revision {
+                        window.focus(&app.focus, cx);
                         let modifiers = match event {
                             ClickEvent::Mouse(click) => click.down.modifiers,
                             _ => Modifiers::default(),
                         };
-                        this.activate_entry(index, event.click_count(), modifiers, window, cx);
+                        app.activate_entry(index, event.click_count(), modifiers, window, cx);
                     }
-                }))
-                .when(is_directory, |entry| {
-                    entry.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if matches!(event, ClickEvent::Mouse(click) if click.up.button == MouseButton::Middle)
-                            && this.pane().id == pane_id
-                            && this.pane().browser.snapshot_revision == snapshot_revision
-                        {
-                            cx.stop_propagation();
-                            this.middle_click_folder(index, window, cx);
-                        }
-                    }))
+                });
+            })
+            .when(is_directory, |entry| {
+                entry.on_aux_click(move |event: &ClickEvent, window, cx| {
+                    if matches!(event, ClickEvent::Mouse(click) if click.up.button == MouseButton::Middle) {
+                        let _ = middle_owner.update(cx, |app, cx| {
+                            if app.pane().id == pane_id && app.pane().browser.snapshot_revision == snapshot_revision {
+                                cx.stop_propagation();
+                                app.middle_click_folder(index, window, cx);
+                            }
+                        });
+                    }
                 })
-                .child({
-                    let preview = match thumbnail {
-                        Some(image) => img(image)
-                            .size(icon_size)
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element(),
-                        None => file_icon(file.kind, &file.path, icon, icon_size, window, cx),
-                    };
-                    h_flex()
-                        .justify_center()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .opacity(content_opacity)
-                        .w_full().h(icon_size)
-                        .child(preview)
-                })
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .max_w_full()
-                        .w_full()
-                        .opacity(content_opacity)
-                        .child(
-                            div()
-                                .text_center()
-                                .text_sm()
-                                .line_height(px(18.))
-                                .whitespace_normal()
-                                .line_clamp(3)
-                                .text_ellipsis()
-                                .child(truncated_text(name.clone(), name)),
-                        )
-                        .when_some(source, |name, source| {
-                            name.child(
-                                div()
-                                    .truncate()
-                                    .text_center()
-                                    .line_height(px(14.))
-                                    .text_xs()
-                                    .text_color(detail_color)
-                                    .child(source),
-                            )
-                        }),
-                )
-                .child(file_menu_trigger(move |menu, window, cx| {
-                    Self::build_file_item_menu(
-                        pane_id, snapshot_revision, index, menu, &owner, window, cx,
-                    )
-                }))
-                .when_some(clipboard_mode, |entry, mode| {
-                    entry.child(clipboard_marker(mode, cx).absolute().top_1().right_1())
-                }),
-        )
+            })
+            .child(file_menu_trigger(move |menu, window, cx| {
+                App::build_file_item_menu(pane_id, snapshot_revision, index, menu, &owner, window, cx)
+            }))
+            .into_any_element()
     }
 }
 
@@ -1065,6 +1813,44 @@ mod tests {
     use super::{FileLayout, GRID_GAP, GRID_MARGIN, ViewMode, wheel_zoom_steps, zoom_icon_size};
     use gpui_kit::px;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn scrollbar_offset_reports_a_viewport_change_without_rendering_rows() {
+        use gpui_kit::base::ScrollbarHandle as _;
+
+        let updates = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = updates.clone();
+        let scrollbar = super::ObservedGridScrollbar {
+            list: gpui_kit::ListState::new(10, gpui_kit::ListAlignment::Top, px(0.)),
+            row_height: px(80.),
+            rows: 10,
+            changed: std::rc::Rc::new(move || observed.set(observed.get() + 1)),
+        };
+        let initial_height = scrollbar.content_size().height;
+        assert_eq!(initial_height, px(836.));
+        scrollbar.set_offset(gpui_kit::point(px(0.), px(-80.)));
+        assert_eq!(updates.get(), 1);
+        assert_eq!(scrollbar.list.logical_scroll_top().item_ix, 1);
+        assert_eq!(scrollbar.content_size().height, initial_height);
+        scrollbar.end_drag();
+        assert_eq!(updates.get(), 2);
+    }
+
+    #[test]
+    fn thumbnail_prefetch_reaches_beyond_both_edges_without_crossing_the_directory_end() {
+        let top = gpui_kit::ListOffset {
+            item_ix: 20,
+            offset_in_item: px(30.),
+        };
+        assert_eq!(
+            super::grid_thumbnail_ranges(top, px(600.), px(100.), 8, 5_000),
+            (160..216, 128..312)
+        );
+        assert_eq!(
+            super::grid_thumbnail_ranges(top, px(600.), px(100.), 8, 180),
+            (160..180, 147..180)
+        );
+    }
 
     #[test]
     fn grid_reflows_at_the_next_icon_size() {

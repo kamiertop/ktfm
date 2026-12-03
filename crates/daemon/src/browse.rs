@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
-use vfs::Directory;
+use vfs::{Directory, EntryKind, EntryOrigin, FileIdentity, PathEntryReader};
 
 mod counts;
 mod search;
@@ -25,13 +25,40 @@ pub struct DirectorySnapshot {
 impl DirectorySnapshot {
     /// 读取目录或标签引用。取消时返回 `Interrupted`。
     pub fn read(source: ReadSource, cancelled: &AtomicBool) -> io::Result<Self> {
+        Self::read_entries(source, cancelled).map(Self::new)
+    }
+
+    /// 读取原始条目，复查时可先与现有快照比较再构建索引。
+    pub fn read_entries(source: ReadSource, cancelled: &AtomicBool) -> io::Result<Directory> {
         let is_cancelled = || cancelled.load(Relaxed);
         let directory = match source {
             ReadSource::Directory(path) => vfs::read_directory(&path, is_cancelled)?,
             ReadSource::Tag(paths) => vfs::read_references(paths, is_cancelled)?,
+            ReadSource::Trash => read_trash(is_cancelled)?,
+            ReadSource::TrashFolder { root, relative } => {
+                let trash = sys::trash::Trash::open()?;
+                let path = trash.directory(&root, &relative)?;
+                let mut directory = vfs::read_directory(&path, is_cancelled)?;
+                let info = trash.info(&root).unwrap_or_default();
+                for entry in &mut directory.entries {
+                    if is_cancelled() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    entry.origin = EntryOrigin::Trash {
+                        original_path: info
+                            .original_path
+                            .as_ref()
+                            .map(|root| root.join(&relative).join(&entry.name)),
+                        deletion_date: info.deletion_date.clone(),
+                        identity: FileIdentity::read(&entry.path).ok(),
+                        top_level: false,
+                    };
+                }
+                directory
+            }
             ReadSource::MissingTag => return Err(io::Error::other("标签已删除")),
         };
-        Ok(Self::new(directory))
+        Ok(directory)
     }
 
     /// 返回符合筛选条件的条目索引。未指定排序时保留快照顺序。
@@ -87,6 +114,56 @@ pub enum ReadSource {
     Directory(PathBuf),
     Tag(Vec<PathBuf>),
     MissingTag,
+    Trash,
+    TrashFolder { root: PathBuf, relative: PathBuf },
+}
+
+fn read_trash(cancelled: impl Fn() -> bool) -> io::Result<Directory> {
+    let trash = sys::trash::Trash::open()?;
+    let mut reader = PathEntryReader::default();
+    let mut directory = Directory {
+        entries: Vec::new(),
+        read_errors: 0,
+    };
+    let mut dated_entries = Vec::new();
+    for path in trash.paths(&cancelled) {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let Ok(path) = path else {
+            directory.read_errors += 1;
+            continue;
+        };
+        let info = trash.info(&path).unwrap_or_default();
+        let original_path = info.original_path;
+        let identity = FileIdentity::read(&path).ok();
+        let mut entry = reader.read(path);
+        if entry.kind == EntryKind::Missing {
+            directory.read_errors += 1;
+            continue;
+        }
+        if let Some(name) = original_path.as_deref().and_then(Path::file_name) {
+            name.clone_into(&mut entry.name);
+        }
+        entry.origin = EntryOrigin::Trash {
+            original_path,
+            deletion_date: info.deletion_date.clone(),
+            identity,
+            top_level: true,
+        };
+        dated_entries.push((info.deletion_date, entry));
+    }
+    order_trash_entries(&mut dated_entries);
+    directory.entries = dated_entries.into_iter().map(|(_, entry)| entry).collect();
+    Ok(directory)
+}
+
+fn order_trash_entries(entries: &mut [(Option<String>, vfs::Entry)]) {
+    entries.sort_unstable_by(|(date_a, a), (date_b, b)| {
+        date_b
+            .cmp(date_a)
+            .then_with(|| (&a.name, &a.path).cmp(&(&b.name, &b.path)))
+    });
 }
 
 fn filtered_entries(
@@ -101,7 +178,15 @@ fn filtered_entries(
         .enumerate()
         .take_while(|_| !cancelled.load(Relaxed))
         .filter(|(_, entry)| {
-            (show_hidden || !entry.is_hidden())
+            (show_hidden
+                || !entry.is_hidden()
+                || matches!(
+                    entry.origin,
+                    EntryOrigin::Trash {
+                        top_level: true,
+                        ..
+                    }
+                ))
                 && matcher.is_some_and(|matcher| matcher.matches(&entry.name))
         })
         .map(|(index, _)| index)
@@ -165,6 +250,25 @@ mod tests {
     use vfs::{Entry, EntryKind};
 
     #[test]
+    fn trash_lists_newer_files_before_older_directories() {
+        let entry = |name: &str, kind, date: Option<&str>| {
+            let mut entry = PathEntryReader::default().read(PathBuf::from(name));
+            entry.kind = kind;
+            (date.map(str::to_owned), entry)
+        };
+        let mut entries = [
+            entry("旧目录", EntryKind::Directory, Some("2026-12-01T10:30:00")),
+            entry("未知日期", EntryKind::File, None),
+            entry("新文件", EntryKind::File, Some("2026-12-03T09:15:00")),
+        ];
+        order_trash_entries(&mut entries);
+        assert_eq!(
+            entries.map(|(_, entry)| entry.name),
+            ["新文件", "旧目录", "未知日期"].map(std::ffi::OsString::from)
+        );
+    }
+
+    #[test]
     fn filename_matching_preserves_literal_and_regex_semantics() {
         let name = OsStr::new("Photo[2].JPG");
         assert!(NameMatcher::new("[2]", false, false).unwrap().matches(name));
@@ -184,6 +288,7 @@ mod tests {
             entries: ["照片", ".Photo.jpg", "Photo 1.png", "photo 2.png"]
                 .into_iter()
                 .map(|name| Entry {
+                    origin: EntryOrigin::Local,
                     name: name.into(),
                     path: name.into(),
                     kind: EntryKind::File,

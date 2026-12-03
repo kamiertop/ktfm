@@ -88,10 +88,9 @@ impl App {
         let Some(entry) = pane.browser.single_selected_entry() else {
             return;
         };
-        if matches!(
-            entry.kind,
-            EntryKind::File | EntryKind::Directory | EntryKind::Symlink
-        ) {
+        if matches!(entry.kind, EntryKind::File | EntryKind::Symlink)
+            || (entry.kind == EntryKind::Directory && !self.in_trash())
+        {
             self.choose_open_with(
                 entry.path.clone(),
                 entry.kind == EntryKind::Directory,

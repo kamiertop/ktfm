@@ -34,7 +34,8 @@ impl App {
         let entity = cx.entity().downgrade();
         let location = self.location();
         let home = self.home().map(ToOwned::to_owned);
-        let (home_active, home_missing) = (home.as_deref() == location, home.is_none());
+        let home_active = home.as_deref().is_some_and(|home| Some(home) == location);
+        let home_missing = home.is_none();
         let bookmarks = self.bookmarks.read(cx).items().iter();
         let has_bookmarks = bookmarks.clone().next().is_some();
         let next_ids = bookmarks.clone().skip(1).map(|item| Some(item.id));
@@ -191,18 +192,34 @@ impl App {
                         })
                         .when(home_missing, |row| row.opacity(0.5)),
                     )
-                    // 回收站尚未实现，先作为占位展示。
-                    .child(
-                        sidebar_row(
-                            "sidebar-trash",
-                            "回收站".to_owned(),
-                            IconName::Trash,
-                            None,
-                            false,
-                            cx,
+                    .when(cfg!(target_os = "linux"), |section| {
+                        let owner = entity.clone();
+                        section.child(
+                            sidebar_row(
+                                "sidebar-trash",
+                                "回收站".to_owned(),
+                                IconName::Trash,
+                                None,
+                                self.in_trash(),
+                                cx,
+                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.visit(Location::Trash, window, cx);
+                            }))
+                            .context_menu(move |menu, _, _| {
+                                let owner = owner.clone();
+                                menu.item(super::menu::app_menu_item(
+                                    &owner,
+                                    "在新标签页打开",
+                                    None,
+                                    |this, window, cx| {
+                                        this.new_tab(Some(Location::Trash), window, cx)
+                                    },
+                                ))
+                            }),
                         )
-                        .opacity(0.5),
-                    ),
+                    }),
             )
             // 固定项（主文件夹/回收站）与书签之间的分隔线。
             .child(div().mx_1().h(px(1.)).bg(sidebar_divider_color(theme.mode)))

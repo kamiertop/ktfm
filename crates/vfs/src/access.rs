@@ -7,7 +7,7 @@ use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 /// POSIX 所有者、所属组与权限位。账号无法解析时以数字 ID 表示。
 pub struct EntryAccess {
     pub owner: Arc<str>,
