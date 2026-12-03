@@ -244,7 +244,7 @@ mod tests {
             false,
             &AtomicBool::new(false),
             |batch| {
-                assert!(!batch.entries.is_empty());
+                assert_ne!(batch.entries, [] as [vfs::Entry; 0]);
                 batches += 1;
                 false
             },

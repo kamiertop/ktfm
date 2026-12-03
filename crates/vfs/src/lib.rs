@@ -6,9 +6,10 @@ pub use access::EntryAccess;
 mod local;
 
 pub use local::{
-    Directory, Entry, EntryKind, PathEntryReader, entry_size, read_child_count, read_directory,
-    read_references,
+    Directory, DirectoryStats, Entry, EntryKind, EntryOrigin, FileIdentity, PathEntryReader,
+    directory_stats, entry_size, read_child_count, read_directory, read_directory_progressively,
+    read_references, update_directory,
 };
 
 mod watch;
-pub use watch::{DirectoryWatch, hidden_under};
+pub use watch::{DirectoryChanges, DirectoryWatch, hidden_under};

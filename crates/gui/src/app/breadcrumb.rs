@@ -7,6 +7,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Pixels, Role, ScrollHandle, SharedString, Window, div, point, px, relative};
 use settings::config::tab::Location;
+use settings::config::workspace::SavedPath;
 
 use super::file_icon::file_icon;
 use crate::app::App;
@@ -53,7 +54,8 @@ impl App {
             .pane()
             .browser
             .single_selected_entry()
-            .map(|entry| entry.path.as_path())
+            .filter(|_| !matches!(self.current_location(), Some(Location::TrashFolder { .. })))
+            .and_then(vfs::Entry::display_path)
             .or_else(|| self.location())
             .map(Path::to_owned);
         let editing = self.pane().path_editor.is_some();
@@ -127,17 +129,47 @@ impl App {
             .flat_map(Path::ancestors)
             .map(|ancestor| {
                 let (name, icon) = self.path_appearance(ancestor);
-                (Some(ancestor.to_path_buf()), name, icon)
+                (
+                    Some(Location::directory(ancestor.to_path_buf())),
+                    name,
+                    icon,
+                )
             })
             .collect();
         path.reverse();
-        if let Some(location @ Location::Tag { .. }) = self.current_location() {
+        if let Some(location @ (Location::Tag { .. } | Location::Trash)) = self.current_location() {
             let (name, icon) = self.location_appearance(Some(location), cx);
             path.push((None, name, icon));
         }
+        if let Some(Location::TrashFolder {
+            root,
+            relative,
+            name,
+        }) = self.current_location()
+        {
+            path.push((Some(Location::Trash), "回收站".to_owned(), IconName::Trash));
+            path.extend(
+                relative
+                    .0
+                    .ancestors()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .map(|part| {
+                        let location = Location::TrashFolder {
+                            root: root.clone(),
+                            relative: SavedPath(part.to_owned()),
+                            name: name.clone(),
+                        };
+                        let (label, icon) = self.location_appearance(Some(&location), cx);
+                        (Some(location), label, icon)
+                    }),
+            );
+        }
         let selected = self.pane().browser.single_selected_entry();
         if let Some(entry) = selected {
-            let (icon, _, _) = entry_appearance(entry.kind, &entry.path);
+            let (icon, _, _) =
+                entry_appearance(entry.kind, entry.display_path().unwrap_or(&entry.path));
             path.push((None, entry.name.to_string_lossy().into_owned(), icon));
         }
         let selected_index = selected.map(|_| path.len() - 1);
@@ -182,7 +214,7 @@ impl App {
                             // 滚动时排版与绘制的悬停状态可能不同，文字颜色保持一致。
                             .hover(move |style| style.bg(color.opacity(0.28)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.navigate(destination.clone(), window, cx);
+                                this.visit(destination.clone(), window, cx);
                             }))
                     })
                     .child(icon)

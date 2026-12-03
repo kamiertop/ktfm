@@ -29,6 +29,7 @@ use super::preferences::{ActivePreferences, Preferences};
 use super::tabs::{BrowserTab, restore_tabs};
 use super::tags::{TagEditor, TagState};
 use super::thumbnails::Thumbnails;
+use super::trash::TrashConfirmation;
 use super::volumes::{SharedStorage, StorageDevices, VolumeUnlock, VolumeUnmounted};
 use super::window_geometry::{self, GeometrySaver};
 use super::workspace::WorkspaceWriter;
@@ -50,6 +51,7 @@ pub struct App {
     pub(super) file_job: Option<daemon::job::JobKind>,
     pub(super) file_name_editor: Option<FileNameEditor>,
     pub(super) file_properties: Option<FileProperties>,
+    pub(super) trash_confirmation: Option<TrashConfirmation>,
     #[cfg(target_os = "linux")]
     pub(super) open_with: Option<super::open_with::OpenWith>,
     pub(super) bookmarks: Entity<Bookmarks>,
@@ -248,10 +250,16 @@ impl App {
             file_job: None,
             file_name_editor: None,
             file_properties: None,
+            trash_confirmation: None,
             #[cfg(target_os = "linux")]
             open_with: None,
             panes: vec![pane],
-            thumbnails: Thumbnails::new(),
+            thumbnails: Thumbnails::new(
+                cx.global::<ActivePreferences>()
+                    .0
+                    .view
+                    .use_gnome_thumbnail_factory,
+            ),
             recent_directories: RecentDirectories::default(),
             pane_target: 0,
             active_pane: 0,
@@ -273,6 +281,13 @@ impl App {
         cx.observe_global::<super::file_table::FileColumnPreferences>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<ActivePreferences>(|this, cx| {
+            this.thumbnails.set_desktop_preference(
+                cx.global::<ActivePreferences>()
+                    .0
+                    .view
+                    .use_gnome_thumbnail_factory,
+                cx,
+            );
             if !cx.global::<ActivePreferences>().0.view.remember_tab_state {
                 this.clear_saved_tab_states();
             }
@@ -508,6 +523,7 @@ impl Render for App {
             .children(self.bookmark_properties_dialog(cx))
             .children(self.file_name_dialog(cx))
             .children(self.file_properties_dialog(cx))
+            .children(self.trash_confirmation_dialog(cx))
             .children(open_with)
             .children(self.tag_editor_dialog(cx))
             .children(self.volume_unlock_dialog(cx))

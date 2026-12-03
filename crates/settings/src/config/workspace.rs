@@ -211,6 +211,10 @@ mod tests {
                     id,
                     location: Location::Tag { id: tag },
                 },
+                TabItem {
+                    id: Uuid::new_v4(),
+                    location: Location::Trash,
+                },
             ];
             workspace.session.active = Some(id);
             workspace.save_to(&file)?;
@@ -222,6 +226,7 @@ mod tests {
             assert_eq!(file_bookmark.label.as_deref(), Some("封面"));
             assert_eq!(restored.session.active, Some(id));
             assert_eq!(restored.session.tabs[1].location, Location::Tag { id: tag });
+            assert_eq!(restored.session.tabs[2].location, Location::Trash);
             Ok(())
         })();
         fs::remove_dir_all(dir)?;

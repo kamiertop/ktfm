@@ -1,7 +1,7 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext, Context, Entity, Global};
 use settings::config::bookmark::Bookmarks;
@@ -29,6 +29,7 @@ struct Writer {
 struct Queue {
     pending: Option<Session>,
     running: bool,
+    write_after: Option<Instant>,
     error: Option<String>,
 }
 
@@ -119,8 +120,9 @@ impl WorkspaceWriter {
         let writer = self.clone();
         let save = cx.background_spawn(async move { writer.drain() });
         cx.spawn(async move |view, cx| {
-            save.await;
-            let _ = view.update(cx, |_, cx| cx.notify());
+            if save.await {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }
         })
         .detach();
     }
@@ -129,6 +131,7 @@ impl WorkspaceWriter {
         let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
         // 写盘期间只留下最新的会话快照。
         queue.pending = Some(session);
+        queue.write_after = Some(Instant::now() + Duration::from_millis(250));
         !std::mem::replace(&mut queue.running, true)
     }
 
@@ -143,7 +146,9 @@ impl WorkspaceWriter {
 
     pub(super) fn flush(&self) {
         // 退出时等待最后一个快照落盘，后台线程不依赖 GPUI 主线程。
-        let queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
+        let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
+        queue.write_after = None;
+        self.0.idle.notify_all();
         drop(
             self.0
                 .idle
@@ -152,28 +157,41 @@ impl WorkspaceWriter {
         );
     }
 
-    fn drain(&self) {
+    fn drain(&self) -> bool {
+        let mut status_changed = false;
         loop {
             let session = {
                 let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
+                // 连续切换期间合并快照，应用退出时则直接提交最后一次保存。
+                while let Some(delay) = queue
+                    .write_after
+                    .and_then(|when| when.checked_duration_since(Instant::now()))
+                {
+                    queue = self
+                        .0
+                        .idle
+                        .wait_timeout(queue, delay)
+                        .expect("会话保存队列的互斥锁不应中毒")
+                        .0;
+                }
+                queue.write_after = None;
                 let Some(session) = queue.pending.take() else {
                     queue.running = false;
                     self.0.idle.notify_all();
-                    return;
+                    return status_changed;
                 };
                 session
             };
+            tracing::debug!(target: "ktfm_perf", "写入标签页会话");
             let error = Workspace::update(move |workspace| workspace.session = session)
                 .err()
                 .map(|error| format!("保存标签页会话失败：{error}"));
             if let Some(error) = &error {
                 tracing::error!("{error}");
             }
-            self.0
-                .queue
-                .lock()
-                .expect("会话保存队列的互斥锁不应中毒")
-                .error = error;
+            let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
+            status_changed |= queue.error != error;
+            queue.error = error;
         }
     }
 }

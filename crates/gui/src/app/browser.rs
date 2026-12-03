@@ -1,20 +1,23 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
 
 use super::App;
+use super::file_area::GridBindings;
 use gpui_kit::{
     AppContext, Bounds, Context, ListAlignment, ListOffset, ListState, Modifiers, Pixels, Point,
     Result, Task, UniformListScrollHandle, Window, point, px,
 };
 use settings::config::tab::Location;
-use vfs::{DirectoryWatch, Entry, EntryKind};
+use settings::config::workspace::SavedPath;
+use uuid::Uuid;
+use vfs::{DirectoryChanges, DirectoryWatch, Entry, EntryKind};
 
 use daemon::browse::{
     ChildCount, ChildCountMonitor, DirectorySnapshot, FileSort, NameMatcher, ReadSource,
@@ -23,51 +26,74 @@ use daemon::browse::{
 mod search;
 pub(super) use search::SearchOptions;
 
-const ESTIMATED_GRID_ROW_PADDING: Pixels = px(60.);
-
 const RECENT_DIRECTORY_LIMIT: usize = 8;
 const RECENT_ENTRY_LIMIT: usize = 20_000;
+const CACHED_REFRESH_DELAY: Duration = Duration::from_millis(220);
 
 #[derive(Default)]
 pub(super) struct RecentDirectories(VecDeque<RecentDirectory>);
 
 struct RecentDirectory {
     path: PathBuf,
-    snapshot: Arc<DirectorySnapshot>,
-    visible: Vec<usize>,
+    view: CachedDirectoryView,
     query: String,
+    options: SearchOptions,
     show_hidden: bool,
     sort: FileSort,
 }
 
+#[derive(Clone)]
+struct CachedDirectoryView {
+    snapshot: Arc<DirectorySnapshot>,
+    visible: Vec<usize>,
+    counts: HashMap<usize, ChildCount>,
+    watch: Option<CachedWatch>,
+}
+
+#[derive(Clone)]
+struct CachedWatch {
+    pane_id: Uuid,
+    task: Rc<DirectoryWatchTask>,
+    revision: (u64, u64),
+}
+
+impl CachedWatch {
+    fn can_attach(&self, pane_id: Uuid) -> bool {
+        self.pane_id == pane_id && !self.task.status.failed.get()
+    }
+}
+
 impl RecentDirectories {
-    fn get(
-        &mut self,
-        path: &Path,
-        browser: &Browser,
-    ) -> Option<(Arc<DirectorySnapshot>, Vec<usize>)> {
+    fn get(&mut self, path: &Path, browser: &Browser) -> Option<CachedDirectoryView> {
         let index = self.0.iter().position(|entry| {
             entry.path == path
                 && entry.query == browser.query
+                && (entry.query.is_empty() || entry.options == browser.search_options)
                 && entry.show_hidden == browser.show_hidden
                 && entry.sort == browser.sort
         })?;
         let entry = self.0.remove(index)?;
-        let result = (entry.snapshot.clone(), entry.visible.clone());
+        let result = entry.view.clone();
         self.0.push_back(entry);
         Some(result)
     }
 
     fn insert(&mut self, entry: RecentDirectory) {
-        self.0.retain(|cached| cached.path != entry.path);
-        if entry.snapshot.directory.entries.len() <= RECENT_ENTRY_LIMIT {
+        self.0.retain(|cached| {
+            cached.path != entry.path
+                || cached.query != entry.query
+                || (!entry.query.is_empty() && cached.options != entry.options)
+                || cached.show_hidden != entry.show_hidden
+                || cached.sort != entry.sort
+        });
+        if entry.view.snapshot.directory.entries.len() <= RECENT_ENTRY_LIMIT {
             self.0.push_back(entry);
         }
         while self.0.len() > RECENT_DIRECTORY_LIMIT
             || self
                 .0
                 .iter()
-                .map(|entry| entry.snapshot.directory.entries.len())
+                .map(|entry| entry.view.snapshot.directory.entries.len())
                 .sum::<usize>()
                 > RECENT_ENTRY_LIMIT
         {
@@ -96,6 +122,55 @@ struct DirectoryWatchTask {
     _task: Task<()>,
     recursive: bool,
     ready: async_channel::Receiver<()>,
+    status: Rc<WatchStatus>,
+}
+
+#[derive(Default)]
+struct WatchStatus {
+    dirty: Cell<bool>,
+    revision: Cell<u64>,
+    events: RefCell<Option<Arc<AtomicU64>>>,
+    journal: RefCell<VecDeque<DirectoryChanges>>,
+    failed: Cell<bool>,
+}
+
+impl WatchStatus {
+    fn record(&self, changes: DirectoryChanges) {
+        let mut journal = self.journal.borrow_mut();
+        if journal.len() == 16 {
+            journal.pop_front();
+        }
+        journal.push_back(changes);
+    }
+
+    fn changes_since(&self, since: u64) -> Option<(HashSet<PathBuf>, u64)> {
+        let mut through = since;
+        let mut paths = HashSet::new();
+        for batch in self.journal.borrow().iter() {
+            if batch.through <= through {
+                continue;
+            }
+            if batch.since > through {
+                return None;
+            }
+            through = batch.through;
+            paths.extend(batch.paths.as_ref()?.iter().cloned());
+            if paths.len() > 1024 {
+                return None;
+            }
+        }
+        (through > since && through == self.stamp().1).then_some((paths, through))
+    }
+
+    fn stamp(&self) -> (u64, u64) {
+        (
+            self.revision.get(),
+            self.events
+                .borrow()
+                .as_ref()
+                .map_or(0, |events| events.load(Relaxed)),
+        )
+    }
 }
 
 pub(super) enum SelectedSize {
@@ -132,20 +207,16 @@ pub(super) struct TabBrowseState {
     before_search: Option<BrowsePosition>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct BrowsePosition {
     selection: Selection,
     pub(super) scroll: Option<ScrollAnchor>,
 }
 
 impl TabBrowseState {
-    /// 历史导航返回时只需要恢复滚动位置。
-    pub(super) fn from_scroll(scroll: ScrollAnchor) -> Self {
+    pub(super) fn from_position(position: BrowsePosition) -> Self {
         Self {
-            position: BrowsePosition {
-                scroll: Some(scroll),
-                ..BrowsePosition::default()
-            },
+            position,
             ..Self::default()
         }
     }
@@ -164,11 +235,10 @@ pub(super) struct ScrollAnchor {
 struct GridScrollLayout {
     columns: usize,
     tile_width: Pixels,
-    icon_size: Pixels,
-    revision: u64,
+    row_height: Pixels,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Selection {
     paths: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
@@ -202,6 +272,12 @@ pub(super) enum FilterPhase {
     Search,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotCoverage {
+    Partial,
+    Complete,
+}
+
 pub(super) struct Browser {
     pub(super) state: DirectoryState,
     pub(super) query: String,
@@ -210,6 +286,8 @@ pub(super) struct Browser {
     pub(super) show_hidden: bool,
     pub(super) visible: Vec<usize>,
     sort: FileSort,
+    trash_sort: FileSort,
+    sorting_trash_root: bool,
     child_counts: HashMap<usize, ChildCount>,
     child_count_scope: Option<ChildCountScope>,
     child_count_task: Option<ReadTask>,
@@ -221,8 +299,8 @@ pub(super) struct Browser {
     pub(super) scroll: UniformListScrollHandle,
     pub(super) scroll_layout: Option<(usize, Pixels)>,
     pub(super) grid_scroll: ListState,
+    pub(super) grid_bindings: GridBindings,
     grid_layout: Option<GridScrollLayout>,
-    grid_entry_count: usize,
     search_base: Option<search::BrowseBeforeSearch>,
     search_origin: Option<BrowsePosition>,
     pub(super) restore_row: Option<RowRestore>,
@@ -231,7 +309,10 @@ pub(super) struct Browser {
     pub(super) filtering: FilterPhase,
     pub(super) snapshot_revision: u64,
     read_task: Option<ReadTask>,
-    directory_watch: Option<DirectoryWatchTask>,
+    coverage: SnapshotCoverage,
+    cached_refresh: Option<Task<()>>,
+    directory_watch: Option<Rc<DirectoryWatchTask>>,
+    validated_watch_revision: Option<(u64, u64)>,
     watch_show_hidden: Arc<AtomicBool>,
     refresh_pending: bool,
     filter_task: Option<ReadTask>,
@@ -276,6 +357,144 @@ impl FileSelectionDirection {
 }
 
 impl Browser {
+    fn replace_snapshot(
+        &mut self,
+        snapshot: Arc<DirectorySnapshot>,
+        visible: Vec<usize>,
+        counts: Option<HashMap<usize, ChildCount>>,
+    ) {
+        // 刷新时按路径保留滚动锚点，文件插入或移除后仍能回到附近。
+        let scroll = self.scroll_anchor().filter(|anchor| {
+            self.coverage == SnapshotCoverage::Complete
+                || anchor.position > 0
+                || anchor.offset_in_item > Pixels::ZERO
+                || self.restore_row.is_some()
+        });
+        self.snapshot_revision += 1;
+        self.filter_task = None;
+        self.filtering = FilterPhase::Idle;
+        self.stop_child_counts();
+        // 保留仍存在的目录计数，让监听任务在后台校验，避免大小列闪回占位符。
+        self.child_counts = counts.unwrap_or_else(|| {
+            self.snapshot().map_or_else(HashMap::new, |previous| {
+                snapshot.remap_child_counts(previous, &self.child_counts)
+            })
+        });
+        self.state = DirectoryState::Ready(snapshot);
+        self.visible = visible;
+        self.prune_selection(false);
+        if let Some(anchor) = scroll
+            && self.visible_position(&anchor.path) != Some(anchor.position)
+        {
+            self.restore_scroll(&anchor);
+        }
+        self.restore_snapshot_position();
+    }
+
+    fn fail_snapshot(&mut self, error: std::io::Error) {
+        self.snapshot_revision += 1;
+        self.coverage = SnapshotCoverage::Complete;
+        self.validated_watch_revision = None;
+        self.stop_child_counts();
+        self.child_counts.clear();
+        self.filter_task = None;
+        self.filtering = FilterPhase::Idle;
+        self.visible.clear();
+        self.clear_selection();
+        self.state = DirectoryState::Failed(error.to_string());
+    }
+
+    fn restore_snapshot_position(&mut self) {
+        if let Some(saved) = self.tab_restore.take() {
+            self.selection = saved.position.selection;
+            self.prune_selection(true);
+            if let Some(anchor) = saved.position.scroll {
+                self.restore_scroll(&anchor);
+            }
+        }
+        if let Some(path) = self.reveal_path.take()
+            && let Some(position) = self.visible_position(&path)
+        {
+            self.selection.paths = BTreeSet::from([path.clone()]);
+            self.selection.anchor = Some(path);
+            self.selection.range_end = None;
+            self.restore_row = None;
+            self.reveal_row = Some(position);
+        }
+    }
+
+    fn validate_watch(&mut self, revision: Option<(u64, u64)>) {
+        self.validated_watch_revision = revision;
+        if let Some(watch) = &self.directory_watch
+            && Some(watch.status.stamp()) == revision
+        {
+            watch.status.dirty.set(false);
+        }
+    }
+
+    fn is_current_read(&self, request: &Arc<AtomicBool>) -> bool {
+        self.read_task
+            .as_ref()
+            .is_some_and(|task| Arc::ptr_eq(&task.cancelled, request))
+    }
+
+    pub(super) fn can_suspend(&self, remember: bool) -> bool {
+        let ready = matches!(self.state, DirectoryState::Ready(_))
+            && self.coverage == SnapshotCoverage::Complete;
+        let reading = self.query.is_empty() && self.read_task.is_some();
+        (ready || reading)
+            && (remember || self.query.is_empty())
+            && self.filtering == FilterPhase::Idle
+            && self.directory_watch.is_some()
+    }
+
+    pub(super) fn empty_for_tab(&self) -> Self {
+        let mut next = Self::new(self.show_hidden);
+        next.sort = self.sort;
+        next.trash_sort = self.trash_sort;
+        next.sorting_trash_root = self.sorting_trash_root;
+        next.search_options = self.search_options;
+        next.snapshot_revision = self.snapshot_revision;
+        next
+    }
+
+    pub(super) fn suspend(&mut self) {
+        self.selection_drag = None;
+        self.selection_hitboxes.borrow_mut().clear();
+        self.stop_child_counts();
+        self.size_read = None;
+        // 普通目录读取属于标签页，切换后仍可以在驻留视图里提交。
+        let reading = !self.query.is_empty() && self.read_task.take().is_some();
+        let refreshing = self.cached_refresh.take().is_some();
+        if (reading || refreshing)
+            && let Some(watch) = &self.directory_watch
+        {
+            watch.status.dirty.set(true);
+        }
+    }
+
+    pub(super) fn resume(&mut self, revision: u64, remember: bool) -> bool {
+        // 使旧视图的事件失效，同时沿用这个标签页已测量的网格行。
+        let previous = self.snapshot_revision;
+        self.snapshot_revision = revision.max(previous) + 1;
+        self.grid_bindings
+            .carry_revision(previous, self.snapshot_revision);
+        if !remember {
+            self.clear_selection();
+            self.restore_row = None;
+            self.tab_restore = None;
+            self.scroll = UniformListScrollHandle::new();
+            self.grid_scroll.scroll_to(ListOffset::default());
+        }
+        self.directory_watch.as_ref().is_none_or(|watch| {
+            watch.status.dirty.replace(false)
+                || watch.status.failed.get()
+                || self
+                    .validated_watch_revision
+                    .is_some_and(|revision| revision != watch.status.stamp())
+        })
+    }
+
     pub(super) fn take_tab_browse_state(&mut self, search: String) -> TabBrowseState {
         TabBrowseState {
             search,
@@ -283,6 +502,16 @@ impl Browser {
             position: self.take_browse_position(),
             before_search: self.search_origin.take(),
         }
+    }
+
+    pub(super) fn history_position(&self) -> BrowsePosition {
+        self.tab_restore.as_ref().map_or_else(
+            || BrowsePosition {
+                scroll: self.scroll_anchor(),
+                selection: self.selection.clone(),
+            },
+            |saved| saved.position.clone(),
+        )
     }
 
     fn take_browse_position(&mut self) -> BrowsePosition {
@@ -364,17 +593,8 @@ impl Browser {
         });
     }
 
-    pub(super) fn record_selection_hitbox(
-        &self,
-        index: usize,
-    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut gpui_kit::App) + use<> {
-        let hitboxes = self.selection_hitboxes.clone();
-        move |bounds, window, _| {
-            let bounds = bounds.intersect(&window.content_mask().bounds);
-            if bounds.size.width > Pixels::ZERO && bounds.size.height > Pixels::ZERO {
-                hitboxes.borrow_mut().push((index, bounds));
-            }
-        }
+    pub(super) fn selection_drag_active(&self) -> bool {
+        self.selection_drag.is_some()
     }
 
     pub(super) fn update_selection_drag(
@@ -607,6 +827,10 @@ impl Browser {
         self.child_counts.get(&index)?.count
     }
 
+    pub(super) fn sort(&self) -> FileSort {
+        self.sort
+    }
+
     pub(super) fn stop_child_counts(&mut self) {
         self.child_count_scope = None;
         self.child_count_task = None;
@@ -680,61 +904,45 @@ impl Browser {
         }
     }
 
+    pub(super) fn scrollbar_ready(&self) -> bool {
+        self.coverage == SnapshotCoverage::Complete
+    }
+
     pub(super) fn prepare_grid_scroll(
         &mut self,
         columns: usize,
         tile_width: Pixels,
-        icon_size: Pixels,
+        row_height: Pixels,
     ) {
         let layout = GridScrollLayout {
             columns,
             tile_width,
-            icon_size,
-            revision: self.snapshot_revision,
+            row_height,
         };
         let rows = self.visible.len().div_ceil(columns);
         let previous_rows = self.grid_scroll.item_count();
-        if self.grid_layout.as_ref() == Some(&layout) && self.visible.len() > self.grid_entry_count
-        {
-            if previous_rows > 0 && !self.grid_entry_count.is_multiple_of(columns) {
-                self.grid_scroll
-                    .remeasure_items(previous_rows - 1..previous_rows);
-            }
-            if rows > previous_rows {
-                self.grid_scroll
-                    .splice(previous_rows..previous_rows, rows - previous_rows);
-            }
-        } else if self.grid_layout.as_ref() != Some(&layout) || rows != previous_rows {
-            if let Some(previous) = &self.grid_layout
-                && previous.columns == columns
-                && previous.revision == layout.revision
-                && self.grid_scroll.item_count() == rows
-            {
-                self.grid_scroll.remeasure();
-            } else {
-                let previous_top = self.grid_layout.as_ref().map(|previous| {
-                    let top = self.grid_scroll.logical_scroll_top();
-                    ListOffset {
-                        item_ix: top.item_ix * previous.columns / columns,
-                        offset_in_item: top.offset_in_item,
-                    }
-                });
-                // 列数改变后沿用原首行的文件定位，并保留行内滚动偏移。
-                self.grid_scroll
-                    .reset_with_uniform_height(rows, icon_size + ESTIMATED_GRID_ROW_PADDING);
-                if let Some(top) = previous_top {
-                    self.grid_scroll.scroll_to(top);
+        // 新增行也必须带上高度提示，否则滚到尚未测量的行会改变滚动范围。
+        if self.grid_layout.as_ref() != Some(&layout) || rows != previous_rows {
+            let previous_top = self.grid_layout.as_ref().map(|previous| {
+                let top = self.grid_scroll.logical_scroll_top();
+                ListOffset {
+                    item_ix: top.item_ix * previous.columns / columns,
+                    offset_in_item: top.offset_in_item,
                 }
+            });
+            // 列数改变后沿用原首行的文件定位，并保留行内滚动偏移。
+            self.grid_scroll.reset_with_uniform_height(rows, row_height);
+            if let Some(top) = previous_top {
+                self.grid_scroll.scroll_to(top);
             }
             self.grid_layout = Some(layout);
         }
-        self.grid_entry_count = self.visible.len();
     }
 
     pub(super) fn reset_grid_scroll(&mut self) {
         self.grid_scroll.reset(0);
+        self.grid_bindings = GridBindings::default();
         self.grid_layout = None;
-        self.grid_entry_count = 0;
     }
 
     pub(super) fn new(show_hidden: bool) -> Self {
@@ -746,6 +954,8 @@ impl Browser {
             show_hidden,
             visible: Vec::new(),
             sort: FileSort::default(),
+            trash_sort: FileSort::default(),
+            sorting_trash_root: false,
             child_counts: HashMap::new(),
             child_count_scope: None,
             child_count_task: None,
@@ -756,9 +966,9 @@ impl Browser {
             reveal_row: None,
             scroll: UniformListScrollHandle::new(),
             scroll_layout: None,
-            grid_scroll: ListState::new(0, ListAlignment::Top, px(400.)),
+            grid_scroll: ListState::new(0, ListAlignment::Top, Pixels::ZERO),
+            grid_bindings: GridBindings::default(),
             grid_layout: None,
-            grid_entry_count: 0,
             search_base: None,
             search_origin: None,
             restore_row: None,
@@ -767,7 +977,10 @@ impl Browser {
             filtering: FilterPhase::Idle,
             snapshot_revision: 0,
             read_task: None,
+            coverage: SnapshotCoverage::Complete,
+            cached_refresh: None,
             directory_watch: None,
+            validated_watch_revision: None,
             watch_show_hidden: Arc::new(AtomicBool::new(show_hidden)),
             refresh_pending: false,
             filter_task: None,
@@ -777,6 +990,44 @@ impl Browser {
 }
 
 impl App {
+    pub(super) fn remember_directory_view(&mut self) {
+        let Some(path) = self.location().map(Path::to_owned) else {
+            return;
+        };
+        let browser = &self.pane().browser;
+        let DirectoryState::Ready(snapshot) = &browser.state else {
+            return;
+        };
+        if browser.filtering != FilterPhase::Idle
+            || browser.coverage == SnapshotCoverage::Partial
+            || browser.search_error().is_some()
+            || snapshot.directory.entries.len() > RECENT_ENTRY_LIMIT
+        {
+            return;
+        }
+        let cached = RecentDirectory {
+            path,
+            view: CachedDirectoryView {
+                snapshot: snapshot.clone(),
+                visible: browser.visible.clone(),
+                counts: browser.child_counts.clone(),
+                watch: browser.directory_watch.as_ref().and_then(|task| {
+                    let revision = browser.validated_watch_revision?;
+                    (browser.query.is_empty() && !task.recursive).then(|| CachedWatch {
+                        pane_id: self.pane().id,
+                        task: task.clone(),
+                        revision,
+                    })
+                }),
+            },
+            query: browser.query.clone(),
+            options: browser.search_options,
+            show_hidden: browser.show_hidden,
+            sort: browser.sort,
+        };
+        self.recent_directories.insert(cached);
+    }
+
     pub(super) fn sort_directory(&mut self, sort: FileSort, cx: &mut Context<Self>) {
         let searching = self.recursive_search();
         let browser = &mut self.panes[self.pane_target].browser;
@@ -968,7 +1219,9 @@ impl App {
     }
 
     pub(super) fn load_directory(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        self.thumbnails.release_tab(self.pane().active_tab_id());
         let source = self.read_source(cx);
+        let sorting_trash_root = matches!(source, Some(ReadSource::Trash));
         let tag_pending = matches!(source, Some(ReadSource::MissingTag))
             .then(|| self.tag_state.read(cx))
             .filter(|state| state.loaded_tags().is_none())
@@ -977,6 +1230,10 @@ impl App {
                 None => DirectoryState::Loading { show_message: true },
             });
         let browser = &mut self.panes[self.pane_target].browser;
+        if browser.sorting_trash_root != sorting_trash_root {
+            std::mem::swap(&mut browser.sort, &mut browser.trash_sort);
+            browser.sorting_trash_root = sorting_trash_root;
+        }
         browser.reset_entries();
         browser.search_base = None;
         browser.search_origin = browser
@@ -1002,23 +1259,65 @@ impl App {
             show_message: false,
         };
         if let ReadSource::Directory(path) = &source {
+            if self.restore_cached_directory(path) {
+                tracing::debug!(target: "ktfm_perf", cache = "hit", "恢复目录视图");
+                let browser = &self.pane().browser;
+                if browser.directory_watch.as_ref().is_some_and(|watch| {
+                    browser.validated_watch_revision == Some(watch.status.stamp())
+                }) {
+                    cx.notify();
+                } else {
+                    self.watch_directory(path, cx);
+                    self.defer_cached_refresh(cx);
+                }
+                return;
+            }
+            tracing::debug!(target: "ktfm_perf", cache = "miss", "恢复目录视图");
             if self.recursive_search() {
                 self.start_directory_search(search::SearchUpdate::Navigation, cx);
                 return;
             }
             self.watch_directory(path, cx);
-            self.restore_cached_directory(path);
+        } else if matches!(source, ReadSource::Trash | ReadSource::TrashFolder { .. }) {
+            self.watch_trash(cx);
         }
-        self.read_snapshot(source, cx);
+        self.read_snapshot(source, None, cx);
     }
 
-    fn restore_cached_directory(&mut self, path: &Path) {
-        if let Some((snapshot, visible)) = self
+    fn restore_cached_directory(&mut self, path: &Path) -> bool {
+        if let Some(view) = self
             .recent_directories
             .get(path, &self.panes[self.pane_target].browser)
         {
-            self.replace_snapshot(snapshot, visible, None);
+            self.replace_snapshot(view.snapshot, view.visible, Some(view.counts));
+            let pane = &mut self.panes[self.pane_target];
+            if pane.browser.directory_watch.is_none()
+                && let Some(watch) = view.watch.filter(|watch| watch.can_attach(pane.id))
+            {
+                pane.browser.validated_watch_revision = Some(watch.revision);
+                pane.browser.directory_watch = Some(watch.task);
+            }
+            true
+        } else {
+            false
         }
+    }
+
+    pub(super) fn defer_cached_refresh(&mut self, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[self.pane_target];
+        let pane_id = pane.id;
+        let timer = cx.background_executor().timer(CACHED_REFRESH_DELAY);
+        // 先让缓存画面和输入响应稳定下来，快速切走时取消本轮复查。
+        pane.browser.cached_refresh = Some(cx.spawn(async move |app, cx| {
+            timer.await;
+            let _ = app.update(cx, |app, cx| {
+                app.with_pane(pane_id, |app| {
+                    app.panes[app.pane_target].browser.cached_refresh = None;
+                    app.refresh_watched_directory(cx);
+                });
+            });
+        }));
+        cx.notify();
     }
 
     fn watch_directory(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -1028,7 +1327,7 @@ impl App {
             .browser
             .directory_watch
             .as_ref()
-            .is_some_and(|watch| watch.recursive == recursive)
+            .is_some_and(|watch| watch.recursive == recursive && !watch.status.failed.get())
         {
             return;
         }
@@ -1037,6 +1336,8 @@ impl App {
         let show_hidden = pane.browser.watch_show_hidden.clone();
         let executor = cx.background_executor().clone();
         let (watch_started, ready) = async_channel::bounded(1);
+        let status = Rc::new(WatchStatus::default());
+        let watched = status.clone();
         let task = cx.spawn(async move |this, cx| {
             let watch = executor
                 .spawn(async move {
@@ -1050,26 +1351,29 @@ impl App {
                     DirectoryWatch::new(&path)
                 })
                 .await;
-            watch_started.close();
             let watch = match watch {
-                Ok(watch) => watch,
+                Ok(watch) => {
+                    watched.events.replace(Some(watch.event_revision()));
+                    watch_started.close();
+                    watch
+                }
                 Err(error) => {
                     tracing::warn!(%error, "无法监听目录");
-                    let _ = this.update(cx, |this, _| {
-                        this.with_pane(pane_id, |this| {
-                            this.panes[this.pane_target].browser.directory_watch = None;
-                        });
-                    });
+                    watched.failed.set(true);
+                    watch_started.close();
                     return;
                 }
             };
             while watch.changed().await {
                 // 合并复制、解压等短时间内连续产生的文件系统事件。
-                executor.timer(Duration::from_millis(120)).await;
+                executor.timer(Duration::from_millis(100)).await;
                 watch.coalesce();
+                let Some(changes) = watch.take_changes() else {
+                    continue;
+                };
                 if this
                     .update(cx, |this, cx| {
-                        this.with_pane(pane_id, |this| this.refresh_directory(cx))
+                        this.directory_watch_changed(pane_id, &watched, Some(changes), cx)
                     })
                     .ok()
                     .flatten()
@@ -1078,28 +1382,180 @@ impl App {
                     break;
                 }
             }
+            watched.failed.set(true);
         });
-        pane.browser.directory_watch = Some(DirectoryWatchTask {
+        pane.browser.validated_watch_revision = None;
+        pane.browser.directory_watch = Some(Rc::new(DirectoryWatchTask {
             _task: task,
             recursive,
             ready,
+            status,
+        }));
+    }
+
+    fn directory_watch_changed(
+        &mut self,
+        pane_id: Uuid,
+        status: &Rc<WatchStatus>,
+        changes: Option<DirectoryChanges>,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        status.revision.set(status.revision.get() + 1);
+        if let Some(changes) = changes {
+            status.record(changes);
+        }
+        self.with_pane(pane_id, |this| {
+            let active = this
+                .pane()
+                .browser
+                .directory_watch
+                .as_ref()
+                .is_some_and(|watch| Rc::ptr_eq(&watch.status, status));
+            // 隐藏的标签页仅记下变更，重新显示时才校对快照。
+            status.dirty.set(!active);
+            if !active {
+                return;
+            }
+            this.refresh_watched_directory(cx);
+        })
+    }
+
+    fn refresh_watched_directory(&mut self, cx: &mut Context<Self>) {
+        let browser = &self.pane().browser;
+        if let Some(path) = self.location()
+            && let Some(watch) = browser.directory_watch.as_ref()
+            && !watch.status.failed.get()
+            && let Some((_, observed)) = browser.validated_watch_revision
+            && browser.query.is_empty()
+            && browser.read_task.is_none()
+            && browser.cached_refresh.is_none()
+            && browser.coverage == SnapshotCoverage::Complete
+            && browser.filtering == FilterPhase::Idle
+            && browser
+                .snapshot()
+                .is_some_and(|snapshot| snapshot.directory.read_errors == 0)
+            && let Some((paths, through)) = watch.status.changes_since(observed)
+            && paths.iter().all(|entry| entry.parent() == Some(path))
+        {
+            self.read_snapshot(
+                ReadSource::Directory(path.to_owned()),
+                Some((paths, through)),
+                cx,
+            );
+        } else {
+            self.refresh_directory(cx);
+        }
+    }
+
+    fn watch_trash(&mut self, cx: &mut Context<Self>) {
+        let folder = match self.current_location() {
+            Some(Location::TrashFolder { root, relative, .. }) => {
+                Some((root.0.clone(), relative.0.clone()))
+            }
+            _ => None,
+        };
+        let pane = &mut self.panes[self.pane_target];
+        let pane_id = pane.id;
+        let executor = cx.background_executor().clone();
+        let (started, ready) = async_channel::bounded(1);
+        let status = Rc::new(WatchStatus::default());
+        let watched = status.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let stamp = move || {
+                let trash = sys::trash::Trash::open().ok()?;
+                let modified = folder.as_ref().and_then(|(root, relative)| {
+                    let path = trash.directory(root, relative).ok()?;
+                    path.metadata().ok()?.modified().ok()
+                });
+                Some((trash.stamp(), modified))
+            };
+            let mut previous = executor
+                .spawn({
+                    let stamp = stamp.clone();
+                    async move { stamp() }
+                })
+                .await;
+            started.close();
+            loop {
+                // 回收站可能分布在新挂载的卷上，也可能尚未创建。
+                executor.timer(Duration::from_secs(2)).await;
+                let next = executor
+                    .spawn({
+                        let stamp = stamp.clone();
+                        async move { stamp() }
+                    })
+                    .await;
+                if next != previous {
+                    previous = next;
+                    if this
+                        .update(cx, |this, cx| {
+                            this.directory_watch_changed(pane_id, &watched, None, cx)
+                        })
+                        .ok()
+                        .flatten()
+                        .is_none()
+                    {
+                        break;
+                    }
+                }
+            }
         });
+        pane.browser.validated_watch_revision = None;
+        pane.browser.directory_watch = Some(Rc::new(DirectoryWatchTask {
+            _task: task,
+            recursive: false,
+            ready,
+            status,
+        }));
     }
 
     pub(super) fn refresh_after_file_operation(
         &mut self,
         reveal: Option<PathBuf>,
+        changes: Option<HashSet<PathBuf>>,
         cx: &mut Context<Self>,
     ) {
-        self.panes[self.pane_target].browser.read_task = None;
-        self.panes[self.pane_target].browser.refresh_pending = false;
-        self.panes[self.pane_target].browser.reveal_path = reveal;
+        let path = self.location().map(Path::to_owned);
+        let browser = &mut self.panes[self.pane_target].browser;
+        let watch = browser.directory_watch.as_ref();
+        if let Some(watch) = watch {
+            watch.status.revision.set(watch.status.revision.get() + 1);
+        }
+        browser.reveal_path = reveal;
+        if let (Some(path), Some(mut changes), Some((_, through)), Some(watch)) =
+            (path, changes, browser.validated_watch_revision, watch)
+            && browser.query.is_empty()
+            && !watch.status.failed.get()
+            && !watch.status.dirty.get()
+            && browser.read_task.is_none()
+            && browser.cached_refresh.is_none()
+            && browser.coverage == SnapshotCoverage::Complete
+            && browser.filtering == FilterPhase::Idle
+            && browser
+                .snapshot()
+                .is_some_and(|snapshot| snapshot.directory.read_errors == 0)
+            && !changes.iter().any(|changed| path.starts_with(changed))
+        {
+            changes.retain(|changed| changed.parent() == Some(path.as_path()));
+            if !changes.is_empty() {
+                // 保留旧监听版本，稍后仍会处理可能同时出现的外部事件。
+                self.read_snapshot(ReadSource::Directory(path), Some((changes, through)), cx);
+                return;
+            }
+        }
+        browser.read_task = None;
+        browser.refresh_pending = false;
         self.refresh_directory(cx);
     }
 
     fn read_source(&self, cx: &Context<Self>) -> Option<ReadSource> {
         self.current_location().map(|location| match location {
             Location::Directory { path } => ReadSource::Directory(path.0.clone()),
+            Location::Trash => ReadSource::Trash,
+            Location::TrashFolder { root, relative, .. } => ReadSource::TrashFolder {
+                root: root.0.clone(),
+                relative: relative.0.clone(),
+            },
             Location::Tag { id } => self
                 .tags(cx)
                 .get(*id)
@@ -1110,6 +1566,7 @@ impl App {
     }
 
     pub(super) fn refresh_directory(&mut self, cx: &mut Context<Self>) {
+        self.panes[self.pane_target].browser.cached_refresh = None;
         if self.panes[self.pane_target].browser.read_task.is_some() {
             self.panes[self.pane_target].browser.refresh_pending = true;
             return;
@@ -1123,12 +1580,18 @@ impl App {
         if self.recursive_search() {
             self.refresh_directory_search(cx);
         } else {
-            self.read_snapshot(source, cx);
+            self.read_snapshot(source, None, cx);
         }
     }
 
-    fn read_snapshot(&mut self, source: ReadSource, cx: &mut Context<Self>) {
-        let pane_id = self.panes[self.pane_target].id;
+    fn read_snapshot(
+        &mut self,
+        source: ReadSource,
+        changes: Option<(HashSet<PathBuf>, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.pane().id;
+        let tab_id = self.pane().active_tab_id();
         let directory_path = match &source {
             ReadSource::Directory(path) => Some(path.clone()),
             _ => None,
@@ -1144,12 +1607,33 @@ impl App {
         );
         let cancelled = Arc::new(AtomicBool::new(false));
         let read_cancelled = cancelled.clone();
+        let request = cancelled.clone();
+        let progressive = matches!(browser.state, DirectoryState::Loading { .. })
+            && browser.query.is_empty()
+            && directory_path.is_some();
+        let (send, batches) = async_channel::bounded(1);
         let query = browser.query.clone();
         let options = browser.search_options;
         let matcher = browser.matcher.clone().ok();
         let sort = browser.sort;
         let previous_counts = browser.child_counts_for_sort(sort);
+        let previous_snapshot = match &browser.state {
+            DirectoryState::Ready(snapshot)
+                if browser.filtering == FilterPhase::Idle
+                    && browser.coverage == SnapshotCoverage::Complete =>
+            {
+                Some(snapshot.clone())
+            }
+            _ => None,
+        };
         let show_hidden = browser.show_hidden;
+        let watch_revision = browser.directory_watch.as_ref().map(|watch| {
+            let (dispatch, events) = watch.status.stamp();
+            (
+                dispatch,
+                changes.as_ref().map_or(events, |(_, through)| *through),
+            )
+        });
         let watch_ready = browser
             .directory_watch
             .as_ref()
@@ -1159,7 +1643,46 @@ impl App {
                 // 先注册监听再读快照，避免两者之间的变更漏报。
                 let _ = ready.recv().await;
             }
-            let directory = DirectorySnapshot::read(source, &read_cancelled)?;
+            let updated = if let (Some((paths, _)), Some(previous)) =
+                (changes, previous_snapshot.as_ref())
+            {
+                let updated = vfs::update_directory(&previous.directory, paths, || read_cancelled.load(Relaxed));
+                tracing::debug!(target: "ktfm_perf", incremental = updated.is_ok(), "应用目录路径变更");
+                updated.ok()
+            } else {
+                None
+            };
+            let directory = match (updated, source) {
+                (Some(directory), _) => directory,
+                (None, ReadSource::Directory(path)) if progressive => {
+                    let mut last_published: Option<std::time::Instant> = None;
+                    vfs::read_directory_progressively(
+                        &path,
+                        || read_cancelled.load(Relaxed),
+                        |batch| {
+                            // 让首批尽快显示，后续合并同一帧内的多批通知。
+                            if send.is_empty()
+                                && !read_cancelled.load(Relaxed)
+                                && last_published.is_none_or(|last| last.elapsed() >= Duration::from_millis(16))
+                            {
+                                let mut batch = batch.clone();
+                                batch.sort_entries();
+                                let snapshot = DirectorySnapshot::new(batch);
+                                let visible = snapshot.visible_entries(
+                                    matcher.as_ref(), show_hidden, sort, &HashMap::new(), &read_cancelled,
+                                );
+                                let _ = send.try_send((Arc::new(snapshot), visible));
+                                last_published = Some(std::time::Instant::now());
+                            }
+                        },
+                    )?
+                }
+                (None, source) => DirectorySnapshot::read_entries(source, &read_cancelled)?,
+            };
+            if previous_snapshot.is_some_and(|previous| previous.directory == directory) {
+                return Ok(None);
+            }
+            let directory = DirectorySnapshot::new(directory);
             let counts = previous_counts
                 .map(|(previous, counts)| directory.remap_child_counts(&previous, &counts));
             let visible = directory.visible_entries(
@@ -1169,38 +1692,104 @@ impl App {
                 counts.as_ref().unwrap_or(&HashMap::new()),
                 &read_cancelled,
             );
-            Ok::<_, std::io::Error>((directory, visible, counts, query))
+            Ok::<_, std::io::Error>(Some((directory, visible, counts, query)))
         });
         let task = cx.spawn(async move |this, cx| {
+            while let Ok((snapshot, visible)) = batches.recv().await {
+                if visible.is_empty() {
+                    continue;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.with_pane(pane_id, |this| {
+                        let browser = &mut this.panes[this.pane_target].browser;
+                        if !browser.is_current_read(&request)
+                            || !browser.query.is_empty()
+                            || browser.show_hidden != show_hidden
+                            || browser.sort != sort
+                        {
+                            return;
+                        }
+                        browser.coverage = SnapshotCoverage::Partial;
+                        // 完整快照提交后再定位历史锚点和待选中的文件。
+                        let restore = browser.tab_restore.take();
+                        let reveal = browser.reveal_path.take();
+                        this.replace_snapshot(snapshot, visible, None);
+                        let browser = &mut this.panes[this.pane_target].browser;
+                        browser.tab_restore = restore;
+                        browser.reveal_path = reveal;
+                        cx.notify();
+                    });
+                });
+            }
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.with_pane(pane_id, |this| {
-                    if this.panes[this.pane_target].browser.snapshot_revision != snapshot_revision {
+                    if this.pane().active_tab_id() != tab_id {
+                        let pane = &mut this.panes[this.pane_target];
+                        if let Some(browser) = pane
+                            .tabs
+                            .iter_mut()
+                            .find(|tab| tab.id == tab_id)
+                            .and_then(super::tabs::BrowserTab::resident_browser_mut)
+                            && browser.is_current_read(&request)
+                        {
+                            browser.read_task = None;
+                            let filter_changed = !browser.query.is_empty()
+                                || browser.show_hidden != show_hidden
+                                || browser.sort != sort;
+                            let refresh_pending = std::mem::take(&mut browser.refresh_pending);
+                            if (refresh_pending || filter_changed)
+                                && let Some(watch) = &browser.directory_watch
+                            {
+                                watch.status.dirty.set(true);
+                            }
+                            if filter_changed {
+                                return;
+                            }
+                            browser.validated_watch_revision = watch_revision;
+                            match result {
+                                Ok(Some((directory, visible, counts, _))) => {
+                                    browser.replace_snapshot(Arc::new(directory), visible, counts);
+                                    browser.coverage = SnapshotCoverage::Complete;
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    browser.fail_snapshot(error);
+                                    if let Some(path) = directory_path {
+                                        this.recent_directories.remove_under(&path);
+                                    }
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if !this.pane().browser.is_current_read(&request) {
                         return;
                     }
                     this.panes[this.pane_target].browser.read_task = None;
                     let mut refresh_pending =
                         std::mem::take(&mut this.panes[this.pane_target].browser.refresh_pending);
                     match result {
-                        Ok((directory, visible, counts, query)) => {
+                        Ok(None) => {
+                            this.panes[this.pane_target]
+                                .browser
+                                .validate_watch(watch_revision);
+                            this.remember_directory_view();
+                            // 条目未变，沿用当前视图，正在进行的筛选也可继续使用原快照。
+                            this.restore_snapshot_position();
+                        }
+                        Ok(Some((directory, visible, counts, query))) => {
                             let filter_matches = query
                                 == this.panes[this.pane_target].browser.query
                                 && options == this.panes[this.pane_target].browser.search_options
                                 && show_hidden == this.panes[this.pane_target].browser.show_hidden
                                 && sort == this.panes[this.pane_target].browser.sort;
                             if filter_matches {
-                                let snapshot = Arc::new(directory);
-                                if let Some(path) = directory_path {
-                                    this.recent_directories.insert(RecentDirectory {
-                                        path,
-                                        snapshot: snapshot.clone(),
-                                        visible: visible.clone(),
-                                        query,
-                                        show_hidden,
-                                        sort,
-                                    });
-                                }
-                                this.replace_snapshot(snapshot, visible, counts);
+                                let browser = &mut this.panes[this.pane_target].browser;
+                                browser.validate_watch(watch_revision);
+                                browser.replace_snapshot(Arc::new(directory), visible, counts);
+                                browser.coverage = SnapshotCoverage::Complete;
+                                this.remember_directory_view();
                             } else if matches!(
                                 this.panes[this.pane_target].browser.state,
                                 DirectoryState::Ready(_)
@@ -1217,19 +1806,11 @@ impl App {
                             if let Some(path) = directory_path {
                                 this.recent_directories.remove_under(&path);
                             }
-                            let browser = &mut this.panes[this.pane_target].browser;
-                            browser.snapshot_revision += 1;
-                            browser.stop_child_counts();
-                            browser.child_counts.clear();
-                            browser.filter_task = None;
-                            browser.filtering = FilterPhase::Idle;
-                            browser.visible.clear();
-                            browser.clear_selection();
-                            browser.state = DirectoryState::Failed(error.to_string());
+                            this.panes[this.pane_target].browser.fail_snapshot(error);
                         }
                     }
                     if refresh_pending {
-                        this.refresh_directory(cx);
+                        this.refresh_watched_directory(cx);
                     }
                     cx.notify();
                 });
@@ -1266,48 +1847,15 @@ impl App {
         visible: Vec<usize>,
         counts: Option<HashMap<usize, ChildCount>>,
     ) {
-        let browser = &mut self.panes[self.pane_target].browser;
-        // 刷新时按路径保留滚动锚点，文件插入或移除后仍能回到附近。
-        let scroll = browser.scroll_anchor();
-        browser.snapshot_revision += 1;
-        browser.filter_task = None;
-        browser.filtering = FilterPhase::Idle;
-        browser.stop_child_counts();
-        // 保留仍存在的目录计数，让监听任务在后台校验，避免大小列闪回占位符。
-        browser.child_counts = counts.unwrap_or_else(|| {
-            browser.snapshot().map_or_else(HashMap::new, |previous| {
-                snapshot.remap_child_counts(previous, &browser.child_counts)
-            })
-        });
-        browser.state = DirectoryState::Ready(snapshot);
-        browser.visible = visible;
-        browser.prune_selection(false);
-        if let Some(anchor) = scroll
-            && browser.visible_position(&anchor.path) != Some(anchor.position)
-        {
-            browser.restore_scroll(&anchor);
-        }
-        self.restore_snapshot_position();
+        self.panes[self.pane_target]
+            .browser
+            .replace_snapshot(snapshot, visible, counts);
     }
 
     fn restore_snapshot_position(&mut self) {
-        let browser = &mut self.panes[self.pane_target].browser;
-        if let Some(saved) = browser.tab_restore.take() {
-            browser.selection = saved.position.selection;
-            browser.prune_selection(true);
-            if let Some(anchor) = saved.position.scroll {
-                browser.restore_scroll(&anchor);
-            }
-        }
-        if let Some(path) = browser.reveal_path.take()
-            && let Some(position) = browser.visible_position(&path)
-        {
-            browser.selection.paths = BTreeSet::from([path.clone()]);
-            browser.selection.anchor = Some(path);
-            browser.selection.range_end = None;
-            browser.restore_row = None;
-            browser.reveal_row = Some(position);
-        }
+        self.panes[self.pane_target]
+            .browser
+            .restore_snapshot_position();
     }
 
     pub(super) fn set_show_hidden_files(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -1443,7 +1991,7 @@ impl App {
             };
             let kind = entry.kind;
             match kind {
-                EntryKind::Directory => this.navigate(entry.path.clone(), window, cx),
+                EntryKind::Directory => this.open_directory_entry(entry.path.clone(), window, cx),
                 EntryKind::File | EntryKind::Symlink => {
                     this.open_file_target(entry.path.clone(), kind, window, cx);
                 }
@@ -1485,7 +2033,7 @@ impl App {
             settings::config::general::ActivationPolicy::Double => 2,
         };
         if kind == EntryKind::Directory && click_count == clicks {
-            self.navigate(path, window, cx);
+            self.open_directory_entry(path, window, cx);
             return;
         }
         self.panes[self.pane_target]
@@ -1497,6 +2045,42 @@ impl App {
         }
 
         self.open_file_target(path, kind, window, cx);
+    }
+
+    pub(super) fn open_directory_entry(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let location = match self.current_location() {
+            Some(Location::Trash) => {
+                let browser = &self.pane().browser;
+                let Some(entry) = browser
+                    .visible_entry_index(&path)
+                    .and_then(|index| browser.entry(index))
+                else {
+                    return;
+                };
+                Location::TrashFolder {
+                    name: entry.name.to_string_lossy().into_owned(),
+                    root: SavedPath(path),
+                    relative: SavedPath(PathBuf::new()),
+                }
+            }
+            Some(Location::TrashFolder { root, name, .. }) => {
+                let Ok(relative) = path.strip_prefix(&root.0) else {
+                    return;
+                };
+                Location::TrashFolder {
+                    root: root.clone(),
+                    relative: SavedPath(relative.to_owned()),
+                    name: name.clone(),
+                }
+            }
+            _ => Location::directory(path),
+        };
+        self.visit(location, window, cx);
     }
 
     pub(super) fn open_file_target(
@@ -1519,15 +2103,17 @@ impl App {
     ) {
         let pane_id = self.panes[self.pane_target].id;
         let navigation_revision = self.panes[self.pane_target].navigation_revision;
+        let navigate_directory_link = !self.in_trash();
         self.panes[self.pane_target].browser.action_error = None;
         cx.notify();
         let open = cx.background_spawn(async move {
             if kind == EntryKind::Symlink {
                 let target = path.metadata()?;
                 if target.is_dir() {
-                    return Ok(Some(path));
-                }
-                if !target.is_file() {
+                    if navigate_directory_link {
+                        return Ok(Some(path));
+                    }
+                } else if !target.is_file() {
                     return Err(std::io::Error::other("链接目标不是普通文件或目录"));
                 }
             }
@@ -1563,13 +2149,14 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use super::{Browser, DirectoryState, RecentDirectories, RecentDirectory};
+    use super::{Browser, CachedDirectoryView, DirectoryState, RecentDirectories, RecentDirectory};
     use vfs::{Directory, Entry, EntryKind};
 
     fn browser_with_entries() -> Browser {
         let mut browser = Browser::new(false);
         let entries = (0..9)
             .map(|index| Entry {
+                origin: vfs::EntryOrigin::Local,
                 name: index.to_string().into(),
                 path: format!("/{index}").into(),
                 kind: EntryKind::File,
@@ -1706,19 +2293,40 @@ mod tests {
         let mut cache = RecentDirectories::default();
         cache.insert(RecentDirectory {
             path: path.to_owned(),
-            snapshot: snapshot.clone(),
-            visible: browser.visible.clone(),
+            view: CachedDirectoryView {
+                snapshot: snapshot.clone(),
+                visible: browser.visible.clone(),
+                counts: browser.child_counts.clone(),
+                watch: None,
+            },
             query: browser.query.clone(),
+            options: browser.search_options,
             show_hidden: browser.show_hidden,
             sort: browser.sort,
         });
 
-        let (cached, visible) = cache.get(path, &browser).unwrap();
-        assert!(Arc::ptr_eq(&cached, &snapshot));
-        assert_eq!(visible, browser.visible);
+        let cached = cache.get(path, &browser).unwrap();
+        assert!(Arc::ptr_eq(&cached.snapshot, &snapshot));
+        assert_eq!(cached.visible, browser.visible);
         browser.show_hidden = true;
         assert!(cache.get(path, &browser).is_none());
         browser.show_hidden = false;
+        assert!(cache.get(path, &browser).is_some());
+
+        // 同一目录的普通视图和搜索视图各自保留，还要校验搜索选项。
+        browser.set_search_pattern("query", super::SearchOptions::default());
+        cache.insert(RecentDirectory {
+            path: path.to_owned(),
+            view: cached,
+            query: browser.query.clone(),
+            options: browser.search_options,
+            show_hidden: browser.show_hidden,
+            sort: browser.sort,
+        });
+        assert!(cache.get(path, &browser).is_some());
+        browser.search_options.case_sensitive = true;
+        assert!(cache.get(path, &browser).is_none());
+        browser.query.clear();
         assert!(cache.get(path, &browser).is_some());
     }
 
@@ -1736,6 +2344,45 @@ mod tests {
         );
         assert_eq!(selected_names(&browser), ["0", "5", "8"]);
         assert_eq!(browser.visible_position(Path::new("/0")), Some(1));
+    }
+
+    #[test]
+    fn filling_a_partial_directory_keeps_an_untouched_viewport_at_the_top() {
+        let mut browser = browser_with_entries();
+        browser.coverage = super::SnapshotCoverage::Partial;
+        let snapshot = match &browser.state {
+            DirectoryState::Ready(snapshot) => snapshot.clone(),
+            _ => panic!("测试快照应已加载"),
+        };
+        let mut visible = browser.visible.clone();
+        visible.reverse();
+        browser.replace_snapshot(snapshot, visible, None);
+        assert!(browser.restore_row.is_none());
+    }
+
+    #[test]
+    fn grid_scrollbar_uses_all_row_heights_after_initial_enumeration() {
+        let mut browser = browser_with_entries();
+        browser.coverage = super::SnapshotCoverage::Partial;
+        browser.visible.truncate(4);
+        browser.prepare_grid_scroll(3, px(100.), px(80.));
+        assert!(!browser.scrollbar_ready());
+
+        browser.visible.extend([4, 5, 6, 7, 8]);
+        browser.coverage = super::SnapshotCoverage::Complete;
+        browser.prepare_grid_scroll(3, px(100.), px(80.));
+        assert!(browser.scrollbar_ready());
+        let extent = browser.grid_scroll.max_offset_for_scrollbar();
+        assert_eq!(extent.y, px(240.));
+
+        browser.grid_scroll.scroll_to(gpui_kit::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(12.),
+        });
+        browser.snapshot_revision += 1;
+        browser.prepare_grid_scroll(3, px(100.), px(80.));
+        assert_eq!(browser.grid_scroll.max_offset_for_scrollbar(), extent);
+        assert_eq!(browser.grid_scroll.logical_scroll_top().item_ix, 1);
     }
 
     #[test]
@@ -1772,6 +2419,104 @@ mod tests {
         let top = browser.grid_scroll.logical_scroll_top();
         assert_eq!(top.item_ix, 2);
         assert_eq!(top.offset_in_item, px(11.));
+    }
+
+    #[test]
+    fn resuming_a_tab_keeps_its_snapshot_and_scroll_offset() {
+        use gpui_kit::ListOffset;
+
+        let mut browser = browser_with_entries();
+        let DirectoryState::Ready(snapshot) = &browser.state else {
+            panic!("测试目录应已加载");
+        };
+        let snapshot = snapshot.clone();
+        browser.prepare_grid_scroll(2, px(112.), px(64.));
+        let top = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(11.),
+        };
+        browser.grid_scroll.scroll_to(top);
+        browser.select_entry(5, Modifiers::default());
+        browser.suspend();
+
+        browser.resume(72, true);
+        browser.prepare_grid_scroll(2, px(112.), px(64.));
+        assert_eq!(browser.snapshot_revision, 73);
+        assert!(
+            matches!(&browser.state, DirectoryState::Ready(current) if Arc::ptr_eq(current, &snapshot))
+        );
+        assert_eq!(browser.grid_scroll.logical_scroll_top(), top);
+        assert_eq!(selected_names(&browser), ["5"]);
+
+        browser.resume(73, false);
+        assert_eq!(
+            browser.grid_scroll.logical_scroll_top(),
+            ListOffset::default()
+        );
+        assert_eq!(browser.selection_len(), 0);
+    }
+
+    #[test]
+    fn cached_watch_replays_contiguous_events_in_the_same_pane() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+        let pane = uuid::Uuid::new_v4();
+        let status = std::rc::Rc::new(super::WatchStatus::default());
+        let events = Arc::new(AtomicU64::new(0));
+        status.events.replace(Some(events.clone()));
+        let cached = super::CachedWatch {
+            pane_id: pane,
+            task: std::rc::Rc::new(super::DirectoryWatchTask {
+                _task: gpui_kit::Task::ready(()),
+                recursive: false,
+                ready: async_channel::bounded(1).1,
+                status: status.clone(),
+            }),
+            revision: (0, 0),
+        };
+        assert!(cached.can_attach(pane));
+        assert!(!cached.can_attach(uuid::Uuid::new_v4()));
+        let changed = Path::new("/media/photo.jpg").to_owned();
+        events.store(3, Relaxed);
+        status.record(vfs::DirectoryChanges {
+            since: 0,
+            through: 2,
+            paths: Some(std::collections::HashSet::from([changed.clone()])),
+        });
+        assert!(status.changes_since(0).is_none());
+        status.record(vfs::DirectoryChanges {
+            since: 2,
+            through: 3,
+            paths: Some(std::collections::HashSet::from([changed.clone()])),
+        });
+        assert_eq!(
+            status.changes_since(0),
+            Some((std::collections::HashSet::from([changed]), 3))
+        );
+        status.failed.set(true);
+        assert!(!cached.can_attach(pane));
+    }
+
+    #[test]
+    fn resuming_rechecks_a_changed_or_failed_watch() {
+        use gpui_kit::Task;
+        use std::rc::Rc;
+
+        let mut browser = browser_with_entries();
+        let status = Rc::new(super::WatchStatus::default());
+        browser.directory_watch = Some(Rc::new(super::DirectoryWatchTask {
+            _task: Task::ready(()),
+            recursive: false,
+            ready: async_channel::bounded(1).1,
+            status: status.clone(),
+        }));
+        assert!(browser.can_suspend(true));
+        assert!(!browser.resume(1, true));
+        status.dirty.set(true);
+        assert!(browser.resume(2, true));
+        assert!(!browser.resume(3, true));
+        status.failed.set(true);
+        assert!(browser.resume(4, true));
     }
 
     #[test]
@@ -1873,6 +2618,7 @@ mod tests {
         let entries = ["8", "2", "5", "0"]
             .into_iter()
             .map(|name| Entry {
+                origin: vfs::EntryOrigin::Local,
                 name: name.into(),
                 path: format!("/{name}").into(),
                 kind: EntryKind::File,

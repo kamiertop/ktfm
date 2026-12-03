@@ -62,7 +62,10 @@ impl FileType {
     }
 
     pub fn previewable(self) -> bool {
-        matches!(self, Self::Video | Self::Audio | Self::ImagePreview)
+        matches!(
+            self,
+            Self::Video | Self::Audio | Self::ImagePreview | Self::Image
+        )
     }
 }
 
@@ -78,7 +81,7 @@ pub fn file_type(kind: EntryKind, path: &Path) -> FileType {
                 | "aiff" | "wma" => FileType::Audio,
                 "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif"
                 | "svg" => FileType::ImagePreview,
-                "ico" | "heic" | "heif" => FileType::Image,
+                "ico" | "heic" | "heif" | "jxl" => FileType::Image,
                 "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "bz2" | "zst" | "tgz" => {
                     FileType::Archive
                 }

@@ -2516,7 +2516,7 @@ dependencies = [
  "async-channel",
  "data-url",
  "futures",
- "gpui-pre",
+ "gpui-fast",
  "gpui-pre-macros",
  "gpui-pre-sum-tree",
  "html5ever",
@@ -2558,8 +2558,8 @@ dependencies = [
  "enum-iterator",
  "gpui-base",
  "gpui-component-macros",
+ "gpui-fast",
  "gpui-kit-assets",
- "gpui-pre",
  "gpui-pre-macros",
  "gpui-pre-sum-tree",
  "instant",
@@ -2670,6 +2670,7 @@ dependencies = [
  "uuid",
  "waker-fn",
  "windows 0.62.2",
+ "zed-scap",
 ]
 
 [[package]]
@@ -2938,10 +2939,10 @@ checksum = "6384e5a98e163677bffbcc4f31dd6de304ea3ec7732d7d605c85dd937992c33f"
 dependencies = [
  "gpui-base",
  "gpui-component",
+ "gpui-fast",
  "gpui-fast-platform",
  "gpui-fast-web",
  "gpui-kit-assets",
- "gpui-pre",
  "gpui-pre-macros",
  "gpui-pre-platform",
  "gpui-pre-web",
@@ -2954,7 +2955,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43d918654cdd31b25a23a0a200239dafb8e5fbdb96da7299eecafc18ddbe5506"
 dependencies = [
  "anyhow",
- "gpui-pre",
+ "gpui-fast",
  "gpui-pre-reqwest",
  "log",
  "rust-embed",
@@ -3026,7 +3027,6 @@ dependencies = [
  "uuid",
  "waker-fn",
  "windows 0.62.2",
- "zed-scap",
 ]
 
 [[package]]
@@ -7420,11 +7420,14 @@ name = "sys"
 version = "0.1.0"
 dependencies = [
  "async-process",
+ "crc32fast",
  "directories",
  "freedesktop-icons",
  "futures-lite",
  "gio",
+ "libloading",
  "md-5 0.11.0",
+ "percent-encoding",
  "png",
  "rustix 1.1.6",
  "serde",

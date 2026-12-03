@@ -15,7 +15,9 @@ use uuid::Uuid;
 use vfs::EntryKind;
 
 use super::App;
+use super::directory_properties::DirectoryProperties;
 use super::io_queue::IoQueue;
+use super::video_properties::VideoProperties;
 use super::workspace::WorkspaceWriter;
 use crate::components::popup_surface;
 use crate::style::{SIDEBAR_ICON_SIZE, SIDEBAR_WIDTH, icon_color};
@@ -99,6 +101,8 @@ pub(super) struct BookmarkProperties {
     id: Uuid,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
+    video: Option<Entity<VideoProperties>>,
+    directory: Option<Entity<DirectoryProperties>>,
 }
 
 pub(super) struct BookmarkRename {
@@ -404,6 +408,21 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let target = self
+            .bookmarks
+            .read(cx)
+            .get(id)
+            .map(|item| (item.kind, item.path.0.clone()));
+        let (video, directory) = match target {
+            Some((BookmarkKind::File, path)) => (
+                VideoProperties::for_entry(path.clone(), &path, EntryKind::File, cx),
+                None,
+            ),
+            Some((BookmarkKind::Directory, path)) => {
+                (None, Some(DirectoryProperties::load(path, cx)))
+            }
+            None => (None, None),
+        };
         let previous_focus = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -411,6 +430,8 @@ impl App {
             id,
             focus,
             previous_focus,
+            video,
+            directory,
         });
         cx.notify();
     }
@@ -462,6 +483,8 @@ impl App {
                         .gap_3()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("书签属性"))
                         .children(details)
+                        .children(properties.video.clone())
+                        .children(properties.directory.clone())
                         .child(
                             h_flex().justify_end().child(
                                 Button::new("close-bookmark-properties")

@@ -1,12 +1,12 @@
 //! freedesktop 缩略图共享缓存（`~/.cache/thumbnails`）的读写。
 //!
-//! 只写自己生成的条目（`normal/` 桶与 `fail/ktfm/` 失败标记），读取时按规范
+//! 只写自己生成的条目（按尺寸分桶，以及本应用的失败标记），读取时按规范
 //! 校验元数据，因此 Nautilus 等其他应用生成的缩略图可直接复用，反之亦然。
 //! 清理与用量统计只针对 `Software` 标记为本应用的文件，不动其他应用的数据。
 
 use std::fs;
-use std::io::{self, Cursor, Read};
-use std::os::unix::fs::DirBuilderExt;
+use std::io::{self, Cursor, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,35 @@ const NORMAL_PX: u32 = 128;
 const MAX_CACHE_PX: u32 = 1024;
 const MAX_CACHE_FILE: u64 = 8 * 1024 * 1024;
 const SOFTWARE: &str = "ktfm";
+
+#[derive(Clone, Copy)]
+pub enum ThumbnailBackend {
+    Ffmpeg,
+    SystemVideo,
+    SystemVideoWithFfmpeg,
+    Gnome,
+    GnomeWithFfmpeg,
+}
+
+impl ThumbnailBackend {
+    const ALL: [Self; 5] = [
+        Self::Ffmpeg,
+        Self::SystemVideo,
+        Self::SystemVideoWithFfmpeg,
+        Self::Gnome,
+        Self::GnomeWithFfmpeg,
+    ];
+
+    fn failure_dir(self, root: &Path) -> PathBuf {
+        root.join("fail").join(match self {
+            Self::Ffmpeg => SOFTWARE,
+            Self::SystemVideo => "ktfm-system-video",
+            Self::SystemVideoWithFfmpeg => "ktfm-system-video-ffmpeg",
+            Self::Gnome => "ktfm-gnome",
+            Self::GnomeWithFfmpeg => "ktfm-gnome-ffmpeg",
+        })
+    }
+}
 
 /// 查询共享缓存的结果。
 pub enum LoadResult {
@@ -43,6 +72,7 @@ pub struct SourceThumbnail {
     filename: String,
     modified: SystemTime,
     size: u64,
+    identity: Option<(u64, u64, i64, i64)>,
 }
 
 impl ThumbnailCache {
@@ -70,7 +100,10 @@ impl ThumbnailCache {
         if !metadata.is_file() {
             return None;
         }
-        self.source_with_metadata(path, metadata.modified().ok()?, metadata.len())
+        let mut source =
+            self.source_with_metadata(path, metadata.modified().ok()?, metadata.len())?;
+        source.identity = Some(file_identity(&metadata));
+        Some(source)
     }
 
     pub fn source_with_metadata(
@@ -92,57 +125,86 @@ impl ThumbnailCache {
             filename,
             modified,
             size,
+            identity: None,
         })
     }
 
-    pub fn load(&self, source: &SourceThumbnail, device_size: u16) -> LoadResult {
-        if self.load_failure(source) {
-            return LoadResult::Failed;
+    pub fn load(
+        &self,
+        source: &SourceThumbnail,
+        device_size: u16,
+        backend: ThumbnailBackend,
+    ) -> LoadResult {
+        if let Some(bytes) = self.load_thumbnail(source, device_size) {
+            return LoadResult::Thumbnail(bytes);
         }
-        let start = BUCKETS
-            .iter()
-            .enumerate()
-            .position(|(index, _)| u32::from(device_size) <= (NORMAL_PX << index))
-            .unwrap_or(BUCKETS.len() - 1);
-        // 先找尺寸足够的档位（从小到大），再用偏小的档位（从大到小）。
-        let order: Vec<&str> = BUCKETS[start..]
+        if self.load_failure(source, backend) {
+            LoadResult::Failed
+        } else {
+            LoadResult::Miss
+        }
+    }
+
+    /// 读取成功条目。旧版生成器的失败标记不能证明当前文件不可解码。
+    pub fn load_thumbnail(&self, source: &SourceThumbnail, device_size: u16) -> Option<Vec<u8>> {
+        let start = bucket_index(device_size);
+        BUCKETS[start..]
             .iter()
             .chain(BUCKETS[..start].iter().rev())
-            .copied()
-            .collect();
-        order
+            .find_map(|bucket| load_png(&self.root.join(bucket).join(&source.filename), source))
+    }
+
+    /// 只查询请求档位及更大档位，避免高分辨率视图沿用低分辨率结果。
+    pub fn load_thumbnail_at_least(
+        &self,
+        source: &SourceThumbnail,
+        device_size: u16,
+    ) -> Option<Vec<u8>> {
+        BUCKETS[bucket_index(device_size)..]
             .iter()
             .find_map(|bucket| load_png(&self.root.join(bucket).join(&source.filename), source))
-            .map_or(LoadResult::Miss, LoadResult::Thumbnail)
     }
 
     pub fn save_thumbnail(&self, source: &SourceThumbnail, bytes: &[u8]) -> Option<()> {
+        self.save_thumbnail_at_size(source, bytes, 128)
+    }
+
+    /// 将缩略图写入生成器请求的尺寸档，与同档位的桌面文件管理器共享。
+    pub fn save_thumbnail_at_size(
+        &self,
+        source: &SourceThumbnail,
+        bytes: &[u8],
+        device_size: u16,
+    ) -> Option<()> {
+        let bucket = bucket_index(device_size);
+        let max_px = NORMAL_PX << bucket;
         if !source.is_current() {
             return None;
         }
-        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().ok()?;
-        if reader.info().width > NORMAL_PX || reader.info().height > NORMAL_PX {
+        let reader = png::Decoder::new(Cursor::new(bytes)).read_info().ok()?;
+        if reader.info().width > max_px || reader.info().height > max_px {
             return None;
         }
-        let mut pixels = vec![0; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut pixels).ok()?;
-        let path = self.root.join(BUCKETS[0]).join(&source.filename);
-        let mut file = atomic_tempfile(&self.root.join(BUCKETS[0]))?;
-        let mut writer = png::Encoder::new(file.as_file_mut(), info.width, info.height);
-        writer.set_color(info.color_type);
-        writer.set_depth(info.bit_depth);
-        if let Some(palette) = &reader.info().palette {
-            writer.set_palette(palette.to_vec());
+        // IHDR 固定占 25 字节（含签名），可在其后插入文本块，保留生成器压缩的像素。
+        let (header, payload) = bytes.split_at_checked(33)?;
+        let mut file = atomic_tempfile(&self.root.join(BUCKETS[bucket]))?;
+        file.write_all(header).ok()?;
+        for (key, value) in shared_text(source)? {
+            let mut chunk = Vec::with_capacity(key.len() + 1 + value.len());
+            chunk.extend_from_slice(key.as_bytes());
+            chunk.push(0);
+            chunk.extend_from_slice(value.as_bytes());
+            let len = u32::try_from(chunk.len()).ok()?;
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(b"tEXt");
+            crc.update(&chunk);
+            file.write_all(&len.to_be_bytes()).ok()?;
+            file.write_all(b"tEXt").ok()?;
+            file.write_all(&chunk).ok()?;
+            file.write_all(&crc.finalize().to_be_bytes()).ok()?;
         }
-        if let Some(transparency) = &reader.info().trns {
-            writer.set_trns(transparency.to_vec());
-        }
-        add_shared_text_chunks(&mut writer, source)?;
-        let mut writer = writer.write_header().ok()?;
-        writer
-            .write_image_data(&pixels[..info.buffer_size()])
-            .ok()?;
-        writer.finish().ok()?;
+        file.write_all(payload).ok()?;
+        let path = self.root.join(BUCKETS[bucket]).join(&source.filename);
         if !source.is_current() {
             return None;
         }
@@ -151,8 +213,11 @@ impl ThumbnailCache {
     }
 
     /// 生成失败时写入持久标记；文件元数据变化后标记自然失效。
-    pub fn save_failure(&self, source: &SourceThumbnail) -> Option<()> {
-        let dir = self.root.join("fail").join(SOFTWARE);
+    pub fn save_failure(&self, source: &SourceThumbnail, backend: ThumbnailBackend) -> Option<()> {
+        if !source.is_current() {
+            return None;
+        }
+        let dir = backend.failure_dir(&self.root);
         let path = dir.join(&source.filename);
         let mut file = atomic_tempfile(&dir)?;
         let mut writer = png::Encoder::new(file.as_file_mut(), 1, 1);
@@ -161,6 +226,9 @@ impl ThumbnailCache {
         let mut writer = writer.write_header().ok()?;
         writer.write_image_data(&[0, 0, 0, 0]).ok()?;
         writer.finish().ok()?;
+        if !source.is_current() {
+            return None;
+        }
         file.persist(path).ok()?;
         Some(())
     }
@@ -189,7 +257,7 @@ impl ThumbnailCache {
             .map(|bucket| self.root.join(bucket))
             .collect();
         // 失败标记目录只有本应用写入，可整体视为己有。
-        dirs.push(self.root.join("fail").join(SOFTWARE));
+        dirs.extend(ThumbnailBackend::ALL.map(|backend| backend.failure_dir(&self.root)));
         let mut entries = Vec::new();
         for dir in dirs {
             let Ok(read_dir) = fs::read_dir(&dir) else {
@@ -221,8 +289,8 @@ impl ThumbnailCache {
         entries
     }
 
-    fn load_failure(&self, source: &SourceThumbnail) -> bool {
-        let path = self.root.join("fail").join(SOFTWARE).join(&source.filename);
+    fn load_failure(&self, source: &SourceThumbnail, backend: ThumbnailBackend) -> bool {
+        let path = backend.failure_dir(&self.root).join(&source.filename);
         let Some(metadata) = fs::symlink_metadata(&path).ok() else {
             return false;
         };
@@ -249,18 +317,32 @@ fn atomic_tempfile(dir: &Path) -> Option<tempfile::NamedTempFile> {
         .ok()
 }
 
+fn bucket_index(size: u16) -> usize {
+    BUCKETS
+        .iter()
+        .enumerate()
+        .position(|(index, _)| u32::from(size) <= (NORMAL_PX << index))
+        .unwrap_or(BUCKETS.len() - 1)
+}
+
 fn add_shared_text_chunks(
     writer: &mut png::Encoder<&mut fs::File>,
     source: &SourceThumbnail,
 ) -> Option<()> {
-    let mtime = source.mtime()?;
-    // 纳秒精度块是规范允许的自定义 tEXt，其他应用会忽略。
-    let _ = writer.add_text_chunk("Thumb::URI".into(), source.uri.to_string());
-    let _ = writer.add_text_chunk("Thumb::MTime".into(), mtime.to_string());
-    let _ = writer.add_text_chunk("Thumb::Size".into(), source.size.to_string());
-    let _ = writer.add_text_chunk("Software".into(), SOFTWARE.into());
-    let _ = writer.add_text_chunk("ktfm::MTimeNs".into(), source.mtime_nanos().to_string());
+    for (key, value) in shared_text(source)? {
+        writer.add_text_chunk(key.into(), value).ok()?;
+    }
     Some(())
+}
+
+fn shared_text(source: &SourceThumbnail) -> Option<[(&'static str, String); 5]> {
+    Some([
+        ("Thumb::URI", source.uri.to_string()),
+        ("Thumb::MTime", source.mtime()?.to_string()),
+        ("Thumb::Size", source.size.to_string()),
+        ("Software", SOFTWARE.into()),
+        ("ktfm::MTimeNs", source.mtime_nanos().to_string()),
+    ])
 }
 
 fn load_png(path: &Path, source: &SourceThumbnail) -> Option<Vec<u8>> {
@@ -405,8 +487,20 @@ impl SourceThumbnail {
             metadata.is_file()
                 && metadata.len() == self.size
                 && metadata.modified().ok() == Some(self.modified)
+                && self
+                    .identity
+                    .is_none_or(|identity| file_identity(&metadata) == identity)
         })
     }
+}
+
+fn file_identity(metadata: &fs::Metadata) -> (u64, u64, i64, i64) {
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
 }
 
 #[cfg(test)]
@@ -496,7 +590,7 @@ mod tests {
             .source_with_metadata(&photo, metadata.modified().unwrap(), metadata.len())
             .unwrap();
         for size in [64u16, 96, 128, 256] {
-            match cache.load(&source, size) {
+            match cache.load(&source, size, ThumbnailBackend::Ffmpeg) {
                 LoadResult::Thumbnail(loaded) => {
                     assert!(loaded.starts_with(b"\x89PNG\r\n\x1a\n"));
                 }
@@ -512,9 +606,14 @@ mod tests {
         let file = root.path().join("video.mp4");
         fs::write(&file, b"broken").unwrap();
         let source = cache.source(&file).unwrap();
-        cache.save_failure(&source).unwrap();
+        cache
+            .save_failure(&source, ThumbnailBackend::Ffmpeg)
+            .unwrap();
 
-        assert!(matches!(cache.load(&source, 96), LoadResult::Failed));
+        assert!(matches!(
+            cache.load(&source, 96, ThumbnailBackend::Ffmpeg),
+            LoadResult::Failed
+        ));
         assert!(
             root.path()
                 .join("thumbnails/fail/ktfm")
@@ -531,7 +630,91 @@ mod tests {
         drop(handle);
         let refreshed = cache.source(&file).unwrap();
         assert_ne!(refreshed.mtime_nanos(), source.mtime_nanos());
-        assert!(matches!(cache.load(&refreshed, 96), LoadResult::Miss));
+        assert!(matches!(
+            cache.load(&refreshed, 96, ThumbnailBackend::Ffmpeg),
+            LoadResult::Miss
+        ));
+    }
+
+    #[test]
+    fn rejects_cache_writes_for_a_replacement_with_the_same_size_and_mtime() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = cache_at(&root.path().join("thumbnails"));
+        let path = root.path().join("video.webm");
+        let replacement = root.path().join("replacement.webm");
+        fs::write(&path, b"old").unwrap();
+        let source = cache.source(&path).unwrap();
+        fs::write(&replacement, b"new").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(source.modified))
+            .unwrap();
+        fs::rename(replacement, path).unwrap();
+
+        let png = encode_png(16, 16);
+        assert!(cache.save_thumbnail(&source, &png).is_none());
+        assert!(
+            cache
+                .save_failure(&source, ThumbnailBackend::Ffmpeg)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn saves_desktop_thumbnails_in_the_requested_shared_bucket() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = cache_at(&root.path().join("thumbnails"));
+        let path = root.path().join("video.webm");
+        fs::write(&path, b"video").unwrap();
+        let source = cache.source(&path).unwrap();
+        cache.save_thumbnail(&source, &encode_png(128, 64)).unwrap();
+        assert!(cache.load_thumbnail_at_least(&source, 256).is_none());
+        let encoded = encode_png(256, 128);
+        cache
+            .save_thumbnail_at_size(&source, &encoded, 256)
+            .unwrap();
+
+        let LoadResult::Thumbnail(bytes) = cache.load(&source, 256, ThumbnailBackend::Gnome) else {
+            panic!("应命中 large 桶");
+        };
+        assert!(bytes.ends_with(&encoded[33..]));
+        let png = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+        assert_eq!(png.info().width, 256);
+        assert!(cache.root.join("large").join(&source.filename).is_file());
+    }
+
+    #[test]
+    fn backend_failures_do_not_hide_shared_thumbnails_or_block_other_backends() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = cache_at(&root.path().join("thumbnails"));
+        let path = root.path().join("video.webm");
+        fs::write(&path, b"video").unwrap();
+        let source = cache.source(&path).unwrap();
+        cache
+            .save_failure(&source, ThumbnailBackend::Ffmpeg)
+            .unwrap();
+        assert!(matches!(
+            cache.load(&source, 128, ThumbnailBackend::SystemVideoWithFfmpeg),
+            LoadResult::Miss
+        ));
+        cache
+            .save_failure(&source, ThumbnailBackend::SystemVideo)
+            .unwrap();
+        assert!(matches!(
+            cache.load(&source, 128, ThumbnailBackend::SystemVideo),
+            LoadResult::Failed
+        ));
+        cache.save_thumbnail(&source, &encode_png(4, 4)).unwrap();
+        for backend in ThumbnailBackend::ALL {
+            assert!(matches!(
+                cache.load(&source, 128, backend),
+                LoadResult::Thumbnail(_)
+            ));
+        }
+        assert_eq!(cache.clear().unwrap(), 0);
+        assert_eq!(cache.disk_usage().unwrap(), 0);
     }
 
     #[test]
@@ -568,9 +751,12 @@ mod tests {
         assert_eq!(cache.clear().unwrap(), 0);
         let our_source = cache.source(&ours).unwrap();
         let their_source = cache.source(&theirs).unwrap();
-        assert!(matches!(cache.load(&our_source, 96), LoadResult::Miss));
         assert!(matches!(
-            cache.load(&their_source, 96),
+            cache.load(&our_source, 96, ThumbnailBackend::Ffmpeg),
+            LoadResult::Miss
+        ));
+        assert!(matches!(
+            cache.load(&their_source, 96, ThumbnailBackend::Ffmpeg),
             LoadResult::Thumbnail(_)
         ));
     }
@@ -585,14 +771,23 @@ mod tests {
 
         let big = encode_png(256, 256);
         assert!(cache.save_thumbnail(&source, &big).is_none());
-        assert!(matches!(cache.load(&source, 64), LoadResult::Miss));
+        assert!(matches!(
+            cache.load(&source, 64, ThumbnailBackend::Ffmpeg),
+            LoadResult::Miss
+        ));
 
         assert!(cache.save_thumbnail(&source, &encode_png(4, 4)).is_some());
-        assert!(matches!(cache.load(&source, 64), LoadResult::Thumbnail(_)));
+        assert!(matches!(
+            cache.load(&source, 64, ThumbnailBackend::Ffmpeg),
+            LoadResult::Thumbnail(_)
+        ));
 
         fs::write(&file, b"changed and longer").unwrap();
         let stale = cache.source(&file).unwrap();
         assert!(cache.save_thumbnail(&source, &encode_png(4, 4)).is_none());
-        assert!(matches!(cache.load(&stale, 64), LoadResult::Miss));
+        assert!(matches!(
+            cache.load(&stale, 64, ThumbnailBackend::Ffmpeg),
+            LoadResult::Miss
+        ));
     }
 }

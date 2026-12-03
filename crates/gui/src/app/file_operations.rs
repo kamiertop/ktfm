@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -6,7 +7,7 @@ use std::sync::Arc;
 
 use daemon::files;
 use daemon::files::{CreateKind, TransferMode};
-use daemon::job::{FileJob, JobKind, JobResult};
+use daemon::job::{FileJob, JobKind, JobResult, TrashTransferSource};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Dialog, Disableable as _, POPUP_PRIORITY};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -16,15 +17,17 @@ use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, Anchor, AppContext, Bounds, Div, Entity, FocusHandle, FontWeight, Global, MouseButton,
-    Pixels, Point, Result, Role, Stateful, Subscription, Window, anchored, black, canvas, deferred,
-    div, point, px, relative, rgba,
+    PathPromptOptions, Pixels, Point, Result, Role, Stateful, Subscription, Window, anchored,
+    black, canvas, deferred, div, point, px, relative, rgba,
 };
-use vfs::EntryKind;
+use vfs::{EntryAccess, EntryKind, EntryOrigin};
 
 use super::App;
 use super::browser::DirectoryState;
+use super::directory_properties::{DirectoryProperties, access_details};
 use super::keymap::CancelFileName;
 use super::preferences::ActivePreferences;
+use super::video_properties::VideoProperties;
 use super::volumes::SharedStorage;
 use crate::components::popup_surface;
 use crate::model::entry_appearance;
@@ -44,6 +47,11 @@ pub(super) enum FileAction {
     Copy,
     Paste,
     Trash,
+    RestoreTrash,
+    DeleteFromTrash,
+    EmptyTrash,
+    CopyTrashTo,
+    MoveTrashTo,
 }
 
 /// 手工实现 [`Action`]：动作名按变体区分，供 `Unbind` 按名解绑。
@@ -71,6 +79,11 @@ impl Action for FileAction {
             Self::Copy => "file_manager::Copy",
             Self::Paste => "file_manager::Paste",
             Self::Trash => "file_manager::Trash",
+            Self::RestoreTrash => "file_manager::RestoreTrash",
+            Self::DeleteFromTrash => "file_manager::DeleteFromTrash",
+            Self::EmptyTrash => "file_manager::EmptyTrash",
+            Self::CopyTrashTo => "file_manager::CopyTrashTo",
+            Self::MoveTrashTo => "file_manager::MoveTrashTo",
         }
     }
 
@@ -86,6 +99,7 @@ impl Action for FileAction {
 #[derive(Default)]
 pub(super) struct FileClipboard {
     paths: Arc<[PathBuf]>,
+    trash_sources: Option<Arc<[TrashTransferSource]>>,
     transfer_mode: TransferMode,
     revision: u64,
     pasting: bool,
@@ -101,6 +115,7 @@ impl FileClipboard {
     pub(super) fn cancel(&mut self) {
         if self.cancellable_mode().is_some() {
             self.paths = Arc::default();
+            self.trash_sources = None;
             self.transfer_mode = TransferMode::Copy;
             self.revision += 1;
         }
@@ -113,8 +128,8 @@ impl FileClipboard {
             .then_some(self.transfer_mode)
     }
 
-    fn finish_job(&mut self, outcome: &JobResult, revision: u64) {
-        if matches!(outcome.kind, JobKind::Transfer { .. }) {
+    fn finish_job(&mut self, outcome: &JobResult, revision: u64, pasted: bool) {
+        if pasted {
             self.pasting = false;
         }
         if self.revision != revision {
@@ -142,21 +157,27 @@ impl FileClipboard {
                         .collect();
                 }
             }
-            JobKind::Trash => {
-                let sources = sources.map(|(source, _)| source).collect::<Vec<_>>();
+            JobKind::Trash
+            | JobKind::RestoreTrash
+            | JobKind::DeleteFromTrash
+            | JobKind::EmptyTrash => {
+                let sources = outcome
+                    .items
+                    .iter()
+                    .filter(|item| item.result.is_ok())
+                    .filter_map(|item| item.source.as_deref())
+                    .collect::<HashSet<_>>();
                 self.paths = self
                     .paths
                     .iter()
-                    .filter(|path| !sources.iter().any(|source| path.starts_with(source)))
+                    .filter(|path| !path.ancestors().any(|parent| sources.contains(parent)))
                     .cloned()
                     .collect();
             }
             JobKind::Transfer {
                 mode: TransferMode::Move,
             } => {
-                let sources = sources
-                    .map(|(source, _)| source)
-                    .collect::<std::collections::HashSet<_>>();
+                let sources = sources.map(|(source, _)| source).collect::<HashSet<_>>();
                 self.paths = self
                     .paths
                     .iter()
@@ -164,10 +185,40 @@ impl FileClipboard {
                     .cloned()
                     .collect();
             }
+            JobKind::TransferFromTrash {
+                mode: TransferMode::Move,
+            } => {
+                let moved: HashSet<_> = outcome
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        item.target.as_ref()?;
+                        item.source.as_deref()
+                    })
+                    .collect();
+                self.paths = self
+                    .paths
+                    .iter()
+                    .filter(|path| !path.ancestors().any(|parent| moved.contains(parent)))
+                    .cloned()
+                    .collect();
+            }
             JobKind::Create
             | JobKind::Transfer {
                 mode: TransferMode::Copy,
+            }
+            | JobKind::TransferFromTrash {
+                mode: TransferMode::Copy,
             } => {}
+        }
+        if let Some(sources) = &mut self.trash_sources {
+            let retained: HashSet<_> = self.paths.iter().map(PathBuf::as_path).collect();
+            *sources = sources
+                .iter()
+                .filter(|source| retained.contains(source.path.as_path()))
+                .cloned()
+                .collect();
+            self.paths = sources.iter().map(|source| source.path.clone()).collect();
         }
     }
 }
@@ -229,14 +280,21 @@ pub(super) struct FileNameEditor {
 pub(super) struct FileProperties {
     target: PropertiesTarget,
     focus: FocusHandle,
+    video: Option<Entity<VideoProperties>>,
 }
 
 enum PropertiesTarget {
     Entry {
         path: PathBuf,
+        path_label: &'static str,
         kind: EntryKind,
         size: Option<u64>,
-        contents: Option<(usize, usize)>,
+        directory: Option<Entity<DirectoryProperties>>,
+        access: Option<EntryAccess>,
+        deletion_date: Option<String>,
+    },
+    Selection {
+        count: usize,
     },
     Volume(sys::mount::Volume),
 }
@@ -286,6 +344,9 @@ impl App {
     }
 
     fn paste_directory(&self, entry: Option<usize>) -> Option<PathBuf> {
+        if self.in_trash() {
+            return None;
+        }
         match entry {
             Some(index) => {
                 let (path, EntryKind::Directory) = self.entry_target(index)? else {
@@ -306,6 +367,7 @@ impl App {
     ) {
         if self.file_name_editor.is_some()
             || self.file_properties.is_some()
+            || self.trash_confirmation.is_some()
             || (self.file_job.is_some()
                 && !matches!(action, FileAction::SelectAll | FileAction::Properties))
         {
@@ -335,12 +397,36 @@ impl App {
             }
         }
         window.focus(&self.focus, cx);
+        if self.in_trash() && matches!(action, FileAction::CopyTrashTo | FileAction::MoveTrashTo) {
+            let mode = if action == FileAction::CopyTrashTo {
+                TransferMode::Copy
+            } else {
+                TransferMode::Move
+            };
+            self.choose_trash_destination(mode, window, cx);
+            return;
+        }
+        if self.in_trash()
+            && !matches!(
+                action,
+                FileAction::SelectAll | FileAction::Cut | FileAction::Copy | FileAction::Properties
+            )
+        {
+            self.trash_action(action, window, cx);
+            return;
+        }
         match action {
             FileAction::SelectAll => {
                 self.panes[self.pane_target].browser.select_all();
                 cx.notify();
             }
-            FileAction::Properties => self.open_directory_properties(window, cx),
+            FileAction::Properties => {
+                if menu_target.is_some() && menu_entry.is_none() {
+                    self.open_directory_properties(window, cx);
+                } else {
+                    self.open_status_properties(window, cx);
+                }
+            }
             FileAction::NewFolder | FileAction::NewDocument => {
                 if matches!(
                     self.panes[self.pane_target].browser.state,
@@ -405,9 +491,13 @@ impl App {
                 if matches!(action, FileAction::Trash) {
                     self.run_file_job(FileJob::Trash(paths), window, cx);
                 } else {
+                    let trash_sources = self
+                        .in_trash()
+                        .then(|| self.selected_trash_sources().into());
                     let clipboard = cx.global_mut::<FileClipboard>();
                     clipboard.revision += 1;
                     clipboard.paths = paths.into();
+                    clipboard.trash_sources = trash_sources;
                     clipboard.transfer_mode = if action == FileAction::Cut {
                         TransferMode::Move
                     } else {
@@ -432,16 +522,105 @@ impl App {
                         .duplicate_on_same_directory_paste;
                     let clipboard = cx.global_mut::<FileClipboard>();
                     clipboard.pasting = true;
-                    let job = FileJob::Transfer {
-                        sources: clipboard.paths.clone(),
-                        directory,
-                        mode: clipboard.transfer_mode,
-                        duplicate_on_same_directory_paste,
+                    let mode = clipboard.transfer_mode;
+                    let job = match &clipboard.trash_sources {
+                        Some(sources) => FileJob::TransferFromTrash {
+                            sources: sources.clone(),
+                            directory,
+                            mode,
+                        },
+                        None => FileJob::Transfer {
+                            sources: clipboard.paths.clone(),
+                            directory,
+                            mode,
+                            duplicate_on_same_directory_paste,
+                        },
                     };
-                    self.run_file_job(job, window, cx);
+                    self.run_file_job_inner(job, true, window, cx);
                 }
             }
+            FileAction::RestoreTrash
+            | FileAction::DeleteFromTrash
+            | FileAction::EmptyTrash
+            | FileAction::CopyTrashTo
+            | FileAction::MoveTrashTo => {}
         }
+    }
+
+    fn selected_trash_sources(&self) -> Vec<TrashTransferSource> {
+        self.pane()
+            .browser
+            .selected_entries()
+            .filter_map(|entry| {
+                let EntryOrigin::Trash { identity, .. } = &entry.origin else {
+                    return None;
+                };
+                (entry.kind != EntryKind::Missing).then(|| TrashTransferSource {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    identity: *identity,
+                })
+            })
+            .collect()
+    }
+
+    fn choose_trash_destination(
+        &mut self,
+        mode: TransferMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sources = self.selected_trash_sources();
+        if sources.is_empty() {
+            return;
+        }
+        let pane = self.pane().id;
+        let revision = self.pane().navigation_revision;
+        let label = match mode {
+            TransferMode::Copy => "选择复制目标文件夹",
+            TransferMode::Move => "选择移动目标文件夹",
+        };
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(label.into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = selection.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.with_pane(pane, |this| {
+                    if this.pane().navigation_revision != revision || this.file_job.is_some() {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(directory) = paths.into_iter().next() {
+                                this.run_file_job(
+                                    FileJob::TransferFromTrash {
+                                        sources: sources.into(),
+                                        directory,
+                                        mode,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        Ok(Err(error)) => this.show_destination_error(&error.to_string(), cx),
+                        Err(error) => this.show_destination_error(&error.to_string(), cx),
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn show_destination_error(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.panes[self.pane_target].browser.action_error =
+            Some(format!("无法选择目标文件夹：{error}"));
+        cx.notify();
     }
 
     fn edit_file_name(
@@ -536,7 +715,22 @@ impl App {
         }
     }
 
-    fn run_file_job(&mut self, job: FileJob, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_file_job(
+        &mut self,
+        job: FileJob,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_file_job_inner(job, false, window, cx);
+    }
+
+    fn run_file_job_inner(
+        &mut self,
+        job: FileJob,
+        pasted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let kind = job.kind();
         self.file_job = Some(kind);
         let jobs = cx.global_mut::<FileJobs>();
@@ -579,7 +773,7 @@ impl App {
             app_context.update(|cx| {
                 cx.global_mut::<FileJobs>().running -= 1;
                 cx.global_mut::<FileClipboard>()
-                    .finish_job(&outcome, clipboard_revision);
+                    .finish_job(&outcome, clipboard_revision, pasted);
                 SharedStorage::request_usage_refresh(cx);
                 FileJobs::quit_if_idle(cx);
             });
@@ -615,7 +809,10 @@ impl App {
                         let failure_count = 1 + failures.count();
                         let path = item.target.as_ref().or(item.source.as_ref());
                         let error = match path {
-                            Some(path) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            Some(path)
+                                if error.kind() == io::ErrorKind::AlreadyExists
+                                    && kind != JobKind::RestoreTrash =>
+                            {
                                 format!("已存在同名项目：{}", path.display())
                             }
                             Some(path) => format!("{}：{error}", path.display()),
@@ -628,24 +825,30 @@ impl App {
                             this.panes[this.pane_target].browser.action_error =
                                 Some(format!("{failure_count} 项操作失败 · {error}"));
                             if still_here {
-                                this.refresh_after_file_operation(None, cx);
+                                this.refresh_after_file_operation(None, None, cx);
                             }
                         }
                     } else {
                         if named_job && this.file_name_editor.is_some() {
                             this.close_file_name(window, cx);
                         }
-                        let reveal = if named_job && still_here {
-                            outcome
-                                .items
-                                .into_iter()
-                                .next()
-                                .and_then(|item| item.target)
-                        } else {
-                            None
-                        };
                         if still_here {
-                            this.refresh_after_file_operation(reveal, cx);
+                            let reveal = if named_job {
+                                outcome.items.first().and_then(|item| item.target.clone())
+                            } else {
+                                None
+                            };
+                            let changed = outcome
+                                .items
+                                .iter()
+                                .flat_map(|item| {
+                                    [item.source.as_ref(), item.target.as_ref()]
+                                        .into_iter()
+                                        .flatten()
+                                })
+                                .cloned()
+                                .collect();
+                            this.refresh_after_file_operation(reveal, Some(changed), cx);
                         }
                     }
                 });
@@ -690,6 +893,16 @@ impl App {
                             || (this.recursive_search() && changed.starts_with(&path.0))
                     }),
                     Some(Location::Tag { .. }) => true,
+                    Some(Location::Trash | Location::TrashFolder { .. }) => matches!(
+                        outcome.kind,
+                        JobKind::Trash
+                            | JobKind::RestoreTrash
+                            | JobKind::DeleteFromTrash
+                            | JobKind::EmptyTrash
+                            | JobKind::TransferFromTrash {
+                                mode: TransferMode::Move
+                            }
+                    ),
                     None => false,
                 };
                 if affected {
@@ -703,19 +916,16 @@ impl App {
         let Some(path) = self.location().map(Path::to_owned) else {
             return;
         };
-        let contents = match &self.pane().browser.state {
-            DirectoryState::Ready(snapshot) if !self.recursive_search() => Some((
-                snapshot.directory.entries.len(),
-                snapshot.directory.read_errors,
-            )),
-            _ => None,
-        };
+        let directory = DirectoryProperties::load(path.clone(), cx);
         self.show_file_properties(
             PropertiesTarget::Entry {
                 path,
+                path_label: "路径",
                 kind: EntryKind::Directory,
                 size: None,
-                contents,
+                directory: Some(directory),
+                access: None,
+                deletion_date: None,
             },
             window,
             cx,
@@ -726,17 +936,50 @@ impl App {
         if !self.pane_changes_allowed() {
             return;
         }
+        let count = self.pane().browser.selection_len();
+        if count > 1 {
+            self.show_file_properties(PropertiesTarget::Selection { count }, window, cx);
+            return;
+        }
         let Some(entry) = self.pane().browser.single_selected_entry() else {
             self.open_directory_properties(window, cx);
             return;
         };
+        let displayed_path = entry.display_path().unwrap_or(&entry.path).to_owned();
+        let video_path = entry.path.clone();
+        let kind = entry.kind;
+        let path_label = match &entry.origin {
+            EntryOrigin::Trash {
+                original_path: Some(_),
+                ..
+            } => "原位置",
+            _ => "路径",
+        };
+        let size = entry.size.filter(|_| entry.kind == EntryKind::File);
+        let access = entry
+            .access
+            .clone()
+            .filter(|_| kind != EntryKind::Directory);
+        let deletion_date = match &entry.origin {
+            EntryOrigin::Trash { deletion_date, .. } => deletion_date.clone(),
+            EntryOrigin::Local => None,
+        };
+        let directory = (kind == EntryKind::Directory)
+            .then(|| DirectoryProperties::load(video_path.clone(), cx));
         let target = PropertiesTarget::Entry {
-            path: entry.path.clone(),
-            kind: entry.kind,
-            size: entry.size.filter(|_| entry.kind == EntryKind::File),
-            contents: None,
+            path: displayed_path.clone(),
+            path_label,
+            kind,
+            size,
+            directory,
+            access,
+            deletion_date,
         };
         self.show_file_properties(target, window, cx);
+        let video = VideoProperties::for_entry(video_path, &displayed_path, kind, cx);
+        if let Some(properties) = &mut self.file_properties {
+            properties.video = video;
+        }
     }
 
     pub(super) fn open_volume_properties(
@@ -758,7 +1001,11 @@ impl App {
     ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.file_properties = Some(FileProperties { target, focus });
+        self.file_properties = Some(FileProperties {
+            target,
+            focus,
+            video: None,
+        });
         cx.notify();
     }
 
@@ -775,28 +1022,34 @@ impl App {
         let details = match &properties.target {
             PropertiesTarget::Entry {
                 path,
+                path_label,
                 kind,
                 size,
-                contents,
+                directory,
+                access,
+                deletion_date,
             } => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 let (_, kind, _) = entry_appearance(*kind, path);
                 details
                     .child(format!("名称　{}", name.to_string_lossy()))
                     .child(format!("类型　{kind}"))
-                    .child(format!("路径　{}", path.display()))
+                    .child(format!("{path_label}　{}", path.display()))
+                    .when_some(deletion_date.as_ref(), |details, date| {
+                        details.child(format!("删除时间　{}", date.replace('T', " ")))
+                    })
                     .when_some(*size, |details, size| {
                         details.child(format!("大小　{}", format_size(size)))
                     })
-                    .when_some(*contents, |details, (entries, read_errors)| {
-                        details
-                            .child(format!("直接包含　{entries} 项"))
-                            .when(read_errors > 0, |details| {
-                                details.child(format!("读取失败　{read_errors} 项"))
-                            })
+                    .when_some(access.as_ref(), |details, access| {
+                        details.child(access_details(access))
                     })
+                    .children(directory.clone())
             }
             PropertiesTarget::Volume(volume) => super::volumes::volume_details(details, volume),
+            PropertiesTarget::Selection { count } => {
+                details.child(format!("已选中　{count} 个项目"))
+            }
         };
         Some(
             Dialog::new(cx)
@@ -820,6 +1073,7 @@ impl App {
                         .gap_3()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("属性"))
                         .child(details)
+                        .children(properties.video.clone())
                         .child(
                             h_flex().justify_end().child(
                                 Button::new("close-directory-properties")
@@ -997,7 +1251,7 @@ impl App {
 mod tests {
     use super::{FileClipboard, JobKind, JobResult, Path, PathBuf};
     use daemon::files::TransferMode;
-    use daemon::job::ItemResult;
+    use daemon::job::{ItemResult, TrashTransferSource};
 
     #[test]
     fn cancels_cut_or_copy_only_when_not_pasting() {
@@ -1043,6 +1297,7 @@ mod tests {
                     }],
                 },
                 0,
+                false,
             );
             assert_eq!(
                 state.paths.as_ref(),
@@ -1060,6 +1315,7 @@ mod tests {
                     }],
                 },
                 0,
+                false,
             );
             assert_eq!(state.paths.as_ref(), [PathBuf::from("/source-other")]);
             assert_eq!(state.mode_for_path(Path::new("/renamed")), None);
@@ -1073,6 +1329,7 @@ mod tests {
             transfer_mode: TransferMode::Move,
             revision: 2,
             pasting: true,
+            ..Default::default()
         };
         let result = JobResult {
             kind: JobKind::Transfer {
@@ -1091,13 +1348,66 @@ mod tests {
                 },
             ],
         };
-        state.finish_job(&result, 1);
+        state.finish_job(&result, 1, true);
         assert_eq!(state.paths.len(), 3);
-        state.finish_job(&result, 2);
+        state.finish_job(&result, 2, true);
         assert_eq!(
             state.paths.as_ref(),
             ["/failed", "/other"].map(PathBuf::from)
         );
         assert!(!state.pasting);
+    }
+
+    #[test]
+    fn trash_move_consumes_published_items_and_keeps_failed_cut_entries() {
+        let paths = [
+            PathBuf::from("/trash/moved"),
+            PathBuf::from("/trash/blocked"),
+        ];
+        let mut state = FileClipboard {
+            paths: paths.clone().into(),
+            trash_sources: Some(
+                paths
+                    .map(|path| TrashTransferSource {
+                        name: path.file_name().unwrap().to_owned(),
+                        path,
+                        identity: None,
+                    })
+                    .into(),
+            ),
+            transfer_mode: TransferMode::Move,
+            pasting: true,
+            ..Default::default()
+        };
+        state.finish_job(
+            &JobResult {
+                kind: JobKind::TransferFromTrash {
+                    mode: TransferMode::Move,
+                },
+                items: vec![
+                    ItemResult {
+                        source: Some("/trash/moved".into()),
+                        target: Some("/target/moved".into()),
+                        result: Err(std::io::Error::other("回收站记录未清理")),
+                    },
+                    ItemResult {
+                        source: Some("/trash/blocked".into()),
+                        target: None,
+                        result: Err(std::io::ErrorKind::AlreadyExists.into()),
+                    },
+                ],
+            },
+            0,
+            false,
+        );
+        assert!(state.pasting);
+        assert_eq!(state.paths.as_ref(), [PathBuf::from("/trash/blocked")]);
+        assert_eq!(
+            state.trash_sources.as_ref().unwrap()[0].path,
+            Path::new("/trash/blocked")
+        );
+        state.pasting = false;
+        state.cancel();
+        assert!(state.paths.is_empty() && state.trash_sources.is_none());
     }
 }

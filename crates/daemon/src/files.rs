@@ -72,6 +72,25 @@ pub fn transfer(
     duplicate_on_same_directory_paste: bool,
 ) -> io::Result<Option<PathBuf>> {
     let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    transfer_named(
+        source,
+        directory,
+        name,
+        mode,
+        duplicate_on_same_directory_paste,
+    )
+}
+
+pub(crate) fn transfer_named(
+    source: &Path,
+    directory: &Path,
+    name: &OsStr,
+    mode: TransferMode,
+    duplicate_on_same_directory_paste: bool,
+) -> io::Result<Option<PathBuf>> {
+    if Path::new(name).file_name() != Some(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let resolved_directory = directory.canonicalize()?;
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_dir() && resolved_directory.starts_with(source.canonicalize()?) {

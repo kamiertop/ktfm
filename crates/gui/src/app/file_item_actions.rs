@@ -37,6 +37,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_trash() {
+            return;
+        }
         let Some((path, EntryKind::Directory)) = self.entry_target(index) else {
             return;
         };
@@ -92,6 +95,13 @@ impl App {
         let app = entity.read(cx);
         let unavailable = app.file_job.is_some() || kind == EntryKind::Missing;
         let multiple = app.pane().browser.selection_len() > 1;
+        let trash = app.in_trash().then(|| {
+            (
+                app.at_trash_root(),
+                app.can_restore_trash(),
+                app.file_job.is_some(),
+            )
+        });
         let can_open_single = !multiple
             && matches!(
                 kind,
@@ -106,9 +116,41 @@ impl App {
             file_menu_item(label, None, action, target.clone(), disabled, owner)
                 .action(Box::new(action))
         };
+        let properties = || {
+            file_menu_item(
+                "属性",
+                Some(IconName::Info),
+                FileAction::Properties,
+                target.clone(),
+                false,
+                owner,
+            )
+            .action(Box::new(FileAction::Properties))
+        };
         let mut menu = menu.min_w(px(224.));
         if can_open_single {
             menu = menu.item(default_open_menu_item(owner, &target, kind, cx));
+        }
+        if let Some((at_trash_root, can_restore, busy)) = trash {
+            #[cfg(target_os = "linux")]
+            if can_open_single && kind != EntryKind::Directory {
+                menu = menu.item(choose_application_menu_item(owner, &target, false));
+            }
+            if can_open_single {
+                menu = menu.separator();
+            }
+            menu = menu
+                .item(item("剪切", FileAction::Cut, busy))
+                .item(item("复制", FileAction::Copy, busy))
+                .item(item("移动到…", FileAction::MoveTrashTo, busy))
+                .item(item("复制到…", FileAction::CopyTrashTo, busy));
+            if at_trash_root {
+                menu = menu
+                    .separator()
+                    .item(item("从回收站恢复", FileAction::RestoreTrash, !can_restore))
+                    .item(item("从回收站删除", FileAction::DeleteFromTrash, busy));
+            }
+            return menu.separator().item(properties());
         }
         if kind == EntryKind::Directory {
             menu = menu
@@ -142,20 +184,11 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         if can_open_single {
-            let directory = kind == EntryKind::Directory;
-            menu = menu.item(
-                open_menu_item(
-                    owner,
-                    &target,
-                    if directory {
-                        "用其他应用打开文件夹…"
-                    } else {
-                        "打开方式…"
-                    },
-                    move |app, path, window, cx| app.choose_open_with(path, directory, window, cx),
-                )
-                .action(Box::new(super::keymap::OpenFileWith)),
-            );
+            menu = menu.item(choose_application_menu_item(
+                owner,
+                &target,
+                kind == EntryKind::Directory,
+            ));
         }
 
         let app = entity.read(cx);
@@ -218,6 +251,8 @@ impl App {
         })
         .separator()
         .item(item("移到回收站", FileAction::Trash, unavailable))
+        .separator()
+        .item(properties())
     }
 
     pub(super) fn build_file_background_menu(
@@ -239,6 +274,16 @@ impl App {
         };
         let directory = self.location();
         let mut menu = menu;
+        if self.at_trash_root() {
+            menu = menu.item(file_menu_item(
+                "清空回收站",
+                Some(IconName::Trash),
+                FileAction::EmptyTrash,
+                target.clone(),
+                !self.can_empty_trash(),
+                owner,
+            ));
+        }
         if directory.is_some() {
             for (label, icon, action) in [
                 ("新建文件夹", IconName::FolderPlus, FileAction::NewFolder),
@@ -275,17 +320,17 @@ impl App {
             ));
         }
         if let Some(directory) = directory {
-            menu = menu.item(file_menu_item(
+            menu = menu.separator().item(external_terminal_item(
+                directory.to_owned(),
+                Some(IconName::SquareTerminal),
+                owner,
+            ));
+            menu = menu.separator().item(file_menu_item(
                 "属性",
                 Some(IconName::Info),
                 FileAction::Properties,
                 target,
                 false,
-                owner,
-            ));
-            menu = menu.separator().item(external_terminal_item(
-                directory.to_owned(),
-                Some(IconName::SquareTerminal),
                 owner,
             ));
         }
@@ -300,6 +345,23 @@ fn open_menu_item(
     action: impl Fn(&mut App, std::path::PathBuf, &mut Window, &mut Context<App>) + 'static,
 ) -> PopupMenuItem {
     with_open_menu_action(owner, target, PopupMenuItem::new(label), action)
+}
+
+#[cfg(target_os = "linux")]
+fn choose_application_menu_item(
+    owner: &WeakEntity<App>,
+    target: &FileMenuTarget,
+    directory: bool,
+) -> PopupMenuItem {
+    let label = if directory {
+        "用其他应用打开文件夹…"
+    } else {
+        "打开方式…"
+    };
+    open_menu_item(owner, target, label, move |app, path, window, cx| {
+        app.choose_open_with(path, directory, window, cx);
+    })
+    .action(Box::new(super::keymap::OpenFileWith))
 }
 
 fn with_open_menu_action(
@@ -365,7 +427,7 @@ fn default_open_menu_item(
     }
     open_menu_item(owner, target, "打开", move |app, path, window, cx| {
         if kind == EntryKind::Directory {
-            app.navigate(path, window, cx);
+            app.open_directory_entry(path, window, cx);
         } else {
             app.open_file_target(path, kind, window, cx);
         }

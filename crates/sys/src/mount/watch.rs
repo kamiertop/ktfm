@@ -10,10 +10,7 @@ pub async fn watch_volumes(changed: impl FnMut()) -> io::Result<()> {
     let mut command = Command::new("gio");
     command
         .args(["mount", "--monitor"])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("LC_ALL", "C.UTF-8");
     let parent = process::getpid();
     // 父进程死亡信号必须在子进程中、执行 GIO 前设置，Command 没有对应的安全接口。
     // SAFETY: fork 后只调用 Linux 的 prctl 和 getppid，捕获值为可复制的 PID，
@@ -28,12 +25,25 @@ pub async fn watch_volumes(changed: impl FnMut()) -> io::Result<()> {
             Ok(())
         });
     }
-    let mut child = async_process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn()?;
-    let stdout = child.stdout.take().expect("已为卷监视器配置标准输出");
-    let stderr = child.stderr.take().expect("已为卷监视器配置标准错误");
+    let mut child = spawn_piped(command)?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("卷监视器缺少标准输出管道"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("卷监视器缺少标准错误管道"))?;
     watch_output(stdout, stderr, changed).await
+}
+
+fn spawn_piped(command: Command) -> io::Result<async_process::Child> {
+    async_process::Command::from(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
 }
 
 async fn watch_output(
@@ -75,6 +85,16 @@ async fn watch_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_process_retains_both_output_pipes() -> io::Result<()> {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf ready; printf diagnostic >&2"]);
+        let output = futures_lite::future::block_on(spawn_piped(command)?.output())?;
+        assert_eq!(output.stdout, b"ready");
+        assert_eq!(output.stderr, b"diagnostic");
+        Ok(())
+    }
 
     #[test]
     fn reports_a_failed_backend_even_if_gio_prints_its_ready_banner() {

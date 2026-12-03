@@ -1,34 +1,38 @@
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{MouseButton, Pixels, SharedString, Window, div, px, rgb};
+use gpui_kit::{
+    ClickEvent, Div, MouseButton, Pixels, SharedString, Stateful, Window, div, px, rgb,
+};
 use settings::command::AppCommand;
 use settings::config::tab::{GridSession, Location, PaneSession, Session, TabItem};
+use settings::config::view::ViewMode;
 use settings::config::workspace::Workspace;
 use settings::tag::Tag;
 use uuid::Uuid;
 
 use super::App;
-use super::browser::{ScrollAnchor, TabBrowseState};
+use super::browser::{BrowsePosition, Browser, TabBrowseState};
 use super::embed_terminal::TabTerminal;
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
 use crate::components::{icon_button, truncated_text, with_tooltip};
 
-/// 历史条目：位置 + 离开该位置时的滚动锚点，返回时恢复。
+/// 历史条目记录离开位置时的选区与滚动锚点。
 struct HistoryEntry {
     location: Location,
-    scroll: Option<ScrollAnchor>,
+    position: Option<BrowsePosition>,
 }
 
 impl HistoryEntry {
     fn new(location: Location) -> Self {
         Self {
             location,
-            scroll: None,
+            position: None,
         }
     }
 }
@@ -37,8 +41,16 @@ pub(super) struct BrowserTab {
     pub(super) id: Uuid,
     pub(super) terminal: TabTerminal,
     browse_state: Option<TabBrowseState>,
+    resident: Option<ResidentView>,
     history: Vec<HistoryEntry>,
     index: usize,
+}
+
+struct ResidentView {
+    browser: Box<Browser>,
+    search: String,
+    mode: ViewMode,
+    zoom_step: i8,
 }
 
 impl BrowserTab {
@@ -47,6 +59,7 @@ impl BrowserTab {
             id,
             terminal: TabTerminal::default(),
             browse_state: None,
+            resident: None,
             history: location.into_iter().map(HistoryEntry::new).collect(),
             index: 0,
         }
@@ -54,6 +67,18 @@ impl BrowserTab {
 
     fn location(&self) -> Option<&Location> {
         self.history.get(self.index).map(|entry| &entry.location)
+    }
+
+    pub(super) fn resident_browser_mut(&mut self) -> Option<&mut Browser> {
+        self.resident.as_mut().map(|view| view.browser.as_mut())
+    }
+
+    pub(super) fn release_resident_view(&mut self, remember: bool) {
+        if let Some(mut view) = self.resident.take()
+            && remember
+        {
+            self.browse_state = Some(view.browser.take_tab_browse_state(view.search));
+        }
     }
 
     fn visit(&mut self, location: Location) {
@@ -79,6 +104,7 @@ impl BrowserTab {
                 HistoryEntry::new(Location::directory(destination.to_owned())),
             );
             self.browse_state = None;
+            self.resident = None;
         }
         current_removed
     }
@@ -108,6 +134,10 @@ pub(super) fn restore_tab_items(
         let valid = match &item.location {
             Location::Directory { path } => path.0.is_absolute(),
             Location::Tag { id } => tags.is_none_or(|tags| tags.get(*id).is_some()),
+            Location::Trash => cfg!(target_os = "linux"),
+            Location::TrashFolder { root, relative, .. } => {
+                cfg!(target_os = "linux") && root.0.is_absolute() && relative.0.is_relative()
+            }
         };
         if valid && !tabs.iter().any(|tab: &BrowserTab| tab.id == item.id) {
             tabs.push(BrowserTab::new(item.id, Some(item.location.clone())));
@@ -145,6 +175,7 @@ impl App {
         for pane in &mut self.panes {
             for (index, tab) in pane.tabs.iter_mut().enumerate() {
                 if tab.remove_mount_locations(mountpoint, &destination) {
+                    self.thumbnails.release_tab(tab.id);
                     session_changed = true;
                     if index == pane.active_tab {
                         reloaded.push(pane.id);
@@ -168,7 +199,7 @@ impl App {
     pub(super) fn location(&self) -> Option<&Path> {
         match self.current_location()? {
             Location::Directory { path } => Some(&path.0),
-            Location::Tag { .. } => None,
+            Location::Tag { .. } | Location::Trash | Location::TrashFolder { .. } => None,
         }
     }
 
@@ -185,7 +216,49 @@ impl App {
                     .map_or_else(|| "已删除的标签".into(), |tag| tag.name.clone()),
                 IconName::Tag,
             ),
+            Some(Location::Trash) => ("回收站".into(), IconName::Trash),
+            Some(Location::TrashFolder { relative, name, .. }) => (
+                relative
+                    .0
+                    .file_name()
+                    .map_or_else(|| name.clone(), |name| name.to_string_lossy().into_owned()),
+                IconName::Folder,
+            ),
             None => ("主文件夹".into(), IconName::House),
+        }
+    }
+
+    pub(super) fn in_trash(&self) -> bool {
+        matches!(
+            self.current_location(),
+            Some(Location::Trash | Location::TrashFolder { .. })
+        )
+    }
+
+    pub(super) fn at_trash_root(&self) -> bool {
+        self.current_location() == Some(&Location::Trash)
+    }
+
+    pub(super) fn parent_location(&self) -> Option<Location> {
+        match self.current_location()? {
+            Location::Directory { path } => Some(Location::directory(path.0.parent()?.to_owned())),
+            Location::TrashFolder {
+                root,
+                relative,
+                name,
+            } => {
+                Some(
+                    relative
+                        .0
+                        .parent()
+                        .map_or(Location::Trash, |parent| Location::TrashFolder {
+                            root: root.clone(),
+                            relative: settings::config::workspace::SavedPath(parent.to_owned()),
+                            name: name.clone(),
+                        }),
+                )
+            }
+            _ => None,
         }
     }
 
@@ -202,7 +275,7 @@ impl App {
         if self.current_location() == Some(&location) {
             return;
         }
-        self.remember_history_scroll();
+        self.remember_history_position();
         let pane = &mut self.panes[self.pane_target];
         pane.tabs[pane.active_tab].visit(location);
         self.location_changed(None, window, cx);
@@ -220,34 +293,34 @@ impl App {
 
     pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_back() {
-            self.remember_history_scroll();
+            self.remember_history_position();
             let pane = &mut self.panes[self.pane_target];
             let tab = &mut pane.tabs[pane.active_tab];
             tab.index -= 1;
-            let scroll = tab.history[tab.index].scroll.clone();
-            self.location_changed(scroll, window, cx);
+            let position = tab.history[tab.index].position.clone();
+            self.location_changed(position, window, cx);
         }
     }
 
     pub(super) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_forward() {
-            self.remember_history_scroll();
+            self.remember_history_position();
             let pane = &mut self.panes[self.pane_target];
             let tab = &mut pane.tabs[pane.active_tab];
             tab.index += 1;
-            let scroll = tab.history[tab.index].scroll.clone();
-            self.location_changed(scroll, window, cx);
+            let position = tab.history[tab.index].position.clone();
+            self.location_changed(position, window, cx);
         }
     }
 
-    /// 离开当前位置前，把滚动锚点存进对应的历史条目。
-    fn remember_history_scroll(&mut self) {
+    fn remember_history_position(&mut self) {
+        self.remember_directory_view();
         let pane = &mut self.panes[self.pane_target];
-        let anchor = pane.browser.scroll_anchor();
+        let position = pane.browser.history_position();
         if let Some(tab) = pane.tabs.get_mut(pane.active_tab)
             && let Some(entry) = tab.history.get_mut(tab.index)
         {
-            entry.scroll = anchor;
+            entry.position = Some(position);
         }
     }
 
@@ -257,7 +330,7 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remember_active_tab(cx);
+        self.suspend_active_tab(cx);
         self.panes[self.pane_target]
             .tabs
             .push(BrowserTab::new(Uuid::new_v4(), location));
@@ -266,15 +339,64 @@ impl App {
         self.activate_tab(window, cx);
     }
 
-    fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.panes[self.pane_target].tabs.len() {
-            return;
+    fn select_tab_pane(&mut self, pane_id: Uuid, tab_id: Uuid) -> Option<(usize, bool)> {
+        if !self.pane_changes_allowed() {
+            return None;
         }
+        let pane_index = self.pane_index(pane_id)?;
+        let index = self.panes[pane_index]
+            .tabs
+            .iter()
+            .position(|tab| tab.id == tab_id)?;
+        let pane_changed = pane_index != self.active_pane;
+        if pane_changed {
+            self.select_pane(pane_index);
+        }
+        Some((index, pane_changed))
+    }
+
+    fn switch_tab(
+        &mut self,
+        pane_id: Uuid,
+        tab_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let started =
+            tracing::enabled!(target: "ktfm_perf", tracing::Level::DEBUG).then(Instant::now);
+        let Some((index, pane_changed)) = self.select_tab_pane(pane_id, tab_id) else {
+            return;
+        };
         window.focus(&self.focus, cx);
         if index != self.panes[self.pane_target].active_tab {
-            self.remember_active_tab(cx);
+            self.suspend_active_tab(cx);
             self.panes[self.pane_target].active_tab = index;
             self.activate_tab(window, cx);
+        } else if pane_changed {
+            self.save_workspace(cx);
+        }
+        if let Some(started) = started
+            && let Some(pane_index) = self.pane_index(pane_id)
+        {
+            let revision = self.panes[pane_index].navigation_revision;
+            tracing::debug!(
+                target: "ktfm_perf",
+                elapsed_ms = started.elapsed().as_millis(),
+                "标签页切换处理完成"
+            );
+            let owner = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                if let Some(app) = owner.upgrade() {
+                    let pane = app.read(cx).pane();
+                    if pane.id == pane_id && pane.navigation_revision == revision {
+                        tracing::debug!(
+                            target: "ktfm_perf",
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "标签页切换后的下一帧开始"
+                        );
+                    }
+                }
+            });
         }
     }
 
@@ -286,7 +408,8 @@ impl App {
             self.close_empty_pane(window, cx);
             return;
         }
-        self.panes[self.pane_target].tabs.remove(index);
+        let closed = self.panes[self.pane_target].tabs.remove(index);
+        self.thumbnails.release_tab(closed.id);
         match index.cmp(&self.panes[self.pane_target].active_tab) {
             std::cmp::Ordering::Equal => {
                 self.panes[self.pane_target].active_tab =
@@ -339,7 +462,9 @@ impl App {
         let home = self.home().map(|path| Location::directory(path.to_owned()));
         for tab in &mut self.panes[self.pane_target].tabs {
             if tab.location().is_some_and(&removed) {
+                self.thumbnails.release_tab(tab.id);
                 tab.browse_state = None;
+                tab.resident = None;
             }
             let before = tab.history[..tab.index]
                 .iter()
@@ -347,11 +472,7 @@ impl App {
                 .count();
             tab.history.retain(|entry| !removed(&entry.location));
             if tab.history.is_empty() {
-                tab.history
-                    .extend(home.clone().map(|location| HistoryEntry {
-                        location,
-                        scroll: None,
-                    }));
+                tab.history.extend(home.clone().map(HistoryEntry::new));
             }
             tab.index = before.min(tab.history.len().saturating_sub(1));
         }
@@ -363,6 +484,7 @@ impl App {
     }
 
     pub(super) fn remember_active_tab(&mut self, cx: &Context<Self>) {
+        self.remember_directory_view();
         if cx.global::<ActivePreferences>().0.view.remember_tab_state {
             let search = self.panes[self.pane_target]
                 .search
@@ -375,10 +497,37 @@ impl App {
         }
     }
 
+    fn suspend_active_tab(&mut self, cx: &Context<Self>) {
+        let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
+        let pane = &mut self.panes[self.pane_target];
+        if !pane.browser.can_suspend(remember) {
+            self.thumbnails.release_tab(pane.active_tab_id());
+            self.remember_active_tab(cx);
+            return;
+        }
+        pane.browser.suspend();
+        let next = pane.browser.empty_for_tab();
+        let tab = &mut pane.tabs[pane.active_tab];
+        tab.browse_state = None;
+        tab.resident = Some(ResidentView {
+            browser: Box::new(std::mem::replace(&mut pane.browser, next)),
+            search: if remember {
+                pane.search.read(cx).value().to_string()
+            } else {
+                String::new()
+            },
+            mode: pane.view_mode,
+            zoom_step: pane.zoom_step,
+        });
+    }
+
     pub(super) fn clear_saved_tab_states(&mut self) {
         for pane in &mut self.panes {
             for tab in &mut pane.tabs {
                 tab.browse_state = None;
+                if tab.resident.take().is_some() {
+                    self.thumbnails.release_tab(tab.id);
+                }
             }
             pane.browser.tab_restore = None;
             pane.browser.restore_row = None;
@@ -386,24 +535,56 @@ impl App {
     }
 
     fn activate_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
         let pane = &mut self.panes[self.pane_target];
-        let saved = pane.tabs[pane.active_tab].browse_state.take();
-        self.change_browser_location(saved, None, window, cx);
+        let tab = &mut pane.tabs[pane.active_tab];
+        if tab
+            .resident
+            .as_ref()
+            .is_some_and(|view| view.browser.show_hidden == pane.browser.show_hidden)
+            && let Some(mut view) = tab.resident.take()
+        {
+            if !remember {
+                view.browser
+                    .set_search_pattern("", pane.browser.search_options);
+            }
+            let dirty = view
+                .browser
+                .resume(pane.browser.snapshot_revision, remember);
+            pane.browser = *view.browser;
+            pane.view_mode = view.mode;
+            pane.zoom_step = view.zoom_step;
+            pane.navigation_revision += 1;
+            if pane.search.read(cx).value().as_ref() != view.search {
+                pane.search
+                    .update(cx, |input, cx| input.set_value(view.search, window, cx));
+            }
+            self.close_path_editor(window, cx);
+            self.thumbnails.pump(&self.visible_thumbnail_tabs(), cx);
+            tracing::debug!(target: "ktfm_perf", dirty, "切换到保留的标签页视图");
+            if dirty {
+                self.defer_cached_refresh(cx);
+            }
+            self.save_workspace(cx);
+            return;
+        }
+        tab.release_resident_view(remember);
+        let saved = tab.browse_state.take();
+        self.change_browser_location(saved, window, cx);
     }
 
     fn location_changed(
         &mut self,
-        scroll: Option<ScrollAnchor>,
+        position: Option<BrowsePosition>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_browser_location(None, scroll, window, cx);
+        self.change_browser_location(position.map(TabBrowseState::from_position), window, cx);
     }
 
     fn change_browser_location(
         &mut self,
         saved: Option<TabBrowseState>,
-        scroll: Option<ScrollAnchor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -418,15 +599,7 @@ impl App {
         self.panes[self.pane_target].search.update(cx, |input, cx| {
             input.set_value(search, window, cx);
         });
-        self.panes[self.pane_target].browser.tab_restore = match (saved, scroll) {
-            // 标签页切换的完整状态优先；历史导航只恢复滚动位置。
-            (Some(mut state), scroll) => {
-                state.position.scroll = state.position.scroll.or(scroll);
-                Some(state)
-            }
-            (None, Some(scroll)) => Some(TabBrowseState::from_scroll(scroll)),
-            (None, None) => None,
-        };
+        self.panes[self.pane_target].browser.tab_restore = saved;
         self.load_directory(window, cx);
         self.save_workspace(cx);
     }
@@ -492,14 +665,12 @@ impl App {
         )
     }
 
-    pub(super) fn tab_bar(
-        &self,
-        width: Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn tab_bar(&self, width: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+        let divider = muted.opacity(0.45);
         let pane = &self.panes[self.pane_target];
+        let pane_id = pane.id;
         let pane_is_active = self.pane_target == self.active_pane;
         // 每个标签的近似宽度只用于决定是否显示图标和关闭按钮。
         #[allow(clippy::cast_precision_loss)]
@@ -518,6 +689,11 @@ impl App {
             .min_w_0()
             .pb_1()
             .overflow_hidden()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(index) = this.pane_index(pane_id) {
+                    this.focus_pane(index, window, cx);
+                }
+            }))
             .children(pane.tabs.iter().enumerate().map(|(index, tab)| {
                 let (name, icon) = self.location_appearance(tab.location(), cx);
                 let tooltip: SharedString = match tab.location() {
@@ -528,6 +704,8 @@ impl App {
                 };
                 let selected = index == pane.active_tab;
                 let highlighted = pane_is_active && selected;
+                let next_highlighted = pane_is_active && index + 1 == pane.active_tab;
+                let show_divider = index + 1 < pane.tabs.len() && !highlighted && !next_highlighted;
                 let id = tab.id;
                 h_flex()
                     .id(SharedString::from(id.to_string()))
@@ -568,6 +746,17 @@ impl App {
                             }
                         }),
                     )
+                    .when(show_divider, |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top(px(6.))
+                                .bottom(px(6.))
+                                .w(px(1.))
+                                .bg(divider),
+                        )
+                    })
                     .child(
                         h_flex()
                             .id("select-tab")
@@ -577,8 +766,18 @@ impl App {
                             .px(if show_close { px(38.) } else { px(7.) })
                             .gap_1p5()
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.switch_tab(index, window, cx);
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.switch_tab(pane_id, id, window, cx);
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                if matches!(event, ClickEvent::Keyboard(_) | ClickEvent::Touch(_)) {
+                                    this.switch_tab(pane_id, id, window, cx);
+                                }
                             }))
                             .when(show_icon, |label| {
                                 label.child(Icon::new(icon).size(px(15.)).flex_shrink_0())
@@ -595,6 +794,7 @@ impl App {
                         tab.child(
                             h_flex()
                                 .id("close-tab")
+                                .occlude()
                                 .absolute()
                                 .right(px(15.))
                                 .top(px(3.))
@@ -606,7 +806,15 @@ impl App {
                                     style.bg(active_text.opacity(0.13)).text_color(active_text)
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.close_tab(index, window, cx);
+                                    cx.stop_propagation();
+                                    if let Some((index, pane_changed)) =
+                                        this.select_tab_pane(pane_id, id)
+                                    {
+                                        if pane_changed {
+                                            window.focus(&this.focus, cx);
+                                        }
+                                        this.close_tab(index, window, cx);
+                                    }
                                 }))
                                 .child(Icon::new(IconName::X).size(px(14.))),
                         )

@@ -242,7 +242,7 @@ shortcut_entries! {
     (FileAction::Trash, trash, ShortcutGroup::Files, "移到回收站", ShortcutScope::FileArea),
     (FileAction::NewFolder, new_folder, ShortcutGroup::Files, "新建文件夹", ShortcutScope::FileArea),
     (FileAction::NewDocument, new_document, ShortcutGroup::Files, "新建文档", ShortcutScope::FileArea),
-    (FileAction::Properties, properties, ShortcutGroup::Files, "文件夹属性", ShortcutScope::FileArea),
+    (FileAction::Properties, properties, ShortcutGroup::Files, "属性", ShortcutScope::FileArea),
     // 视图
     (ZoomIn, zoom_in, ShortcutGroup::View, "放大文件视图", ShortcutScope::FileArea),
     (ZoomOut, zoom_out, ShortcutGroup::View, "缩小文件视图", ShortcutScope::FileArea),

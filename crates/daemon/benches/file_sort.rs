@@ -208,6 +208,7 @@ fn sample_entries(count: usize) -> Vec<Entry> {
                 format!("project-{index:07}.{}", extensions[extension_index])
             };
             Entry {
+                origin: vfs::EntryOrigin::Local,
                 path: PathBuf::from(&name),
                 name: name.into(),
                 kind: if directory {
