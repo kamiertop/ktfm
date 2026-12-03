@@ -142,7 +142,7 @@ impl App {
                 browser.visible = visible;
                 self.filter_directory(false, true, cx);
             } else {
-                self.replace_snapshot(base.snapshot, visible);
+                self.replace_snapshot(base.snapshot, visible, None);
             }
             cx.notify();
         } else {
@@ -279,9 +279,13 @@ impl App {
             // 刷新期间继续显示旧结果，等新快照排好序再一次性替换。
             let result = match work.await {
                 Ok(Some(snapshot)) => {
-                    let Some(sort) = app
+                    let Some((sort, previous_counts)) = app
                         .update(cx, |app, _| {
-                            app.with_pane(pane_id, |app| app.pane().browser.search_sort())
+                            app.with_pane(pane_id, |app| {
+                                let browser = &app.pane().browser;
+                                let sort = browser.search_sort();
+                                (sort, browser.child_counts_for_sort(sort))
+                            })
                         })
                         .ok()
                         .flatten()
@@ -291,18 +295,22 @@ impl App {
                     let snapshot = Arc::new(snapshot);
                     let read_snapshot = snapshot.clone();
                     let sort_cancelled = request.clone();
-                    let visible = executor
+                    let (visible, counts) = executor
                         .spawn(async move {
-                            read_snapshot.visible_entries(
+                            let counts = previous_counts.map(|(previous, counts)| {
+                                read_snapshot.remap_child_counts(&previous, &counts)
+                            });
+                            let visible = read_snapshot.visible_entries(
                                 Some(&NameMatcher::All),
                                 true,
                                 sort,
-                                &HashMap::default(),
+                                counts.as_ref().unwrap_or(&HashMap::new()),
                                 &sort_cancelled,
-                            )
+                            );
+                            (visible, counts)
                         })
                         .await;
-                    Ok(Some((snapshot, visible, sort)))
+                    Ok(Some((snapshot, visible, counts, sort)))
                 }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
@@ -316,9 +324,9 @@ impl App {
                     browser.read_task = None;
                     let pending = std::mem::take(&mut browser.refresh_pending);
                     match result {
-                        Ok(Some((snapshot, visible, sort))) => {
+                        Ok(Some((snapshot, visible, counts, sort))) => {
                             let sort_changed = browser.search_sort() != sort;
-                            app.replace_snapshot(snapshot, visible);
+                            app.replace_snapshot(snapshot, visible, counts);
                             if !pending && sort_changed {
                                 app.filter_directory(false, true, cx);
                             }

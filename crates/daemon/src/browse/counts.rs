@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, SystemTime};
 
 use async_io::Timer;
-use vfs::DirectoryWatch;
+use vfs::{DirectoryWatch, EntryKind};
 
 use super::{DirectorySnapshot, FileSort};
 
@@ -14,6 +14,26 @@ use super::{DirectorySnapshot, FileSort};
 pub struct ChildCount {
     modified: Option<SystemTime>,
     pub count: Option<u64>,
+}
+
+impl DirectorySnapshot {
+    /// 按路径把旧快照的子项计数迁移到新索引，供界面显示及后台重新校验。
+    #[must_use]
+    pub fn remap_child_counts(
+        &self,
+        previous: &Self,
+        counts: &HashMap<usize, ChildCount>,
+    ) -> HashMap<usize, ChildCount> {
+        counts
+            .iter()
+            .filter_map(|(&index, &count)| {
+                let path = &previous.directory.entries.get(index)?.path;
+                let &index = self.indices.get(path)?;
+                (self.directory.entries[index].kind == EntryKind::Directory)
+                    .then_some((index, count))
+            })
+            .collect()
+    }
 }
 
 pub struct ChildCountUpdate {
@@ -139,6 +159,38 @@ fn refresh_child_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_counts_follow_surviving_directories_after_deletion() -> std::io::Result<()> {
+        use std::fs;
+
+        let root = tempfile::tempdir()?;
+        let deleted = root.path().join("a");
+        let surviving = root.path().join("b");
+        let replaced = root.path().join("c");
+        for path in [&deleted, &surviving, &replaced] {
+            fs::create_dir(path)?;
+        }
+        fs::write(surviving.join("entry"), "")?;
+        let previous = DirectorySnapshot::new(vfs::read_directory(root.path(), || false)?);
+        let cancelled = AtomicBool::new(false);
+        let mut counts = HashMap::new();
+        refresh_child_counts(&previous, &[0, 1, 2], &mut counts, &cancelled);
+
+        fs::remove_dir(&deleted)?;
+        fs::remove_dir(&replaced)?;
+        fs::write(&replaced, "")?;
+        let next = DirectorySnapshot::new(vfs::read_directory(root.path(), || false)?);
+        let remapped = next.remap_child_counts(&previous, &counts);
+
+        let old_index = previous.indices[&surviving];
+        let new_index = next.indices[&surviving];
+        assert_ne!(old_index, new_index);
+        assert_eq!(remapped.len(), 1);
+        assert_eq!(remapped[&new_index].count, Some(1));
+        Ok(())
+    }
+
     #[test]
     fn child_count_cache_reuses_fresh_values_and_recounts_stale_ones() -> std::io::Result<()> {
         use std::fs;
