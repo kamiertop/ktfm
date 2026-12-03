@@ -612,6 +612,18 @@ impl Browser {
         self.child_count_task = None;
     }
 
+    fn child_counts_for_sort(
+        &self,
+        sort: FileSort,
+    ) -> Option<(Arc<DirectorySnapshot>, HashMap<usize, ChildCount>)> {
+        if sort.by_size()
+            && let DirectoryState::Ready(snapshot) = &self.state
+        {
+            return Some((snapshot.clone(), self.child_counts.clone()));
+        }
+        None
+    }
+
     fn replace_visible_order(&mut self, visible: Vec<usize>) {
         if self.visible != visible {
             let anchor = self.scroll_anchor();
@@ -1005,7 +1017,7 @@ impl App {
             .recent_directories
             .get(path, &self.panes[self.pane_target].browser)
         {
-            self.replace_snapshot(snapshot, visible);
+            self.replace_snapshot(snapshot, visible, None);
         }
     }
 
@@ -1136,6 +1148,7 @@ impl App {
         let options = browser.search_options;
         let matcher = browser.matcher.clone().ok();
         let sort = browser.sort;
+        let previous_counts = browser.child_counts_for_sort(sort);
         let show_hidden = browser.show_hidden;
         let watch_ready = browser
             .directory_watch
@@ -1147,14 +1160,16 @@ impl App {
                 let _ = ready.recv().await;
             }
             let directory = DirectorySnapshot::read(source, &read_cancelled)?;
+            let counts = previous_counts
+                .map(|(previous, counts)| directory.remap_child_counts(&previous, &counts));
             let visible = directory.visible_entries(
                 matcher.as_ref(),
                 show_hidden,
                 sort,
-                &HashMap::new(),
+                counts.as_ref().unwrap_or(&HashMap::new()),
                 &read_cancelled,
             );
-            Ok::<_, std::io::Error>((directory, visible, query))
+            Ok::<_, std::io::Error>((directory, visible, counts, query))
         });
         let task = cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -1167,7 +1182,7 @@ impl App {
                     let mut refresh_pending =
                         std::mem::take(&mut this.panes[this.pane_target].browser.refresh_pending);
                     match result {
-                        Ok((directory, visible, query)) => {
+                        Ok((directory, visible, counts, query)) => {
                             let filter_matches = query
                                 == this.panes[this.pane_target].browser.query
                                 && options == this.panes[this.pane_target].browser.search_options
@@ -1185,7 +1200,7 @@ impl App {
                                         sort,
                                     });
                                 }
-                                this.replace_snapshot(snapshot, visible);
+                                this.replace_snapshot(snapshot, visible, counts);
                             } else if matches!(
                                 this.panes[this.pane_target].browser.state,
                                 DirectoryState::Ready(_)
@@ -1245,16 +1260,26 @@ impl App {
         cx.notify();
     }
 
-    fn replace_snapshot(&mut self, snapshot: Arc<DirectorySnapshot>, visible: Vec<usize>) {
+    fn replace_snapshot(
+        &mut self,
+        snapshot: Arc<DirectorySnapshot>,
+        visible: Vec<usize>,
+        counts: Option<HashMap<usize, ChildCount>>,
+    ) {
         let browser = &mut self.panes[self.pane_target].browser;
         // 刷新时按路径保留滚动锚点，文件插入或移除后仍能回到附近。
         let scroll = browser.scroll_anchor();
         browser.snapshot_revision += 1;
         browser.filter_task = None;
         browser.filtering = FilterPhase::Idle;
-        browser.state = DirectoryState::Ready(snapshot);
         browser.stop_child_counts();
-        browser.child_counts.clear();
+        // 保留仍存在的目录计数，让监听任务在后台校验，避免大小列闪回占位符。
+        browser.child_counts = counts.unwrap_or_else(|| {
+            browser.snapshot().map_or_else(HashMap::new, |previous| {
+                snapshot.remap_child_counts(previous, &browser.child_counts)
+            })
+        });
+        browser.state = DirectoryState::Ready(snapshot);
         browser.visible = visible;
         browser.prune_selection(false);
         if let Some(anchor) = scroll
