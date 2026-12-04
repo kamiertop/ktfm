@@ -1,0 +1,570 @@
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::{Bounds, Modifiers, Pixels, Point, point, px};
+use vfs::{Entry, EntryKind};
+
+use super::{Browser, DirectoryState};
+
+#[derive(Clone, Default)]
+pub(super) struct Selection {
+    pub(super) paths: BTreeSet<PathBuf>,
+    pub(super) anchor: Option<PathBuf>,
+    pub(super) range_end: Option<PathBuf>,
+}
+
+pub(in crate::app) type SelectionHitboxes = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
+pub(super) struct SelectionDrag {
+    start: Point<Pixels>,
+    bounds: Option<Bounds<Pixels>>,
+    modifiers: Modifiers,
+    original: BTreeSet<PathBuf>,
+    revision: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) enum FileSelectionDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl FileSelectionDirection {
+    fn target(
+        self,
+        position: Option<usize>,
+        count: usize,
+        columns: Option<usize>,
+    ) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        let width = columns.unwrap_or(1);
+        if columns.is_none() && matches!(self, Self::Left | Self::Right) {
+            return None;
+        }
+        let Some(position) = position else {
+            return Some(if matches!(self, Self::Up | Self::Left) {
+                last
+            } else {
+                0
+            });
+        };
+        match self {
+            Self::Up => position.checked_sub(width),
+            Self::Down if position / width < last / width => Some((position + width).min(last)),
+            Self::Left if !position.is_multiple_of(width) => Some(position - 1),
+            Self::Right if position < last && position % width < width - 1 => Some(position + 1),
+            _ => None,
+        }
+    }
+}
+
+impl Browser {
+    pub(in crate::app) fn selection_len(&self) -> usize {
+        self.selection.paths.len()
+    }
+
+    pub(in crate::app) fn is_selected(&self, path: &Path) -> bool {
+        self.selection.paths.contains(path)
+    }
+
+    pub(in crate::app) fn single_selected_entry(&self) -> Option<&Entry> {
+        if self.selection_len() != 1 {
+            return None;
+        }
+        let snapshot = self.snapshot()?;
+        let path = self.selection.paths.first()?;
+        snapshot.directory.entries.get(*snapshot.indices.get(path)?)
+    }
+
+    pub(in crate::app) fn selected_entries(&self) -> impl Iterator<Item = &Entry> {
+        let snapshot = self.snapshot();
+        let mut indices = self
+            .selection
+            .paths
+            .iter()
+            .filter_map(|path| snapshot?.indices.get(path).copied())
+            .collect::<Vec<_>>();
+        // 批量操作继续按列表顺序执行。
+        indices.sort_unstable();
+        indices
+            .into_iter()
+            .filter_map(move |index| self.entry(index))
+    }
+
+    pub(in crate::app) fn clear_selection(&mut self) {
+        self.selection = Selection::default();
+        self.reveal_path = None;
+        self.reveal_row = None;
+    }
+
+    pub(in crate::app) fn begin_selection_drag(
+        &mut self,
+        start: Point<Pixels>,
+        modifiers: Modifiers,
+    ) {
+        self.selection_drag = Some(SelectionDrag {
+            start,
+            bounds: None,
+            modifiers,
+            original: if modifiers.control || modifiers.shift {
+                self.selection.paths.clone()
+            } else {
+                BTreeSet::new()
+            },
+            revision: self.snapshot_revision,
+        });
+    }
+
+    pub(in crate::app) fn selection_drag_active(&self) -> bool {
+        self.selection_drag.is_some()
+    }
+
+    pub(in crate::app) fn update_selection_drag(
+        &mut self,
+        position: Point<Pixels>,
+        viewport: Bounds<Pixels>,
+    ) -> bool {
+        let Some(drag) = &mut self.selection_drag else {
+            return false;
+        };
+        if drag.revision != self.snapshot_revision {
+            return false;
+        }
+        let position = position.clamp(&viewport.origin, &viewport.bottom_right());
+        let start = drag.start.clamp(&viewport.origin, &viewport.bottom_right());
+        let (left, right) = (start.x.min(position.x), start.x.max(position.x));
+        let (top, bottom) = (start.y.min(position.y), start.y.max(position.y));
+        if drag.bounds.is_none() && (right - left).max(bottom - top) < px(4.) {
+            return false;
+        }
+        let bounds = Bounds::from_corners(
+            point(left, top),
+            point(right.max(left + px(1.)), bottom.max(top + px(1.))),
+        );
+        drag.bounds = Some(bounds);
+        let mut paths = drag.original.clone();
+        let modifiers = drag.modifiers;
+        let mut touched = HashSet::new();
+        let mut first = None;
+        for (index, hitbox) in self.selection_hitboxes.borrow().iter() {
+            if bounds.intersects(hitbox)
+                && touched.insert(*index)
+                && let Some(entry) = self.entry(*index)
+                && (!modifiers.control || !paths.remove(&entry.path))
+            {
+                paths.insert(entry.path.clone());
+                first.get_or_insert_with(|| entry.path.clone());
+            }
+        }
+        if !(modifiers.control || modifiers.shift) || self.selection.anchor.is_none() {
+            self.selection.anchor = first;
+        }
+        self.selection.paths = paths;
+        self.selection.range_end = None;
+        self.tab_restore = None;
+        self.reveal_path = None;
+        self.reveal_row = None;
+        true
+    }
+
+    pub(in crate::app) fn selection_drag_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.selection_drag
+            .as_ref()
+            .filter(|drag| drag.revision == self.snapshot_revision)?
+            .bounds
+    }
+
+    pub(in crate::app) fn finish_selection_drag(&mut self) -> bool {
+        self.selection_drag
+            .take()
+            .is_some_and(|drag| drag.bounds.is_some())
+    }
+
+    pub(in crate::app) fn select_all(&mut self) {
+        self.clear_selection();
+        self.tab_restore = None;
+        let paths: BTreeSet<_> = self
+            .visible
+            .iter()
+            .filter_map(|&index| self.entry(index).map(|entry| entry.path.clone()))
+            .collect();
+        self.selection.anchor = self
+            .visible
+            .first()
+            .and_then(|&index| self.entry(index))
+            .map(|entry| entry.path.clone());
+        self.selection.paths = paths;
+    }
+
+    pub(super) fn select_entry(&mut self, index: usize, modifiers: Modifiers) {
+        let Some(path) = self.entry(index).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        self.tab_restore = None;
+        self.reveal_path = None;
+        self.reveal_row = None;
+        if modifiers.shift
+            && let Some(start) = self
+                .selection
+                .anchor
+                .as_deref()
+                .and_then(|anchor| self.visible_position(anchor))
+            && let Some(end) = self.visible.iter().position(|&entry| entry == index)
+        {
+            let paths: Vec<_> = self.visible[start.min(end)..=start.max(end)]
+                .iter()
+                .filter_map(|&index| self.entry(index).map(|entry| entry.path.clone()))
+                .collect();
+            if !modifiers.control {
+                self.selection.paths.clear();
+            }
+            self.selection.paths.extend(paths);
+            self.selection.range_end = Some(path);
+            return;
+        }
+        if modifiers.control {
+            if !self.selection.paths.remove(&path) {
+                self.selection.paths.insert(path.clone());
+            }
+        } else {
+            self.selection.paths.clear();
+            self.selection.paths.insert(path.clone());
+        }
+        self.selection.anchor = Some(path);
+        self.selection.range_end = None;
+    }
+
+    pub(super) fn move_selection(
+        &mut self,
+        direction: FileSelectionDirection,
+        columns: Option<usize>,
+        extend: bool,
+    ) -> bool {
+        let anchor = self.selection.anchor.as_deref();
+        let cursor = if extend {
+            self.selection.range_end.as_deref().or(anchor)
+        } else {
+            anchor
+        };
+        let current = if self.selection.paths.is_empty() {
+            None
+        } else {
+            cursor
+                .filter(|path| self.is_selected(path))
+                .and_then(|path| self.visible_position(path))
+                .or_else(|| {
+                    self.visible.iter().position(|&index| {
+                        self.entry(index)
+                            .is_some_and(|entry| self.is_selected(&entry.path))
+                    })
+                })
+        };
+        let Some(target) = direction.target(current, self.visible.len(), columns) else {
+            return false;
+        };
+        let shift = extend && current.is_some();
+        if shift
+            && anchor
+                .filter(|path| self.is_selected(path))
+                .and_then(|path| self.visible_position(path))
+                .is_none()
+        {
+            self.selection.anchor = current
+                .and_then(|position| self.entry(self.visible[position]))
+                .map(|entry| entry.path.clone());
+        }
+        self.select_entry(
+            self.visible[target],
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
+        self.restore_row = None;
+        self.reveal_row = Some(target);
+        true
+    }
+
+    pub(in crate::app) fn select_for_context_menu(&mut self, index: usize) -> bool {
+        if self
+            .entry(index)
+            .is_none_or(|entry| self.is_selected(&entry.path))
+        {
+            return false;
+        }
+        self.select_entry(index, Modifiers::default());
+        true
+    }
+
+    pub(super) fn prune_selection(&mut self, drop_missing: bool) {
+        let DirectoryState::Ready(snapshot) = &self.state else {
+            return;
+        };
+        if self.selection.paths.is_empty()
+            && self.selection.anchor.is_none()
+            && self.selection_drag.is_none()
+        {
+            return;
+        }
+        let visible_indices: HashSet<_> = self.visible.iter().copied().collect();
+        let visible = |path: &Path| {
+            snapshot.indices.get(path).is_some_and(|index| {
+                visible_indices.contains(index)
+                    && (!drop_missing
+                        || snapshot.directory.entries[*index].kind != EntryKind::Missing)
+            })
+        };
+        self.selection.paths.retain(|path| visible(path));
+        if let Some(drag) = &mut self.selection_drag {
+            drag.original.retain(|path| visible(path));
+        }
+        if self
+            .selection
+            .range_end
+            .as_deref()
+            .is_some_and(|path| !visible(path))
+        {
+            self.selection.range_end = None;
+        }
+        if self
+            .selection
+            .anchor
+            .as_deref()
+            .is_some_and(|path| !visible(path))
+        {
+            self.selection.anchor = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use daemon::browse::DirectorySnapshot;
+    use gpui_kit::{Bounds, Modifiers, point, px, size};
+    use vfs::{Directory, Entry, EntryKind};
+
+    use super::super::tests::{browser_with_entries, selected_names};
+    use super::super::{DirectoryState, ScrollAnchor};
+    use super::FileSelectionDirection;
+
+    #[test]
+    fn arrow_selection_follows_visible_order_and_reveals_the_target() {
+        use FileSelectionDirection::{Down, Left, Up};
+
+        let mut browser = browser_with_entries();
+        browser.visible = vec![5, 2, 8, 0];
+        assert!(browser.move_selection(Down, None, false));
+        assert_eq!(selected_names(&browser), ["5"]);
+        assert_eq!(browser.reveal_row, Some(0));
+
+        assert!(browser.move_selection(Down, None, false));
+        assert_eq!(selected_names(&browser), ["2"]);
+        assert_eq!(browser.reveal_row, Some(1));
+
+        assert!(!browser.move_selection(Left, None, false));
+        assert!(browser.move_selection(Up, None, false));
+        assert!(!browser.move_selection(Up, None, false));
+        assert_eq!(selected_names(&browser), ["5"]);
+    }
+
+    #[test]
+    fn grid_arrows_keep_the_column_and_clamp_to_the_last_card() {
+        use FileSelectionDirection::{Down, Left, Right, Up};
+
+        assert_eq!(Down.target(None, 0, Some(3)), None);
+        assert_eq!(Up.target(None, 5, Some(3)), Some(4));
+        assert_eq!(Down.target(Some(2), 5, Some(3)), Some(4));
+        assert_eq!(Up.target(Some(4), 5, Some(3)), Some(1));
+        assert_eq!(Left.target(Some(3), 5, Some(3)), None);
+        assert_eq!(Right.target(Some(2), 5, Some(3)), None);
+        assert_eq!(Right.target(Some(3), 5, Some(3)), Some(4));
+        assert_eq!(Down.target(Some(4), 5, Some(3)), None);
+    }
+
+    #[test]
+    fn shift_arrows_extend_and_contract_the_range_from_its_end() {
+        use FileSelectionDirection::{Down, Left, Right, Up};
+
+        let mut browser = browser_with_entries();
+        browser.visible = vec![2, 5, 8];
+        assert!(browser.move_selection(Down, None, true));
+        assert_eq!(selected_names(&browser), ["2"]);
+        browser.select_entry(
+            5,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert!(browser.move_selection(Down, None, true));
+        assert_eq!(selected_names(&browser), ["2", "5", "8"]);
+        assert_eq!(browser.reveal_row, Some(2));
+        assert!(browser.move_selection(Up, None, true));
+        assert_eq!(selected_names(&browser), ["2", "5"]);
+        assert!(browser.move_selection(Up, None, true));
+        assert_eq!(selected_names(&browser), ["2"]);
+
+        browser.visible = (0..9).collect();
+        browser.select_entry(1, Modifiers::default());
+        assert!(browser.move_selection(Down, Some(3), true));
+        assert!(browser.move_selection(Right, Some(3), true));
+        assert_eq!(selected_names(&browser), ["1", "2", "3", "4", "5"]);
+        assert!(browser.move_selection(Left, Some(3), true));
+        assert!(browser.move_selection(Up, Some(3), true));
+        assert_eq!(selected_names(&browser), ["1"]);
+    }
+
+    #[test]
+    fn range_selection_follows_reordered_rows() {
+        let mut browser = browser_with_entries();
+        browser.visible = vec![5, 0, 8, 2];
+        browser.select_entry(5, Modifiers::default());
+        browser.select_entry(
+            8,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(selected_names(&browser), ["0", "5", "8"]);
+        assert_eq!(browser.visible_position(Path::new("/0")), Some(1));
+    }
+
+    #[test]
+    fn range_selection_respects_filter_and_control_click_toggles() {
+        let mut browser = browser_with_entries();
+        browser.select_entry(2, Modifiers::default());
+        browser.select_entry(
+            8,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(selected_names(&browser), ["2", "5", "8"]);
+        browser.select_entry(
+            5,
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(selected_names(&browser), ["2", "8"]);
+        browser.clear_selection();
+        assert_eq!(browser.selection_len(), 0);
+        assert_eq!(browser.selection.anchor, None);
+    }
+
+    #[test]
+    fn dragging_updates_selection_from_the_original_selection() {
+        let mut browser = browser_with_entries();
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        for (index, x) in [(2, 10.), (5, 40.), (5, 40.), (8, 70.)] {
+            browser.selection_hitboxes.borrow_mut().push((
+                index,
+                Bounds::new(point(px(x), px(10.)), size(px(10.), px(10.))),
+            ));
+        }
+        browser.select_entry(2, Modifiers::default());
+        let start = point(px(0.), px(0.));
+        browser.begin_selection_drag(
+            start,
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        assert!(!browser.update_selection_drag(point(px(1.), px(1.)), viewport));
+        assert!(browser.update_selection_drag(point(px(55.), px(22.)), viewport));
+        assert_eq!(selected_names(&browser), ["5"]);
+        assert!(browser.update_selection_drag(point(px(80.), px(22.)), viewport));
+        assert_eq!(selected_names(&browser), ["5", "8"]);
+        assert!(browser.finish_selection_drag());
+        assert!(browser.selection_drag_bounds().is_none());
+
+        browser.begin_selection_drag(
+            start,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        browser.update_selection_drag(point(px(22.), px(22.)), viewport);
+        assert_eq!(selected_names(&browser), ["2", "5", "8"]);
+        browser.visible.retain(|&index| index != 8);
+        browser.prune_selection(false);
+        browser.update_selection_drag(point(px(23.), px(22.)), viewport);
+        assert_eq!(selected_names(&browser), ["2", "5"]);
+        browser.finish_selection_drag();
+
+        browser.begin_selection_drag(point(px(22.), px(22.)), Modifiers::default());
+        browser.update_selection_drag(start, viewport);
+        assert_eq!(selected_names(&browser), ["2"]);
+    }
+
+    #[test]
+    fn context_menu_preserves_selected_group_and_replaces_it_for_other_entries() {
+        let mut browser = browser_with_entries();
+        browser.select_entry(2, Modifiers::default());
+        browser.select_entry(
+            5,
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!browser.select_for_context_menu(5));
+        assert_eq!(selected_names(&browser), ["2", "5"]);
+
+        assert!(browser.select_for_context_menu(8));
+        assert_eq!(selected_names(&browser), ["8"]);
+        assert_eq!(browser.selection.anchor.as_deref(), Some(Path::new("/8")));
+    }
+
+    #[test]
+    fn selection_follows_paths_after_reordering_and_drops_hidden_entries() {
+        let mut browser = browser_with_entries();
+        browser.select_all();
+        let entries = ["8", "2", "5", "0"]
+            .into_iter()
+            .map(|name| Entry {
+                origin: vfs::EntryOrigin::Local,
+                name: name.into(),
+                path: format!("/{name}").into(),
+                kind: EntryKind::File,
+                size: None,
+                modified: None,
+                created: None,
+                accessed: None,
+                access: None,
+            })
+            .collect();
+        browser.state = DirectoryState::Ready(
+            DirectorySnapshot::new(Directory {
+                entries,
+                read_errors: 0,
+            })
+            .into(),
+        );
+        browser.visible = vec![0, 1, 3];
+        browser.prune_selection(false);
+
+        assert_eq!(selected_names(&browser), ["8", "2", "0"]);
+        assert_eq!(browser.selection.anchor.as_deref(), Some(Path::new("/0")));
+        assert_eq!(browser.visible_entry_index(Path::new("/8")), Some(0));
+        assert_eq!(browser.visible_entry_index(Path::new("/5")), None);
+        browser.restore_scroll(&ScrollAnchor {
+            path: "/0".into(),
+            position: 0,
+            offset_in_item: px(0.),
+        });
+        assert_eq!(browser.restore_row.map(|restore| restore.position), Some(2));
+    }
+}
