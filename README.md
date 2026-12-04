@@ -28,7 +28,7 @@
 
 「打开方式」通过 GIO 查询并启动桌面应用。构建时需要安装 GIO 开发文件，并确保 `pkg-config --modversion gio-2.0` 能找到它。
 
-需要较小的发布二进制时，使用 `cargo build -p gui --profile small`，产物位于 `target/small/gui`。此配置启用体积优化和链接时优化，并移除符号表。首次构建耗时可能增加。
+优先考虑运行性能时，使用 `cargo build -p gui --profile fast`，产物位于 `target/fast/gui`。此配置启用全程序 LTO 和单编译单元优化，并保留行号表以便 perf 和 flamegraph 定位热点。仅供本机运行时，可用 `RUSTFLAGS="-C target-cpu=native" cargo build -p gui --profile fast` 针对本机 CPU 优化。
 
 ## 自定义文件图标
 
@@ -46,4 +46,4 @@
 
 Linux 上默认使用 Nautilus 同款的 GNOME 缩略图工厂，按 MIME 类型为图片和视频选择系统助手。系统缺少工厂或无法生成预览时可回退到 FFmpeg。在「偏好设置 → 视图」可关闭 GNOME 工厂。两种方式都复用桌面的共享缩略图缓存。
 
-用 `RUST_LOG=ktfm_perf=debug cargo run -p gui --profile small` 可查看标签切换、缓存读取和缩略图生成耗时。
+用 `RUST_LOG=ktfm_perf=debug cargo run -p gui --profile fast` 可查看标签切换、缓存读取和缩略图生成耗时。
