@@ -356,7 +356,7 @@ fn load_png(path: &Path, source: &SourceThumbnail) -> Option<Vec<u8>> {
     let uri_matches = png_text(png.info(), "Thumb::URI") == Some(source.uri.as_str());
     let mtime_matches = match png_text(png.info(), "ktfm::MTimeNs").and_then(parse_i128) {
         // 自己写的条目按纳秒校验；其他应用的条目退回规范要求的秒级校验。
-        Some(nanos) => Some(nanos) == Some(source.mtime_nanos()),
+        Some(nanos) => nanos == source.mtime_nanos(),
         None => png_text(png.info(), "Thumb::MTime").and_then(parse_i64) == source.mtime(),
     };
     let size_matches = png_text(png.info(), "Thumb::Size")
@@ -374,15 +374,9 @@ fn failure_marker_matches(path: &Path, source: &SourceThumbnail) -> bool {
     if png.finish().is_err() {
         return false;
     }
-    let text = |key| {
-        png.info()
-            .uncompressed_latin1_text
-            .iter()
-            .find(|chunk| chunk.keyword == key)
-            .map(|chunk| chunk.text.as_str())
-    };
-    text("Thumb::URI") == Some(source.uri.as_str())
-        && text("ktfm::MTimeNs").and_then(|value| value.parse().ok()) == Some(source.mtime_nanos())
+    let info = png.info();
+    png_text(info, "Thumb::URI") == Some(source.uri.as_str())
+        && png_text(info, "ktfm::MTimeNs").and_then(parse_i128) == Some(source.mtime_nanos())
 }
 
 /// 读取 PNG 的 tEXt 字段（latin-1 解码）。

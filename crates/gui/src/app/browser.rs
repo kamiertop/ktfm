@@ -63,14 +63,33 @@ impl CachedWatch {
     }
 }
 
+impl RecentDirectory {
+    fn matches_view(
+        &self,
+        path: &Path,
+        query: &str,
+        options: SearchOptions,
+        show_hidden: bool,
+        sort: FileSort,
+    ) -> bool {
+        self.path == path
+            && self.query == query
+            && (query.is_empty() || self.options == options)
+            && self.show_hidden == show_hidden
+            && self.sort == sort
+    }
+}
+
 impl RecentDirectories {
     fn get(&mut self, path: &Path, browser: &Browser) -> Option<CachedDirectoryView> {
         let index = self.0.iter().position(|entry| {
-            entry.path == path
-                && entry.query == browser.query
-                && (entry.query.is_empty() || entry.options == browser.search_options)
-                && entry.show_hidden == browser.show_hidden
-                && entry.sort == browser.sort
+            entry.matches_view(
+                path,
+                &browser.query,
+                browser.search_options,
+                browser.show_hidden,
+                browser.sort,
+            )
         })?;
         let entry = self.0.remove(index)?;
         let result = entry.view.clone();
@@ -80,11 +99,13 @@ impl RecentDirectories {
 
     fn insert(&mut self, entry: RecentDirectory) {
         self.0.retain(|cached| {
-            cached.path != entry.path
-                || cached.query != entry.query
-                || (!entry.query.is_empty() && cached.options != entry.options)
-                || cached.show_hidden != entry.show_hidden
-                || cached.sort != entry.sort
+            !cached.matches_view(
+                &entry.path,
+                &entry.query,
+                entry.options,
+                entry.show_hidden,
+                entry.sort,
+            )
         });
         if entry.view.snapshot.directory.entries.len() <= RECENT_ENTRY_LIMIT {
             self.0.push_back(entry);
@@ -116,6 +137,22 @@ pub(super) enum DirectoryState {
 struct ReadTask {
     cancelled: Arc<AtomicBool>,
     _task: Task<()>,
+}
+
+struct DirectoryReadResult {
+    snapshot: DirectorySnapshot,
+    visible: Vec<usize>,
+    counts: Option<HashMap<usize, ChildCount>>,
+    query: String,
+}
+
+struct DirectoryReadView {
+    request: Arc<AtomicBool>,
+    watch_revision: Option<(u64, u64)>,
+    directory_path: Option<PathBuf>,
+    show_hidden: bool,
+    sort: FileSort,
+    options: SearchOptions,
 }
 
 struct DirectoryWatchTask {
@@ -1692,8 +1729,21 @@ impl App {
                 counts.as_ref().unwrap_or(&HashMap::new()),
                 &read_cancelled,
             );
-            Ok::<_, std::io::Error>(Some((directory, visible, counts, query)))
+            Ok(Some(DirectoryReadResult {
+                snapshot: directory,
+                visible,
+                counts,
+                query,
+            }))
         });
+        let view = DirectoryReadView {
+            request,
+            watch_revision,
+            directory_path,
+            show_hidden,
+            sort,
+            options,
+        };
         let task = cx.spawn(async move |this, cx| {
             while let Ok((snapshot, visible)) = batches.recv().await {
                 if visible.is_empty() {
@@ -1701,118 +1751,18 @@ impl App {
                 }
                 let _ = this.update(cx, |this, cx| {
                     this.with_pane(pane_id, |this| {
-                        let browser = &mut this.panes[this.pane_target].browser;
-                        if !browser.is_current_read(&request)
-                            || !browser.query.is_empty()
-                            || browser.show_hidden != show_hidden
-                            || browser.sort != sort
-                        {
-                            return;
-                        }
-                        browser.coverage = SnapshotCoverage::Partial;
-                        // 完整快照提交后再定位历史锚点和待选中的文件。
-                        let restore = browser.tab_restore.take();
-                        let reveal = browser.reveal_path.take();
-                        this.replace_snapshot(snapshot, visible, None);
-                        let browser = &mut this.panes[this.pane_target].browser;
-                        browser.tab_restore = restore;
-                        browser.reveal_path = reveal;
-                        cx.notify();
+                        this.apply_directory_batch(&view, snapshot, visible, cx);
                     });
                 });
             }
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.with_pane(pane_id, |this| {
-                    if this.pane().active_tab_id() != tab_id {
-                        let pane = &mut this.panes[this.pane_target];
-                        if let Some(browser) = pane
-                            .tabs
-                            .iter_mut()
-                            .find(|tab| tab.id == tab_id)
-                            .and_then(super::tabs::BrowserTab::resident_browser_mut)
-                            && browser.is_current_read(&request)
-                        {
-                            browser.read_task = None;
-                            let filter_changed = !browser.query.is_empty()
-                                || browser.show_hidden != show_hidden
-                                || browser.sort != sort;
-                            let refresh_pending = std::mem::take(&mut browser.refresh_pending);
-                            if (refresh_pending || filter_changed)
-                                && let Some(watch) = &browser.directory_watch
-                            {
-                                watch.status.dirty.set(true);
-                            }
-                            if filter_changed {
-                                return;
-                            }
-                            browser.validated_watch_revision = watch_revision;
-                            match result {
-                                Ok(Some((directory, visible, counts, _))) => {
-                                    browser.replace_snapshot(Arc::new(directory), visible, counts);
-                                    browser.coverage = SnapshotCoverage::Complete;
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    browser.fail_snapshot(error);
-                                    if let Some(path) = directory_path {
-                                        this.recent_directories.remove_under(&path);
-                                    }
-                                }
-                            }
-                        }
-                        return;
+                    if this.pane().active_tab_id() == tab_id {
+                        this.finish_active_directory_read(view, result, cx);
+                    } else {
+                        this.finish_resident_directory_read(tab_id, view, result);
                     }
-                    if !this.pane().browser.is_current_read(&request) {
-                        return;
-                    }
-                    this.panes[this.pane_target].browser.read_task = None;
-                    let mut refresh_pending =
-                        std::mem::take(&mut this.panes[this.pane_target].browser.refresh_pending);
-                    match result {
-                        Ok(None) => {
-                            this.panes[this.pane_target]
-                                .browser
-                                .validate_watch(watch_revision);
-                            this.remember_directory_view();
-                            // 条目未变，沿用当前视图，正在进行的筛选也可继续使用原快照。
-                            this.restore_snapshot_position();
-                        }
-                        Ok(Some((directory, visible, counts, query))) => {
-                            let filter_matches = query
-                                == this.panes[this.pane_target].browser.query
-                                && options == this.panes[this.pane_target].browser.search_options
-                                && show_hidden == this.panes[this.pane_target].browser.show_hidden
-                                && sort == this.panes[this.pane_target].browser.sort;
-                            if filter_matches {
-                                let browser = &mut this.panes[this.pane_target].browser;
-                                browser.validate_watch(watch_revision);
-                                browser.replace_snapshot(Arc::new(directory), visible, counts);
-                                browser.coverage = SnapshotCoverage::Complete;
-                                this.remember_directory_view();
-                            } else if matches!(
-                                this.panes[this.pane_target].browser.state,
-                                DirectoryState::Ready(_)
-                            ) {
-                                // 旧索引仍对应当前快照，等后台按最新筛选条件读完再替换。
-                                refresh_pending = true;
-                            } else {
-                                this.panes[this.pane_target].browser.state =
-                                    DirectoryState::Ready(Arc::new(directory));
-                                this.filter_directory(false, false, cx);
-                            }
-                        }
-                        Err(error) => {
-                            if let Some(path) = directory_path {
-                                this.recent_directories.remove_under(&path);
-                            }
-                            this.panes[this.pane_target].browser.fail_snapshot(error);
-                        }
-                    }
-                    if refresh_pending {
-                        this.refresh_watched_directory(cx);
-                    }
-                    cx.notify();
                 });
             });
         });
@@ -1839,6 +1789,159 @@ impl App {
             .detach();
         }
         cx.notify();
+    }
+
+    fn apply_directory_batch(
+        &mut self,
+        view: &DirectoryReadView,
+        snapshot: Arc<DirectorySnapshot>,
+        visible: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let browser = &mut self.panes[self.pane_target].browser;
+        if !browser.is_current_read(&view.request)
+            || !browser.query.is_empty()
+            || browser.show_hidden != view.show_hidden
+            || browser.sort != view.sort
+        {
+            return;
+        }
+        browser.coverage = SnapshotCoverage::Partial;
+        // 完整快照提交后再定位历史锚点和待选中的文件。
+        let restore = browser.tab_restore.take();
+        let reveal = browser.reveal_path.take();
+        self.replace_snapshot(snapshot, visible, None);
+        let browser = &mut self.panes[self.pane_target].browser;
+        browser.tab_restore = restore;
+        browser.reveal_path = reveal;
+        cx.notify();
+    }
+
+    fn finish_active_directory_read(
+        &mut self,
+        view: DirectoryReadView,
+        result: std::io::Result<Option<DirectoryReadResult>>,
+        cx: &mut Context<Self>,
+    ) {
+        let DirectoryReadView {
+            request,
+            watch_revision,
+            directory_path,
+            show_hidden,
+            sort,
+            options,
+        } = view;
+        if !self.pane().browser.is_current_read(&request) {
+            return;
+        }
+        self.panes[self.pane_target].browser.read_task = None;
+        let mut refresh_pending =
+            std::mem::take(&mut self.panes[self.pane_target].browser.refresh_pending);
+        match result {
+            Ok(None) => {
+                self.panes[self.pane_target]
+                    .browser
+                    .validate_watch(watch_revision);
+                self.remember_directory_view();
+                // 条目未变，沿用当前视图，正在进行的筛选也可继续使用原快照。
+                self.restore_snapshot_position();
+            }
+            Ok(Some(DirectoryReadResult {
+                snapshot,
+                visible,
+                counts,
+                query,
+            })) => {
+                let filter_matches = query == self.panes[self.pane_target].browser.query
+                    && options == self.panes[self.pane_target].browser.search_options
+                    && show_hidden == self.panes[self.pane_target].browser.show_hidden
+                    && sort == self.panes[self.pane_target].browser.sort;
+                if filter_matches {
+                    let browser = &mut self.panes[self.pane_target].browser;
+                    browser.validate_watch(watch_revision);
+                    browser.replace_snapshot(Arc::new(snapshot), visible, counts);
+                    browser.coverage = SnapshotCoverage::Complete;
+                    self.remember_directory_view();
+                } else if matches!(
+                    self.panes[self.pane_target].browser.state,
+                    DirectoryState::Ready(_)
+                ) {
+                    // 旧索引仍对应当前快照，等后台按最新筛选条件读完再替换。
+                    refresh_pending = true;
+                } else {
+                    self.panes[self.pane_target].browser.state =
+                        DirectoryState::Ready(Arc::new(snapshot));
+                    self.filter_directory(false, false, cx);
+                }
+            }
+            Err(error) => {
+                if let Some(path) = directory_path {
+                    self.recent_directories.remove_under(&path);
+                }
+                self.panes[self.pane_target].browser.fail_snapshot(error);
+            }
+        }
+        if refresh_pending {
+            self.refresh_watched_directory(cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_resident_directory_read(
+        &mut self,
+        tab_id: Uuid,
+        view: DirectoryReadView,
+        result: std::io::Result<Option<DirectoryReadResult>>,
+    ) {
+        let DirectoryReadView {
+            request,
+            watch_revision,
+            directory_path,
+            show_hidden,
+            sort,
+            ..
+        } = view;
+        let pane = &mut self.panes[self.pane_target];
+        if let Some(browser) = pane
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .and_then(super::tabs::BrowserTab::resident_browser_mut)
+            && browser.is_current_read(&request)
+        {
+            browser.read_task = None;
+            let filter_changed = !browser.query.is_empty()
+                || browser.show_hidden != show_hidden
+                || browser.sort != sort;
+            let refresh_pending = std::mem::take(&mut browser.refresh_pending);
+            if (refresh_pending || filter_changed)
+                && let Some(watch) = &browser.directory_watch
+            {
+                watch.status.dirty.set(true);
+            }
+            if filter_changed {
+                return;
+            }
+            browser.validated_watch_revision = watch_revision;
+            match result {
+                Ok(Some(DirectoryReadResult {
+                    snapshot,
+                    visible,
+                    counts,
+                    ..
+                })) => {
+                    browser.replace_snapshot(Arc::new(snapshot), visible, counts);
+                    browser.coverage = SnapshotCoverage::Complete;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    browser.fail_snapshot(error);
+                    if let Some(path) = directory_path {
+                        self.recent_directories.remove_under(&path);
+                    }
+                }
+            }
+        }
     }
 
     fn replace_snapshot(
