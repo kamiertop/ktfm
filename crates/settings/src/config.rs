@@ -1,7 +1,8 @@
 pub mod action;
 pub mod bookmark;
+pub mod context_menu;
 pub mod file_columns;
-mod font;
+pub mod font;
 pub mod general;
 pub mod operations;
 pub mod shortcuts;
@@ -29,7 +30,10 @@ use crate::error::{Error, Result};
 pub struct AppConfig {
     pub actions: ActionConfig,
     pub shortcuts: shortcuts::ShortcutConfig,
+    #[serde(skip_serializing_if = "context_menu::ContextMenuConfig::is_empty")]
+    pub context_menus: context_menu::ContextMenuConfig,
     pub general: GeneralConfig,
+    pub fonts: font::FontConfig,
     pub view: ViewConfig,
     pub operations: OperationsConfig,
     pub terminal: terminal::TerminalConfig,

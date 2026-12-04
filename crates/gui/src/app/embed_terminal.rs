@@ -27,6 +27,7 @@ use super::keymap::{TerminalCopy, TerminalPaste};
 use super::preferences::ActivePreferences;
 use crate::model::home_directory;
 use display::Metrics;
+pub(super) use display::default_terminal_font_family;
 use session::Session;
 
 pub(super) fn parse_background(value: &str) -> Option<u32> {
@@ -201,6 +202,7 @@ impl TerminalView {
         })
         .detach();
         cx.observe_global::<ActivePreferences>(|view, cx| {
+            view.font = display::terminal_font(cx);
             if let Some(session) = &mut view.session {
                 let config = &cx.global::<ActivePreferences>().0.terminal;
                 session.set_cursor_shape(config.cursor_shape);

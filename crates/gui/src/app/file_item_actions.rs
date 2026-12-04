@@ -1,4 +1,3 @@
-use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 #[cfg(target_os = "linux")]
 use gpui_kit::{AppContext as _, IntoElement, Render, SharedString};
@@ -10,6 +9,7 @@ use vfs::EntryKind;
 
 use super::App;
 use super::browser::DirectoryState;
+use super::context_menus::{MenuEntries, MenuItem, MenuScope};
 use super::file_operations::{FileAction, FileMenuTarget};
 use super::preferences::ActivePreferences;
 
@@ -95,13 +95,6 @@ impl App {
         let app = entity.read(cx);
         let unavailable = app.file_job.is_some() || kind == EntryKind::Missing;
         let multiple = app.pane().browser.selection_len() > 1;
-        let trash = app.in_trash().then(|| {
-            (
-                app.at_trash_root(),
-                app.can_restore_trash(),
-                app.file_job.is_some(),
-            )
-        });
         let can_open_single = !multiple
             && matches!(
                 kind,
@@ -113,82 +106,68 @@ impl App {
             path: Some(path.clone()),
         };
         let item = |label, action, disabled| {
-            file_menu_item(label, None, action, target.clone(), disabled, owner)
-                .action(Box::new(action))
+            file_menu_item(label, action, target.clone(), disabled, owner).action(Box::new(action))
         };
         let properties = || {
-            file_menu_item(
-                "属性",
-                Some(IconName::Info),
-                FileAction::Properties,
-                target.clone(),
-                false,
-                owner,
-            )
-            .action(Box::new(FileAction::Properties))
+            file_menu_item("属性", FileAction::Properties, target.clone(), false, owner)
+                .action(Box::new(FileAction::Properties))
         };
-        let mut menu = menu.min_w(px(224.));
+        let menu = menu.min_w(px(224.));
+        let mut entries = MenuEntries::default();
         if can_open_single {
-            menu = menu.item(default_open_menu_item(owner, &target, kind, cx));
+            entries = entries.item(
+                MenuItem::Open,
+                default_open_menu_item(owner, &target, kind, cx),
+            );
         }
-        if let Some((at_trash_root, can_restore, busy)) = trash {
-            #[cfg(target_os = "linux")]
-            if can_open_single && kind != EntryKind::Directory {
-                menu = menu.item(choose_application_menu_item(owner, &target, false));
-            }
-            if can_open_single {
-                menu = menu.separator();
-            }
-            menu = menu
-                .item(item("剪切", FileAction::Cut, busy))
-                .item(item("复制", FileAction::Copy, busy))
-                .item(item("移动到…", FileAction::MoveTrashTo, busy))
-                .item(item("复制到…", FileAction::CopyTrashTo, busy));
-            if at_trash_root {
-                menu = menu
-                    .separator()
-                    .item(item("从回收站恢复", FileAction::RestoreTrash, !can_restore))
-                    .item(item("从回收站删除", FileAction::DeleteFromTrash, busy));
-            }
-            return menu.separator().item(properties());
+        if entity.read(cx).in_trash() {
+            return build_trash_item_menu(
+                menu,
+                entries,
+                entity.read(cx),
+                owner,
+                &target,
+                can_open_single && kind != EntryKind::Directory,
+                cx,
+            );
         }
         if kind == EntryKind::Directory {
-            menu = menu
-                .item(open_menu_item(
-                    owner,
-                    &target,
-                    "在新标签页打开",
-                    |app, path, window, cx| {
-                        app.new_tab(Some(Location::directory(path)), window, cx);
-                    },
-                ))
-                .item(open_menu_item(
-                    owner,
-                    &target,
-                    "在新窗口打开",
-                    |app, path, _, cx| {
+            entries = entries
+                .item(
+                    MenuItem::NewTab,
+                    open_menu_item(
+                        owner,
+                        &target,
+                        "在新标签页打开",
+                        |app, path, window, cx| {
+                            app.new_tab(Some(Location::directory(path)), window, cx);
+                        },
+                    ),
+                )
+                .item(
+                    MenuItem::NewWindow,
+                    open_menu_item(owner, &target, "在新窗口打开", |app, path, _, cx| {
                         if let Err(error) =
                             App::open_window_at(cx, Some((path, app.bookmarks.clone())))
                         {
                             app.workspace_error = Some(format!("无法打开新窗口：{error}"));
                             cx.notify();
                         }
-                    },
-                ))
-                .item(open_menu_item(
-                    owner,
-                    &target,
-                    "打开外部终端",
-                    |app, path, _, cx| app.open_external_terminal(path, cx),
-                ));
+                    }),
+                )
+                .item(
+                    MenuItem::Terminal,
+                    open_menu_item(owner, &target, "打开外部终端", |app, path, _, cx| {
+                        app.open_external_terminal(path, cx)
+                    }),
+                );
         }
         #[cfg(target_os = "linux")]
         if can_open_single {
-            menu = menu.item(choose_application_menu_item(
-                owner,
-                &target,
-                kind == EntryKind::Directory,
-            ));
+            entries = entries.item(
+                MenuItem::OpenWith,
+                choose_application_menu_item(owner, &target, kind == EntryKind::Directory),
+            );
         }
 
         let app = entity.read(cx);
@@ -198,17 +177,21 @@ impl App {
         } else {
             "粘贴"
         };
-        menu = menu
-            .separator()
-            .item(item("剪切", FileAction::Cut, unavailable))
-            .item(item("复制", FileAction::Copy, unavailable))
-            .item(item(
-                paste_label,
-                FileAction::Paste,
-                !app.can_paste_into(paste_target, cx),
-            ))
-            .separator()
-            .item(item("重命名", FileAction::Rename, unavailable || multiple));
+        entries = entries
+            .item(MenuItem::Cut, item("剪切", FileAction::Cut, unavailable))
+            .item(MenuItem::Copy, item("复制", FileAction::Copy, unavailable))
+            .item(
+                MenuItem::Paste,
+                item(
+                    paste_label,
+                    FileAction::Paste,
+                    !app.can_paste_into(paste_target, cx),
+                ),
+            )
+            .item(
+                MenuItem::Rename,
+                item("重命名", FileAction::Rename, unavailable || multiple),
+            );
 
         let bookmark_kind = match kind {
             EntryKind::Directory => Some(BookmarkKind::Directory),
@@ -223,11 +206,19 @@ impl App {
                 "添加到侧栏书签"
             };
             let target = path.clone();
-            menu = menu.item(app_menu_item(owner, label, None, move |app, _, cx| {
-                app.set_bookmark(target.clone(), bookmark_kind, !bookmarked, cx);
-            }));
+            entries = entries.item(
+                MenuItem::Bookmark,
+                app_menu_item(owner, label, move |app, _, cx| {
+                    app.set_bookmark(target.clone(), bookmark_kind, !bookmarked, cx);
+                }),
+            );
         }
 
+        let scope = if kind == EntryKind::Directory {
+            MenuScope::Folder
+        } else {
+            MenuScope::File
+        };
         let current_tag = match app.current_location() {
             Some(Location::Tag { id }) => Some(*id),
             _ => None,
@@ -238,21 +229,33 @@ impl App {
             .iter()
             .map(|tag| (tag.id, tag.name.clone(), tag.contains(&path)))
             .collect();
-        let tag_owner = owner.clone();
-        menu.submenu("标签", window, cx, move |menu, _, cx| {
-            super::tag_menu::build_tag_menu(
-                menu,
-                tag_owner.clone(),
-                path.clone(),
-                current_tag,
-                &tags,
-                cx,
+        let config = cx.global::<ActivePreferences>().0.context_menus.clone();
+        entries
+            .submenu(MenuItem::Tags)
+            .item(
+                MenuItem::Trash,
+                item("移到回收站", FileAction::Trash, unavailable),
             )
-        })
-        .separator()
-        .item(item("移到回收站", FileAction::Trash, unavailable))
-        .separator()
-        .item(properties())
+            .item(MenuItem::Properties, properties())
+            .finish_with_submenu(menu, scope, &config, |menu| {
+                let tag_owner = owner.clone();
+                menu.submenu_with_icon(
+                    Some(MenuItem::Tags.icon()),
+                    "标签",
+                    window,
+                    cx,
+                    move |menu, _, cx| {
+                        super::tag_menu::build_tag_menu(
+                            menu,
+                            tag_owner.clone(),
+                            path.clone(),
+                            current_tag,
+                            &tags,
+                            cx,
+                        )
+                    },
+                )
+            })
     }
 
     pub(super) fn build_file_background_menu(
@@ -273,69 +276,126 @@ impl App {
             path: None,
         };
         let directory = self.location();
-        let mut menu = menu;
+        let mut entries = MenuEntries::default();
         if self.at_trash_root() {
-            menu = menu.item(file_menu_item(
-                "清空回收站",
-                Some(IconName::Trash),
-                FileAction::EmptyTrash,
-                target.clone(),
-                !self.can_empty_trash(),
-                owner,
-            ));
+            entries = entries.item(
+                MenuItem::EmptyTrash,
+                file_menu_item(
+                    "清空回收站",
+                    FileAction::EmptyTrash,
+                    target.clone(),
+                    !self.can_empty_trash(),
+                    owner,
+                ),
+            );
         }
         if directory.is_some() {
-            for (label, icon, action) in [
-                ("新建文件夹", IconName::FolderPlus, FileAction::NewFolder),
-                ("新建文档", IconName::FilePlus, FileAction::NewDocument),
+            for (id, label, action) in [
+                (MenuItem::NewFolder, "新建文件夹", FileAction::NewFolder),
+                (MenuItem::NewDocument, "新建文档", FileAction::NewDocument),
             ] {
-                menu = menu.item(file_menu_item(
-                    label,
-                    Some(icon),
-                    action,
-                    target.clone(),
-                    self.file_job.is_some(),
-                    owner,
-                ));
+                entries = entries.item(
+                    id,
+                    file_menu_item(
+                        label,
+                        action,
+                        target.clone(),
+                        self.file_job.is_some(),
+                        owner,
+                    ),
+                );
             }
         }
         if !self.panes[self.pane_target].browser.visible.is_empty() {
-            menu = menu.item(file_menu_item(
-                "全选",
-                Some(IconName::ListChecks),
-                FileAction::SelectAll,
-                target.clone(),
-                false,
-                owner,
-            ));
+            entries = entries.item(
+                MenuItem::SelectAll,
+                file_menu_item("全选", FileAction::SelectAll, target.clone(), false, owner),
+            );
         }
         if self.can_paste(cx) {
-            menu = menu.item(file_menu_item(
-                "粘贴",
-                Some(IconName::ClipboardPaste),
-                FileAction::Paste,
-                target.clone(),
-                false,
-                owner,
-            ));
+            entries = entries.item(
+                MenuItem::Paste,
+                file_menu_item("粘贴", FileAction::Paste, target.clone(), false, owner),
+            );
         }
         if let Some(directory) = directory {
-            menu = menu.separator().item(external_terminal_item(
-                directory.to_owned(),
-                Some(IconName::SquareTerminal),
-                owner,
-            ));
-            menu = menu.separator().item(file_menu_item(
-                "属性",
-                Some(IconName::Info),
-                FileAction::Properties,
-                target,
-                false,
-                owner,
-            ));
+            entries = entries
+                .item(
+                    MenuItem::Terminal,
+                    external_terminal_item(directory.to_owned(), owner),
+                )
+                .item(
+                    MenuItem::Properties,
+                    file_menu_item("属性", FileAction::Properties, target, false, owner),
+                );
         }
-        menu
+        let scope = if self.in_trash() {
+            MenuScope::TrashBackground
+        } else {
+            MenuScope::Background
+        };
+        entries.finish(
+            menu,
+            scope,
+            &cx.global::<ActivePreferences>().0.context_menus,
+        )
     }
+}
+
+fn build_trash_item_menu(
+    menu: PopupMenu,
+    mut entries: MenuEntries,
+    app: &App,
+    owner: &WeakEntity<App>,
+    target: &FileMenuTarget,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] offers_open_with: bool,
+    cx: &gpui_kit::App,
+) -> PopupMenu {
+    let at_trash_root = app.at_trash_root();
+    let can_restore = app.can_restore_trash();
+    let busy = app.file_job.is_some();
+    let item = |label, action, disabled| {
+        file_menu_item(label, action, target.clone(), disabled, owner).action(Box::new(action))
+    };
+    #[cfg(target_os = "linux")]
+    if offers_open_with {
+        entries = entries.item(
+            MenuItem::OpenWith,
+            choose_application_menu_item(owner, target, false),
+        );
+    }
+    entries = entries
+        .item(MenuItem::Cut, item("剪切", FileAction::Cut, busy))
+        .item(MenuItem::Copy, item("复制", FileAction::Copy, busy))
+        .item(
+            MenuItem::MoveTo,
+            item("移动到…", FileAction::MoveTrashTo, busy),
+        )
+        .item(
+            MenuItem::CopyTo,
+            item("复制到…", FileAction::CopyTrashTo, busy),
+        );
+    if at_trash_root {
+        entries = entries
+            .item(
+                MenuItem::Restore,
+                item("从回收站恢复", FileAction::RestoreTrash, !can_restore),
+            )
+            .item(
+                MenuItem::Delete,
+                item("从回收站删除", FileAction::DeleteFromTrash, busy),
+            );
+    }
+    entries
+        .item(
+            MenuItem::Properties,
+            item("属性", FileAction::Properties, false),
+        )
+        .finish(
+            menu,
+            MenuScope::TrashEntry,
+            &cx.global::<ActivePreferences>().0.context_menus,
+        )
 }
 
 fn open_menu_item(
@@ -409,7 +469,7 @@ fn default_open_menu_item(
             })
             .detach();
         });
-        let item = PopupMenuItem::element(move |_, _| label.clone());
+        let item = PopupMenuItem::element(move |_, _| label.clone()).accessibility_label("打开");
         return with_open_menu_action(owner, target, item, move |app, path, window, cx| {
             if let Some(application) = &state.read(cx).application {
                 let id = application.id.clone();
@@ -434,25 +494,20 @@ fn default_open_menu_item(
     })
 }
 
-fn external_terminal_item(
-    path: std::path::PathBuf,
-    icon: Option<IconName>,
-    owner: &WeakEntity<App>,
-) -> PopupMenuItem {
-    app_menu_item(owner, "打开外部终端", icon, move |app, _, cx| {
+fn external_terminal_item(path: std::path::PathBuf, owner: &WeakEntity<App>) -> PopupMenuItem {
+    app_menu_item(owner, "打开外部终端", move |app, _, cx| {
         app.open_external_terminal(path.clone(), cx);
     })
 }
 
 fn file_menu_item(
     label: &'static str,
-    icon: Option<IconName>,
     action: FileAction,
     target: FileMenuTarget,
     disabled: bool,
     owner: &WeakEntity<App>,
 ) -> PopupMenuItem {
-    app_menu_item(owner, label, icon, move |app, window, cx| {
+    app_menu_item(owner, label, move |app, window, cx| {
         app.file_action(action, Some(&target), window, cx);
     })
     .disabled(disabled)

@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{AppContext, WeakEntity, Window};
@@ -9,7 +8,9 @@ use sys::mount::{self, UnlockMountError, VolumeSource};
 use zeroize::Zeroizing;
 
 use super::App;
+use super::context_menus::{MenuEntries, MenuItem, MenuScope};
 use super::menu::app_menu_item;
+use super::preferences::ActivePreferences;
 
 mod dialog;
 mod storage;
@@ -52,14 +53,23 @@ impl App {
             .operation
             .as_ref()
             .is_some_and(|operation| &operation.source == source);
-        let mut menu = menu;
-        for (label, target) in [
-            ("在新标签页中打开", OpenVolumeTarget::NewTab),
-            ("在新窗口中打开", OpenVolumeTarget::NewWindow),
+        let mut entries = MenuEntries::default();
+        for (item, label, target) in [
+            (
+                MenuItem::NewTab,
+                "在新标签页中打开",
+                OpenVolumeTarget::NewTab,
+            ),
+            (
+                MenuItem::NewWindow,
+                "在新窗口中打开",
+                OpenVolumeTarget::NewWindow,
+            ),
         ] {
             let source = source.clone();
-            menu = menu.item(
-                app_menu_item(owner, label, None, move |app, window, cx| {
+            entries = entries.item(
+                item,
+                app_menu_item(owner, label, move |app, window, cx| {
                     app.open_volume_at(&source, target, window, cx);
                 })
                 .disabled(operating_on_volume || (busy && volume.mountpoint.is_none())),
@@ -67,23 +77,27 @@ impl App {
         }
         let unmount = source.clone();
         let properties = source.clone();
-        menu.separator()
+        entries
             .item(
-                app_menu_item(owner, "卸载", Some(IconName::Eject), move |app, _, cx| {
+                MenuItem::Unmount,
+                app_menu_item(owner, "卸载", move |app, _, cx| {
                     app.unmount_volume(&unmount, cx);
                 })
                 .disabled(busy || !volume.mounted),
             )
-            .item(app_menu_item(
-                owner,
-                "属性",
-                Some(IconName::Info),
-                move |app, window, cx| {
+            .item(
+                MenuItem::Properties,
+                app_menu_item(owner, "属性", move |app, window, cx| {
                     if let Some(volume) = app.storage.read(cx).volume(&properties).cloned() {
                         app.open_volume_properties(volume, window, cx);
                     }
-                },
-            ))
+                }),
+            )
+            .finish(
+                menu,
+                MenuScope::SidebarDevice,
+                &cx.global::<ActivePreferences>().0.context_menus,
+            )
     }
 
     fn open_volume_at(

@@ -164,6 +164,15 @@ impl Render for TagMenu {
                         .min_w_0()
                         .gap_2()
                         .child(
+                            Icon::new(match action {
+                                TagAction::New => IconName::Plus,
+                                TagAction::Set { .. } if index < self.fixed_rows => IconName::Minus,
+                                TagAction::Set { .. } => IconName::Tag,
+                            })
+                            .xsmall()
+                            .flex_shrink_0(),
+                        )
+                        .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
