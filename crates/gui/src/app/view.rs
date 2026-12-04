@@ -35,7 +35,9 @@ use super::window_geometry::{self, GeometrySaver};
 use super::workspace::WorkspaceWriter;
 use crate::app::window_resize;
 use crate::model::{default_bookmarks, home_directory};
-use crate::style::{APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_RADIUS, apply_theme};
+use crate::style::{
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_RADIUS, apply_fonts, apply_theme,
+};
 use settings::config::general::{StartupBehavior, ThemePreference};
 use settings::config::view::ViewMode;
 
@@ -153,6 +155,9 @@ impl App {
                 let _ = keymap::bind_all(&config.shortcuts, cx);
             }
             apply_theme(config.general.theme, window.appearance(), cx);
+            if config.fonts != settings::config::font::FontConfig::default() {
+                apply_fonts(&config.fonts, cx);
+            }
             cx.set_global(ActivePreferences(config));
         }
         window
@@ -339,6 +344,7 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(cx.theme().font_size);
         self.close_missing_file_rename(window, cx);
         #[cfg(target_os = "linux")]
         let open_with = self.open_with_dialog(window, cx);

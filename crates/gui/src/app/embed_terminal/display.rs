@@ -1,11 +1,8 @@
-use std::sync::OnceLock;
-
 use alacritty_terminal::Term;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     App, BorderStyle, Bounds, Font, FontStyle, FontWeight, Hsla, PaintQuad, Path, PathBuilder,
     Pixels, Point, Size, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill,
@@ -13,6 +10,8 @@ use gpui_kit::{
 };
 
 use super::session::{PtySize, TerminalEvents};
+use crate::app::preferences::ActivePreferences;
+use crate::style::{default_monospace_font, font_families};
 
 const FOREGROUND: u32 = 0xe6e9ef;
 const SELECTION: u32 = 0x325484;
@@ -29,10 +28,19 @@ struct BackgroundRun {
 }
 
 pub(super) fn terminal_font(cx: &App) -> Font {
-    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
-    let fallback = &cx.theme().mono_font_family;
-    let families = FAMILIES.get_or_init(|| cx.text_system().all_font_names());
-    font(preferred_font(fallback.as_ref(), families).to_owned())
+    let chosen = &cx.global::<ActivePreferences>().0.fonts.monospace;
+    let families = font_families(cx.text_system());
+    if let Some(family) = families
+        .iter()
+        .find(|family| family.eq_ignore_ascii_case(chosen.trim()))
+    {
+        return font(family.clone());
+    }
+    font(default_terminal_font_family(cx).to_owned())
+}
+
+pub(in crate::app) fn default_terminal_font_family(cx: &App) -> &str {
+    preferred_font(default_monospace_font(cx), font_families(cx.text_system()))
 }
 
 fn preferred_font<'a>(fallback: &'a str, families: &'a [String]) -> &'a str {

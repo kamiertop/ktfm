@@ -15,6 +15,8 @@ use sys::mount::{Volume, VolumeSource};
 
 use super::App;
 use super::bookmarks::BookmarkDrag;
+use super::context_menus::{MenuEntries, MenuItem, MenuScope};
+use super::preferences::ActivePreferences;
 use super::tags::tag_color;
 use super::volumes::VolumeOperation;
 use crate::components::icon_button;
@@ -109,26 +111,37 @@ impl App {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.visit(location.clone(), window, cx)),
             )
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, _, cx| {
                 let open = entity.clone();
                 let edit = entity.clone();
                 let delete = entity.clone();
-                menu.item(
-                    PopupMenuItem::new("在新标签页打开").on_click(move |_, window, cx| {
-                        let _ = open.update(cx, |this, cx| {
-                            this.new_tab(Some(Location::Tag { id }), window, cx)
-                        });
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("编辑标签").on_click(move |_, window, cx| {
-                        let _ =
-                            edit.update(cx, |this, cx| this.edit_tag(Some(id), None, window, cx));
-                    }),
-                )
-                .item(PopupMenuItem::new("删除标签").on_click(move |_, _, cx| {
-                    let _ = delete.update(cx, |this, cx| this.delete_tag(id, cx));
-                }))
+                MenuEntries::default()
+                    .item(
+                        MenuItem::NewTab,
+                        PopupMenuItem::new("在新标签页打开").on_click(move |_, window, cx| {
+                            let _ = open.update(cx, |this, cx| {
+                                this.new_tab(Some(Location::Tag { id }), window, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        MenuItem::EditTag,
+                        PopupMenuItem::new("编辑标签").on_click(move |_, window, cx| {
+                            let _ = edit
+                                .update(cx, |this, cx| this.edit_tag(Some(id), None, window, cx));
+                        }),
+                    )
+                    .item(
+                        MenuItem::DeleteTag,
+                        PopupMenuItem::new("删除标签").on_click(move |_, _, cx| {
+                            let _ = delete.update(cx, |this, cx| this.delete_tag(id, cx));
+                        }),
+                    )
+                    .finish(
+                        menu,
+                        MenuScope::SidebarTag,
+                        &cx.global::<ActivePreferences>().0.context_menus,
+                    )
             })
         });
 
@@ -207,16 +220,23 @@ impl App {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.visit(Location::Trash, window, cx);
                             }))
-                            .context_menu(move |menu, _, _| {
-                                let owner = owner.clone();
-                                menu.item(super::menu::app_menu_item(
-                                    &owner,
-                                    "在新标签页打开",
-                                    None,
-                                    |this, window, cx| {
-                                        this.new_tab(Some(Location::Trash), window, cx)
-                                    },
-                                ))
+                            .context_menu(move |menu, _, cx| {
+                                MenuEntries::default()
+                                    .item(
+                                        MenuItem::NewTab,
+                                        super::menu::app_menu_item(
+                                            &owner,
+                                            "在新标签页打开",
+                                            |this, window, cx| {
+                                                this.new_tab(Some(Location::Trash), window, cx)
+                                            },
+                                        ),
+                                    )
+                                    .finish(
+                                        menu,
+                                        MenuScope::SidebarTrash,
+                                        &cx.global::<ActivePreferences>().0.context_menus,
+                                    )
                             }),
                         )
                     }),

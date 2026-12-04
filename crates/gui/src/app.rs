@@ -2,6 +2,7 @@ mod bookmark_menu;
 mod bookmarks;
 mod breadcrumb;
 mod browser;
+mod context_menus;
 mod directory_properties;
 mod embed_terminal;
 mod external_terminal;

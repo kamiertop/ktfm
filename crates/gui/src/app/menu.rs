@@ -1,11 +1,11 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App as GuiApp, Bounds, Context, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, WeakEntity, Window, div, px,
 };
+
+use settings::config::font::DEFAULT_TEXT_SIZE;
 
 use super::App;
 
@@ -60,7 +60,8 @@ impl Element for FileMenuTrigger {
         window: &mut Window,
         cx: &mut GuiApp,
     ) {
-        window.with_rem_size(Some(FILE_MENU_REM_SIZE), |window| {
+        let scale = window.rem_size() / px(f32::from(DEFAULT_TEXT_SIZE));
+        window.with_rem_size(Some(FILE_MENU_REM_SIZE * scale), |window| {
             self.0.prepaint(window, cx);
         });
     }
@@ -82,14 +83,9 @@ impl Element for FileMenuTrigger {
 pub(super) fn app_menu_item(
     owner: &WeakEntity<App>,
     label: impl Into<SharedString>,
-    icon: impl Into<Option<IconName>>,
     action: impl Fn(&mut App, &mut Window, &mut Context<App>) + 'static,
 ) -> PopupMenuItem {
-    let mut item = PopupMenuItem::new(label);
-    if let Some(icon) = icon.into() {
-        item = item.icon(Icon::new(icon).mr(MENU_ICON_EXTRA_GAP));
-    }
-    with_app_menu_action(owner, item, action)
+    with_app_menu_action(owner, PopupMenuItem::new(label), action)
 }
 
 pub(super) fn with_app_menu_action(

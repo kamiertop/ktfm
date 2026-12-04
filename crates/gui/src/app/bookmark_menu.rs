@@ -1,4 +1,3 @@
-use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{Context, Pixels, WeakEntity, Window, px};
 use settings::config::bookmark::BookmarkKind;
@@ -6,7 +5,9 @@ use settings::config::tab::Location;
 use uuid::Uuid;
 
 use super::App;
+use super::context_menus::{MenuEntries, MenuItem, MenuScope};
 use super::menu::app_menu_item;
+use super::preferences::ActivePreferences;
 
 // 保持书签菜单紧凑，较长的菜单项可以撑宽。
 const BOOKMARK_MENU_MIN_WIDTH: Pixels = px(140.);
@@ -31,16 +32,20 @@ const COMMANDS: [Command; 6] = [
 ];
 
 impl Command {
-    fn appearance(self, kind: BookmarkKind) -> (&'static str, Option<IconName>) {
+    fn appearance(self, kind: BookmarkKind) -> (&'static str, MenuItem) {
         match self {
-            Self::Open => ("打开", Some(IconName::FolderOpen)),
-            Self::NewTab if kind == BookmarkKind::File => ("在新标签页打开所在目录", None),
-            Self::NewWindow if kind == BookmarkKind::File => ("在新窗口打开所在目录", None),
-            Self::NewTab => ("在新标签页打开", None),
-            Self::NewWindow => ("在新窗口打开", None),
-            Self::Remove => ("从书签移除", Some(IconName::Trash)),
-            Self::Rename => ("重命名", Some(IconName::PenLine)),
-            Self::Properties => ("属性", Some(IconName::Info)),
+            Self::Open => ("打开", MenuItem::Open),
+            Self::NewTab if kind == BookmarkKind::File => {
+                ("在新标签页打开所在目录", MenuItem::NewTab)
+            }
+            Self::NewWindow if kind == BookmarkKind::File => {
+                ("在新窗口打开所在目录", MenuItem::NewWindow)
+            }
+            Self::NewTab => ("在新标签页打开", MenuItem::NewTab),
+            Self::NewWindow => ("在新窗口打开", MenuItem::NewWindow),
+            Self::Remove => ("从书签移除", MenuItem::RemoveBookmark),
+            Self::Rename => ("重命名", MenuItem::Rename),
+            Self::Properties => ("属性", MenuItem::Properties),
         }
     }
 }
@@ -50,7 +55,7 @@ impl App {
         &self,
         id: Uuid,
         anchor_y: Pixels,
-        mut menu: PopupMenu,
+        menu: PopupMenu,
         owner: &WeakEntity<Self>,
         cx: &gpui_kit::App,
     ) -> PopupMenu {
@@ -59,22 +64,24 @@ impl App {
         };
         let has_directory =
             bookmark.kind == BookmarkKind::Directory || bookmark.path.0.parent().is_some();
-        menu = menu.min_w(BOOKMARK_MENU_MIN_WIDTH);
+        let mut entries = MenuEntries::default();
         for command in COMMANDS {
-            if matches!(command, Command::Remove) {
-                menu = menu.separator();
-            }
-            let (label, icon) = command.appearance(bookmark.kind);
+            let (label, item) = command.appearance(bookmark.kind);
             let disabled =
                 !has_directory && matches!(command, Command::NewTab | Command::NewWindow);
-            menu = menu.item(
-                app_menu_item(owner, label, icon, move |app, window, cx| {
+            entries = entries.item(
+                item,
+                app_menu_item(owner, label, move |app, window, cx| {
                     app.apply_bookmark_command(id, command, anchor_y, window, cx);
                 })
                 .disabled(disabled),
             );
         }
-        menu
+        entries.finish(
+            menu.min_w(BOOKMARK_MENU_MIN_WIDTH),
+            MenuScope::SidebarBookmark,
+            &cx.global::<ActivePreferences>().0.context_menus,
+        )
     }
 
     fn apply_bookmark_command(

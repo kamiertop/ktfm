@@ -1,8 +1,10 @@
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Pixels, WindowAppearance, px, rgb};
+use gpui_kit::{App, Global, Hsla, Pixels, SharedString, TextSystem, WindowAppearance, px, rgb};
+use settings::config::font::FontConfig;
 use settings::config::general::ThemePreference;
 
 pub const APP_ID: &str = "io.github.kamiertop.ktfm";
@@ -52,6 +54,66 @@ const DARK: Palette = Palette {
     table_column_divider: "#3c4a5c",
 };
 
+#[derive(Clone)]
+struct DefaultFonts {
+    interface: SharedString,
+    monospace: SharedString,
+}
+
+impl Global for DefaultFonts {}
+
+pub fn font_families(text: &TextSystem) -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| text.all_font_names())
+}
+
+fn installed_family(family: &str, text: &TextSystem) -> Option<SharedString> {
+    let family = family.trim();
+    if family.is_empty() {
+        return None;
+    }
+    font_families(text)
+        .iter()
+        .find(|installed| installed.eq_ignore_ascii_case(family))
+        .map(|name| SharedString::from(name.clone()))
+}
+
+pub fn default_interface_font(cx: &App) -> SharedString {
+    let family = &cx.global::<DefaultFonts>().interface;
+    let text = cx.text_system();
+    if family == ".SystemUIFont" && !font_families(text).is_empty() {
+        return text
+            .get_font_for_id(text.resolve_font(&gpui_kit::font(family.clone())))
+            .map_or_else(|| family.clone(), |font| font.family);
+    }
+    family.clone()
+}
+
+pub fn default_monospace_font(cx: &App) -> &SharedString {
+    &cx.global::<DefaultFonts>().monospace
+}
+
+pub fn apply_fonts(fonts: &FontConfig, cx: &mut App) {
+    let default = cx.global::<DefaultFonts>().clone();
+    let interface =
+        installed_family(&fonts.interface, cx.text_system()).unwrap_or(default.interface);
+    let monospace =
+        installed_family(&fonts.monospace, cx.text_system()).unwrap_or(default.monospace);
+    let size = f32::from(fonts.resolved_text_size());
+    Theme::update(cx, |theme| {
+        // 主题切换也从同一份字体设置读取。
+        for config in [&mut theme.light_theme, &mut theme.dark_theme] {
+            let config = Rc::make_mut(config);
+            config.font_family = Some(interface.clone());
+            config.mono_font_family = Some(monospace.clone());
+            config.font_size = Some(size);
+        }
+        theme.font_family = interface;
+        theme.mono_font_family = monospace;
+        theme.font_size = px(size);
+    });
+}
+
 pub fn install_themes(cx: &mut App) {
     let mode = cx.theme().mode;
     // 保留组件初始化时解析出的真实字体，切换主题时沿用它。
@@ -81,6 +143,10 @@ pub fn install_themes(cx: &mut App) {
         }
     });
     Theme::change(mode, None, cx);
+    cx.set_global(DefaultFonts {
+        interface: cx.theme().font_family.clone(),
+        monospace: cx.theme().mono_font_family.clone(),
+    });
 }
 
 pub fn apply_theme(preference: ThemePreference, appearance: WindowAppearance, cx: &mut App) {
