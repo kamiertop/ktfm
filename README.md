@@ -28,7 +28,7 @@
 
 「打开方式」通过 GIO 查询并启动桌面应用。构建时需要安装 GIO 开发文件，并确保 `pkg-config --modversion gio-2.0` 能找到它。
 
-优先考虑运行性能时，使用 `cargo build -p gui --profile fast`，产物位于 `target/fast/gui`。此配置启用全程序 LTO 和单编译单元优化，并保留行号表以便 perf 和 flamegraph 定位热点。仅供本机运行时，可用 `RUSTFLAGS="-C target-cpu=native" cargo build -p gui --profile fast` 针对本机 CPU 优化。
+优先考虑运行性能时，使用 `cargo build -p gui --profile fast`，产物位于 `target/fast/gui`。此配置启用全程序 LTO 和单编译单元优化，关闭调试信息并移除可裁剪的符号。
 
 ## 自定义文件图标
 
