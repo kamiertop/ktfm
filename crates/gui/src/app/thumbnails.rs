@@ -1,7 +1,7 @@
 //! 缩略图的内存缓存与异步加载管道。
 //!
-//! 流程一句话：内存命中直接显示；否则排队一个任务，任务内先查共享磁盘缓存，
-//! 未命中且无失败标记的由外部助手生成并落盘，结果只通知已绑定的网格预览。
+//! 内存未命中时先读取共享磁盘缓存，再按视口优先级排队生成。
+//! 生成成功后可写入共享缓存，失败暂存在内存，结果只通知已绑定的预览。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -110,7 +110,7 @@ impl ThumbnailKey {
         })
     }
 
-    pub(super) fn at_resolution(mut self, resolution: u16) -> Self {
+    pub(super) const fn at_resolution(mut self, resolution: u16) -> Self {
         self.resolution = resolution;
         self
     }
@@ -147,6 +147,22 @@ enum ThumbnailState {
     Ready(Arc<RenderImage>),
     /// 暂时失败，冷却后新视口请求可以重试。
     Failed(Instant),
+}
+
+impl ThumbnailState {
+    fn update_preview(&self, preview: &Entity<GridPreview>, cx: &mut Context<App>) {
+        match self {
+            Self::Ready(image) => GridPreview::show_thumbnail(preview, image, cx),
+            Self::Failed(_) => {
+                GridPreview::set_availability(preview, PreviewAvailability::Unavailable, cx);
+            }
+        }
+    }
+}
+
+pub(super) struct ThumbnailPriority {
+    pub(super) visible: bool,
+    pub(super) order: usize,
 }
 
 #[derive(Default)]
@@ -246,13 +262,13 @@ impl ThumbnailMemory {
         if let Some(entry) = self.resident.get_mut(key) {
             entry.tabs.remove(&tab);
             if entry.tabs.is_empty()
-                && let Some(mut entry) = self.resident.remove(key)
+                && let Some(mut released) = self.resident.remove(key)
             {
                 self.clock += 1;
-                entry.image.last_used = self.clock;
-                self.resident_bytes -= entry.image.bytes;
-                self.bytes += entry.image.bytes;
-                self.entries.insert(key.clone(), entry.image);
+                released.image.last_used = self.clock;
+                self.resident_bytes -= released.image.bytes;
+                self.bytes += released.image.bytes;
+                self.entries.insert(key.clone(), released.image);
             }
         }
     }
@@ -321,7 +337,7 @@ pub(super) struct Thumbnails {
     backlog: VecDeque<ThumbnailKey>,
     memory: ThumbnailMemory,
     pending: HashMap<ThumbnailKey, PendingThumbnail>,
-    viewports: HashMap<Uuid, HashMap<ThumbnailKey, (bool, usize)>>,
+    viewports: HashMap<Uuid, HashMap<ThumbnailKey, ThumbnailPriority>>,
     visible_tabs: Vec<Uuid>,
     resident_by_tab: HashMap<Uuid, HashSet<ThumbnailKey>>,
     preference_revision: u64,
@@ -382,7 +398,7 @@ impl Thumbnails {
         });
     }
 
-    pub(super) fn preference_revision(&self) -> u64 {
+    pub(super) const fn preference_revision(&self) -> u64 {
         self.preference_revision
     }
 
@@ -428,11 +444,11 @@ impl Thumbnails {
     pub(super) fn update_viewport(
         &mut self,
         tab_id: Uuid,
-        priorities: HashMap<ThumbnailKey, (bool, usize)>,
+        priorities: HashMap<ThumbnailKey, ThumbnailPriority>,
     ) {
         self.prune_tab(tab_id, |key| priorities.contains_key(key));
-        for (key, (visible, _)) in &priorities {
-            if *visible {
+        for (key, priority) in &priorities {
+            if priority.visible {
                 self.retain_for_tab(key, tab_id);
             }
         }
@@ -500,12 +516,7 @@ impl Thumbnails {
         if let Some(entry) = self.memory.get(key) {
             if let (Some(preview), Some(subscriber)) = (preview, subscriber) {
                 register_preview(&mut entry.previews, subscriber);
-                match &entry.state {
-                    ThumbnailState::Ready(image) => GridPreview::show_thumbnail(preview, image, cx),
-                    ThumbnailState::Failed(_) => {
-                        GridPreview::set_availability(preview, PreviewAvailability::Unavailable, cx)
-                    }
-                }
+                entry.state.update_preview(preview, cx);
             }
             return;
         }
@@ -534,7 +545,7 @@ impl Thumbnails {
         self.reads_waiting.push_back((key.clone(), key.resolution));
     }
 
-    fn read(&mut self, key: ThumbnailKey, device_size: u16, cx: &mut Context<App>) {
+    fn read(&mut self, key: ThumbnailKey, device_size: u16, cx: &Context<App>) {
         let cancelled = self.pending[&key].cancelled.clone();
         self.reads += 1;
         let path = key.path.clone();
@@ -552,7 +563,7 @@ impl Thumbnails {
                 return None;
             }
             if native_svg {
-                // 解析失败会话内不重试，下次启动重试的成本也只有毫秒级。
+                // 解析失败使用内存中的失败记录。
                 return Some(
                     render_svg(&path, device_size, &renderer)
                         .map_or_else(|| ThumbnailState::Failed(Instant::now()), ThumbnailState::Ready),
@@ -596,7 +607,7 @@ impl Thumbnails {
         &mut self,
         key: ThumbnailKey,
         cancelled: Arc<ThumbnailCancellation>,
-        cx: &mut Context<App>,
+        cx: &Context<App>,
     ) {
         let Some(delay) = key
             .modified
@@ -637,110 +648,113 @@ impl Thumbnails {
             && let Some(position) = self.next_job(self.backlog.iter(), visible_tabs)
         {
             let key = self.backlog.remove(position).expect("积压队列非空");
-            let desktop_size = self.pending[&key].desktop_size;
-            let desktop = self
-                .desktop_factory()
-                .and_then(|_| DesktopThumbnailFactory::init(desktop_size));
-            let ffmpeg = self.ffmpeg.clone();
-            // 未安装缩略图助手是环境问题而非文件问题，不写失败标记，
-            // 会话内不重试，下次启动环境变化后可恢复。
-            if desktop.is_none() && ffmpeg.is_none() {
-                self.finish(key, ThumbnailState::Failed(Instant::now()), cx);
-                continue;
-            }
-            self.generating += 1;
-            let disk = self.disk.clone();
-            let path = key.path.clone();
-            let renderer = cx.svg_renderer();
-            let job_key = key.clone();
-            let pending = self.pending.get_mut(&key).expect("生成任务仍在等待");
-            // 已启动的生成继续写入共享缓存，返回目录时可以直接复用。
-            pending.generating = true;
-            let cancelled = pending.cancelled.clone();
-            let executor = cx.background_executor().clone();
-            let stopped = cancelled.clone();
-            // 磁盘缓存读取和目录扫描优先，生成任务只占用后台空闲槽位。
-            let job = cx
-                .background_executor()
-                .spawn_with_priority(Priority::Low, async move {
-                    let cancelled = || stopped.is_cancelled();
-                    if cancelled() {
-                        return None;
-                    }
-                    let source = disk.as_ref().and_then(|disk| disk.source(&path));
-                    if !job_key.is_current() {
-                        return Some(ThumbnailState::Failed(Instant::now()));
-                    }
-                    let result = desktop
-                        .and_then(|factory| {
-                            let timer = executor.timer(DESKTOP_TIMEOUT);
-                            let cancellation = stopped.clone();
-                            let deadline = executor.spawn(async move {
-                                timer.await;
-                                cancellation.stop_desktop();
-                            });
-                            let result = generate_image("gnome-desktop", &renderer, || {
-                                factory.thumbnail(&path, &stopped)
-                            });
-                            drop(deadline);
-                            result.map(|(bytes, image)| (bytes, image, desktop_size.pixels()))
-                        })
-                        .or_else(|| {
-                            ffmpeg.and_then(|program| {
-                                generate_image("ffmpeg", &renderer, || {
-                                    sys::media::thumbnail_at_size(
-                                        &program,
-                                        &path,
-                                        job_key.resolution,
-                                        cancelled,
-                                    )
-                                })
-                                .map(|(bytes, image)| (bytes, image, job_key.resolution))
-                            })
-                        });
-                    if stopped.is_cancelled() {
-                        return None;
-                    }
-                    Some(match result {
-                        Some((bytes, image, cache_size)) => {
-                            // 生成期间文件可能被替换，校验未变才落盘。
-                            if job_key.is_current()
-                                && let Some(disk) = disk.as_ref()
-                                && let Some(source) = source.as_ref()
-                            {
-                                let _ = disk.save_thumbnail_at_size(source, &bytes, cache_size);
-                            }
-                            ThumbnailState::Ready(image)
-                        }
-                        None => {
-                            if path
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-                                && let Some(image) =
-                                    render_svg(&path, job_key.resolution, &renderer)
-                            {
-                                return Some(ThumbnailState::Ready(image));
-                            }
-                            ThumbnailState::Failed(Instant::now())
-                        }
-                    })
-                });
-            cx.spawn(async move |app, cx| {
-                let state = job.await;
-                let _ = app.update(cx, |app, cx| {
-                    let visible_tabs = app.visible_thumbnail_tabs();
-                    let cache = &mut app.thumbnails;
-                    cache.generating -= 1;
-                    if let Some(state) = state
-                        && !cancelled.is_cancelled()
-                    {
-                        cache.finish(key, state, cx);
-                    }
-                    cache.pump(&visible_tabs, cx);
-                });
-            })
-            .detach();
+            self.start_generation(key, cx);
         }
+    }
+
+    fn start_generation(&mut self, key: ThumbnailKey, cx: &mut Context<App>) {
+        let desktop_size = self.pending[&key].desktop_size;
+        let desktop = self
+            .desktop_factory()
+            .and_then(|_| DesktopThumbnailFactory::init(desktop_size));
+        let ffmpeg = self.ffmpeg.clone();
+        // 未安装缩略图助手是环境问题而非文件问题，不写失败标记，
+        // 由内存中的失败记录限制重试频率。
+        if desktop.is_none() && ffmpeg.is_none() {
+            self.finish(key, ThumbnailState::Failed(Instant::now()), cx);
+            return;
+        }
+        self.generating += 1;
+        let disk = self.disk.clone();
+        let path = key.path.clone();
+        let renderer = cx.svg_renderer();
+        let job_key = key.clone();
+        let pending = self.pending.get_mut(&key).expect("生成任务仍在等待");
+        // 已启动的生成继续写入共享缓存，返回目录时可以直接复用。
+        pending.generating = true;
+        let cancelled = pending.cancelled.clone();
+        let executor = cx.background_executor().clone();
+        let stopped = cancelled.clone();
+        // 磁盘缓存读取和目录扫描优先，生成任务只占用后台空闲槽位。
+        let job = cx
+            .background_executor()
+            .spawn_with_priority(Priority::Low, async move {
+                let is_cancelled = || stopped.is_cancelled();
+                if is_cancelled() {
+                    return None;
+                }
+                let source = disk.as_ref().and_then(|disk| disk.source(&path));
+                if !job_key.is_current() {
+                    return Some(ThumbnailState::Failed(Instant::now()));
+                }
+                let result = desktop
+                    .and_then(|factory| {
+                        let timer = executor.timer(DESKTOP_TIMEOUT);
+                        let cancellation = stopped.clone();
+                        let deadline = executor.spawn(async move {
+                            timer.await;
+                            cancellation.stop_desktop();
+                        });
+                        let result = generate_image("gnome-desktop", &renderer, || {
+                            factory.thumbnail(&path, &stopped)
+                        });
+                        drop(deadline);
+                        result.map(|(bytes, image)| (bytes, image, desktop_size.pixels()))
+                    })
+                    .or_else(|| {
+                        ffmpeg.and_then(|program| {
+                            generate_image("ffmpeg", &renderer, || {
+                                sys::media::thumbnail_at_size(
+                                    &program,
+                                    &path,
+                                    job_key.resolution,
+                                    is_cancelled,
+                                )
+                            })
+                            .map(|(bytes, image)| (bytes, image, job_key.resolution))
+                        })
+                    });
+                if stopped.is_cancelled() {
+                    return None;
+                }
+                Some(match result {
+                    Some((bytes, image, cache_size)) => {
+                        // 生成期间文件可能被替换，校验未变才落盘。
+                        if job_key.is_current()
+                            && let Some(disk) = disk.as_ref()
+                            && let Some(source) = source.as_ref()
+                        {
+                            let _ = disk.save_thumbnail_at_size(source, &bytes, cache_size);
+                        }
+                        ThumbnailState::Ready(image)
+                    }
+                    None => {
+                        if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+                            && let Some(image) = render_svg(&path, job_key.resolution, &renderer)
+                        {
+                            return Some(ThumbnailState::Ready(image));
+                        }
+                        ThumbnailState::Failed(Instant::now())
+                    }
+                })
+            });
+        cx.spawn(async move |app, cx| {
+            let state = job.await;
+            let _ = app.update(cx, |app, cx| {
+                let visible_tabs = app.visible_thumbnail_tabs();
+                let cache = &mut app.thumbnails;
+                cache.generating -= 1;
+                if let Some(state) = state
+                    && !cancelled.is_cancelled()
+                {
+                    cache.finish(key, state, cx);
+                }
+                cache.pump(&visible_tabs, cx);
+            });
+        })
+        .detach();
     }
 
     fn next_job<'a>(
@@ -761,8 +775,12 @@ impl Thumbnails {
                     .iter()
                     .enumerate()
                     .filter_map(|(pane, tab)| {
-                        let (visible, order) = self.viewports.get(tab)?.get(key)?;
-                        (*visible || allow_prefetch).then_some((!*visible, pane, *order))
+                        let priority = self.viewports.get(tab)?.get(key)?;
+                        (priority.visible || allow_prefetch).then_some((
+                            !priority.visible,
+                            pane,
+                            priority.order,
+                        ))
                     })
                     .min()?;
                 Some((rank, index))
@@ -780,12 +798,7 @@ impl Thumbnails {
             let Some(preview) = preview.upgrade() else {
                 return false;
             };
-            match &state {
-                ThumbnailState::Ready(image) => GridPreview::show_thumbnail(&preview, image, cx),
-                ThumbnailState::Failed(_) => {
-                    GridPreview::set_availability(&preview, PreviewAvailability::Unavailable, cx)
-                }
-            }
+            state.update_preview(&preview, cx);
             true
         });
         let displaying_tabs: Vec<_> = self
@@ -796,7 +809,7 @@ impl Thumbnails {
                 self.viewports
                     .get(tab)
                     .and_then(|viewport| viewport.get(&key))
-                    .is_some_and(|(visible, _)| *visible)
+                    .is_some_and(|priority| priority.visible)
             })
             .collect();
         self.memory.insert(key.clone(), state, previews);
@@ -811,7 +824,7 @@ impl Thumbnails {
     }
 
     fn key_is_pinned(
-        viewports: &HashMap<Uuid, HashMap<ThumbnailKey, (bool, usize)>>,
+        viewports: &HashMap<Uuid, HashMap<ThumbnailKey, ThumbnailPriority>>,
         visible_tabs: &[Uuid],
         key: &ThumbnailKey,
     ) -> bool {
@@ -819,7 +832,7 @@ impl Thumbnails {
             viewports
                 .get(tab)
                 .and_then(|viewport| viewport.get(key))
-                .is_some_and(|(pinned, _)| *pinned)
+                .is_some_and(|priority| priority.visible)
         })
     }
 
@@ -891,7 +904,7 @@ mod tests {
 
     use super::{
         DesktopThumbnailSize, PendingThumbnail, ThumbnailCancellation, ThumbnailKey,
-        ThumbnailMemory, ThumbnailState, Thumbnails, decode, generation_limit,
+        ThumbnailMemory, ThumbnailPriority, ThumbnailState, Thumbnails, decode, generation_limit,
     };
 
     #[test]
@@ -955,12 +968,26 @@ mod tests {
                 ),
             ]),
         };
-        thumbnails
-            .viewports
-            .insert(left, HashMap::from([(old.clone(), (true, 0))]));
-        thumbnails
-            .viewports
-            .insert(right, HashMap::from([(shared.clone(), (true, 0))]));
+        thumbnails.viewports.insert(
+            left,
+            HashMap::from([(
+                old.clone(),
+                ThumbnailPriority {
+                    visible: true,
+                    order: 0,
+                },
+            )]),
+        );
+        thumbnails.viewports.insert(
+            right,
+            HashMap::from([(
+                shared.clone(),
+                ThumbnailPriority {
+                    visible: true,
+                    order: 0,
+                },
+            )]),
+        );
         assert_eq!(thumbnails.next_job(thumbnails.backlog.iter(), &[]), None);
         assert_eq!(
             thumbnails.next_job(thumbnails.backlog.iter(), &[right, left]),

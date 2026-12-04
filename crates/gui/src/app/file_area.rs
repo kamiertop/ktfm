@@ -43,7 +43,7 @@ use super::file_table::{HEADER_HEIGHT, RIGHT_CLICK_WIDTH, SCROLLBAR_WIDTH, file_
 use super::menu::file_menu_trigger;
 use super::panes::{clamp_zoom_step, zoom_icon_size};
 use super::preferences::ActivePreferences;
-use super::thumbnails::{FAILED_RETRY, ThumbnailKey, Thumbnails};
+use super::thumbnails::{FAILED_RETRY, ThumbnailKey, ThumbnailPriority, Thumbnails};
 use super::workspace::WorkspaceWriter;
 use crate::components::{icon_button, truncated_text, with_anchored_tooltip};
 use crate::model::entry_appearance;
@@ -70,13 +70,19 @@ fn grid_row_height(icon_size: Pixels, show_source: bool) -> Pixels {
 /// 视口前后的预取条目上限，避免一口气加载整个目录。
 const GRID_PREFETCH_LIMIT: usize = 96;
 
+#[derive(Debug, PartialEq, Eq)]
+struct GridThumbnailRanges {
+    visible: Range<usize>,
+    nearby: Range<usize>,
+}
+
 fn grid_thumbnail_ranges(
     top: ListOffset,
     height: Pixels,
     row_height: Pixels,
     columns: usize,
     count: usize,
-) -> (Range<usize>, Range<usize>) {
+) -> GridThumbnailRanges {
     let end = height + top.offset_in_item;
     let mut rows = 1;
     let mut measured = row_height;
@@ -88,10 +94,10 @@ fn grid_thumbnail_ranges(
     let end = ((top.item_ix + rows) * columns).min(count);
     let ahead = ((end - start) * 2).clamp(columns, GRID_PREFETCH_LIMIT.max(columns));
     let behind = (ahead / 3).max(columns);
-    (
-        start..end,
-        start.saturating_sub(behind)..(end + ahead).min(count),
-    )
+    GridThumbnailRanges {
+        visible: start..end,
+        nearby: start.saturating_sub(behind)..(end + ahead).min(count),
+    }
 }
 
 #[derive(Clone)]
@@ -160,6 +166,7 @@ pub(super) struct GridBindings {
     cells: HashMap<PathBuf, GridCell>,
     resolution: u16,
     viewport: Option<GridThumbnailViewport>,
+    // 合并同一轮布局和滚动通知发起的视口更新。
     viewport_pending: bool,
     resident_revision: Option<(u64, u16)>,
 }
@@ -784,6 +791,7 @@ impl App {
                         let wheel_request = request.clone();
                         scroll.set_scroll_handler(move |_, _, cx| wheel_request(cx));
                         let app = cx.to_async();
+                        // 合并滑块回调，在异步上下文中读取更新后的偏移。
                         let queued = Rc::new(Cell::new(false));
                         let scrollbar = ObservedGridScrollbar {
                             list: scroll.clone(),
@@ -1389,7 +1397,7 @@ impl App {
 
     fn update_grid_thumbnails(
         &mut self,
-        (visible, nearby): (Range<usize>, Range<usize>),
+        GridThumbnailRanges { visible, nearby }: GridThumbnailRanges,
         layout: FileLayout,
         scale: f32,
         cx: &mut Context<Self>,
@@ -1446,14 +1454,18 @@ impl App {
                     .map(|position| (position, false)),
             );
         let mut priorities = HashMap::new();
-        for (order, (position, pinned)) in entries.enumerate() {
+        for (order, (position, is_visible)) in entries.enumerate() {
+            let priority = ThumbnailPriority {
+                visible: is_visible,
+                order,
+            };
             let entry = &snapshot.directory.entries[browser.visible[position]];
             let cell = bindings.cells.get(&entry.path);
             if let Some(cell) = cell
                 && let Some(key) = &cell.key
                 && key.matches_entry(entry)
             {
-                priorities.insert(key.clone(), (pinned, order));
+                priorities.insert(key.clone(), priority);
                 self.thumbnails
                     .request(key, size, tab_id, Some(&cell.preview), cx);
             } else if entry_appearance(entry.kind, entry.display_path().unwrap_or(&entry.path)).2
@@ -1461,7 +1473,7 @@ impl App {
             {
                 let key = key.at_resolution(size.pixels());
                 self.thumbnails.request(&key, size, tab_id, None, cx);
-                priorities.insert(key, (pinned, order));
+                priorities.insert(key, priority);
             }
         }
         tracing::trace!(target: "ktfm_perf", first = visible.start, last = visible.end, ahead = nearby.end, "缩略图视口更新");
@@ -1844,11 +1856,17 @@ mod tests {
         };
         assert_eq!(
             super::grid_thumbnail_ranges(top, px(600.), px(100.), 8, 5_000),
-            (160..216, 128..312)
+            super::GridThumbnailRanges {
+                visible: 160..216,
+                nearby: 128..312
+            }
         );
         assert_eq!(
             super::grid_thumbnail_ranges(top, px(600.), px(100.), 8, 180),
-            (160..180, 147..180)
+            super::GridThumbnailRanges {
+                visible: 160..180,
+                nearby: 147..180
+            }
         );
     }
 
