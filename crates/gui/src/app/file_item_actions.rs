@@ -93,7 +93,8 @@ impl App {
             }
         });
         let app = entity.read(cx);
-        let unavailable = app.file_job.is_some() || kind == EntryKind::Missing;
+        let missing = kind == EntryKind::Missing;
+        let unavailable = app.has_regular_file_job() || missing;
         let multiple = app.pane().browser.selection_len() > 1;
         let can_open_single = !multiple
             && matches!(
@@ -178,8 +179,8 @@ impl App {
             "粘贴"
         };
         entries = entries
-            .item(MenuItem::Cut, item("剪切", FileAction::Cut, unavailable))
-            .item(MenuItem::Copy, item("复制", FileAction::Copy, unavailable))
+            .item(MenuItem::Cut, item("剪切", FileAction::Cut, missing))
+            .item(MenuItem::Copy, item("复制", FileAction::Copy, missing))
             .item(
                 MenuItem::Paste,
                 item(
@@ -192,6 +193,21 @@ impl App {
                 MenuItem::Rename,
                 item("重命名", FileAction::Rename, unavailable || multiple),
             );
+
+        if cfg!(target_os = "linux") {
+            entries = entries.item(
+                MenuItem::Compress,
+                item(
+                    "压缩…",
+                    FileAction::Compress,
+                    missing || app.compression_sources().is_none(),
+                ),
+            );
+        }
+
+        if app.extraction_source().is_some() {
+            entries = entries.item(MenuItem::Extract, item("解压…", FileAction::Extract, false));
+        }
 
         let bookmark_kind = match kind {
             EntryKind::Directory => Some(BookmarkKind::Directory),
@@ -300,7 +316,7 @@ impl App {
                         label,
                         action,
                         target.clone(),
-                        self.file_job.is_some(),
+                        self.has_regular_file_job(),
                         owner,
                     ),
                 );
@@ -353,7 +369,7 @@ fn build_trash_item_menu(
 ) -> PopupMenu {
     let at_trash_root = app.at_trash_root();
     let can_restore = app.can_restore_trash();
-    let busy = app.file_job.is_some();
+    let busy = app.has_regular_file_job();
     let item = |label, action, disabled| {
         file_menu_item(label, action, target.clone(), disabled, owner).action(Box::new(action))
     };

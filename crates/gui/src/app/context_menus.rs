@@ -33,6 +33,8 @@ menu_items! {
     Copy => ("copy", "复制", Copy),
     Paste => ("paste", "粘贴", ClipboardPaste),
     Rename => ("rename", "重命名", PenLine),
+    Compress => ("compress_zip", "压缩…", Archive),
+    Extract => ("extract", "解压…", FolderOutput),
     Bookmark => ("bookmark", "切换侧栏书签", Bookmark),
     Tags => ("tags", "标签", Tags),
     Trash => ("trash", "移到回收站", Trash),
@@ -112,22 +114,22 @@ impl MenuScope {
 
     fn groups(self) -> &'static [&'static [MenuItem]] {
         use MenuItem::{
-            Bookmark, Copy, CopyTo, Cut, Delete, DeleteTag, EditTag, EmptyTrash, MoveTo,
-            NewDocument, NewFolder, NewTab, NewWindow, Open, OpenWith, Paste, Properties,
+            Bookmark, Compress, Copy, CopyTo, Cut, Delete, DeleteTag, EditTag, EmptyTrash, Extract,
+            MoveTo, NewDocument, NewFolder, NewTab, NewWindow, Open, OpenWith, Paste, Properties,
             RemoveBookmark, Rename, Restore, SelectAll, Tags, Terminal, Trash, Unmount,
         };
         match self {
             Self::File => &[
                 &[Open, OpenWith],
                 &[Cut, Copy, Paste],
-                &[Rename, Bookmark, Tags],
+                &[Rename, Compress, Extract, Bookmark, Tags],
                 &[Trash],
                 &[Properties],
             ],
             Self::Folder => &[
                 &[Open, NewTab, NewWindow, Terminal, OpenWith],
                 &[Cut, Copy, Paste],
-                &[Rename, Bookmark, Tags],
+                &[Rename, Compress, Bookmark, Tags],
                 &[Trash],
                 &[Properties],
             ],
@@ -159,7 +161,13 @@ impl MenuScope {
             .iter()
             .enumerate()
             .flat_map(|(group, items)| items.iter().copied().map(move |item| (item, group)))
-            .filter(|(item, _)| cfg!(target_os = "linux") || *item != MenuItem::OpenWith)
+            .filter(|(item, _)| {
+                cfg!(target_os = "linux")
+                    || !matches!(
+                        item,
+                        MenuItem::OpenWith | MenuItem::Compress | MenuItem::Extract
+                    )
+            })
             .collect();
         if let Some(layout) = layout {
             // 稳定排序：忽略失效标识，新动作仍按默认顺序排在未配置的部分。

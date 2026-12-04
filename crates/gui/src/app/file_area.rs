@@ -1,8 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use daemon::files::TransferMode;
-use daemon::job::JobKind;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::menu::ContextMenuExt;
@@ -28,6 +26,7 @@ use super::workspace::WorkspaceWriter;
 mod grid;
 mod scroll;
 mod status;
+mod task;
 
 pub(super) use grid::{GridBindings, GridPreview, PreviewAvailability};
 use scroll::ObservedGridScrollbar;
@@ -207,28 +206,6 @@ impl App {
                 };
                 if selected > 1 {
                     status.push_str(&format!(" · 已选中 {selected} 项"));
-                }
-                if let Some(job) = self.file_job {
-                    status.push_str(match job {
-                        JobKind::Create => " · 正在新建…",
-                        JobKind::Rename => " · 正在重命名…",
-                        JobKind::Transfer {
-                            mode: TransferMode::Copy,
-                        }
-                        | JobKind::TransferFromTrash {
-                            mode: TransferMode::Copy,
-                        } => " · 正在复制…",
-                        JobKind::Transfer {
-                            mode: TransferMode::Move,
-                        }
-                        | JobKind::TransferFromTrash {
-                            mode: TransferMode::Move,
-                        } => " · 正在移动…",
-                        JobKind::Trash => " · 正在移到回收站…",
-                        JobKind::RestoreTrash => " · 正在还原…",
-                        JobKind::DeleteFromTrash => " · 正在彻底删除…",
-                        JobKind::EmptyTrash => " · 正在清空回收站…",
-                    });
                 }
                 if filtering_search {
                     status.push_str(" · ");
@@ -552,7 +529,9 @@ impl App {
                                 },
                             ),
                     )
-                    .child(self.file_status_tools(width, cx)),
+                    .relative()
+                    .child(self.file_status_tools(width, cx))
+                    .children(self.file_task_widget(width, cx)),
             )
     }
 

@@ -4,7 +4,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
+use archive::format::CompressKind;
+use archive::{ArchivePasswordError, CompressionFormat, ExtractOptions, JobControl};
 use daemon::files;
 use daemon::files::{CreateKind, TransferMode};
 use daemon::job::{FileJob, JobKind, JobResult, TrashTransferSource};
@@ -12,6 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Dialog, Disableable as _, POPUP_PRIORITY};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -21,12 +25,14 @@ use gpui_kit::{
     black, canvas, deferred, div, point, px, relative, rgba,
 };
 use vfs::{EntryAccess, EntryKind, EntryOrigin};
+use zeroize::Zeroizing;
 
 use super::App;
 use super::browser::DirectoryState;
 use super::directory_properties::{DirectoryProperties, access_details};
 use super::keymap::CancelFileName;
 use super::preferences::ActivePreferences;
+use super::trash::run_trash_with_prompt;
 use super::video_properties::VideoProperties;
 use super::volumes::SharedStorage;
 use crate::components::popup_surface;
@@ -43,6 +49,8 @@ pub(super) enum FileAction {
     SelectAll,
     Properties,
     Rename,
+    Compress,
+    Extract,
     Cut,
     Copy,
     Paste,
@@ -75,6 +83,8 @@ impl Action for FileAction {
             Self::SelectAll => "file_manager::SelectAll",
             Self::Properties => "file_manager::Properties",
             Self::Rename => "file_manager::Rename",
+            Self::Compress => "file_manager::Compress",
+            Self::Extract => "file_manager::Extract",
             Self::Cut => "file_manager::Cut",
             Self::Copy => "file_manager::Copy",
             Self::Paste => "file_manager::Paste",
@@ -204,6 +214,8 @@ impl FileClipboard {
                     .collect();
             }
             JobKind::Create
+            | JobKind::ExtractArchive
+            | JobKind::Compress
             | JobKind::Transfer {
                 mode: TransferMode::Copy,
             }
@@ -259,9 +271,31 @@ impl FileJobs {
     }
 }
 
+pub(super) struct RunningFileJob {
+    pub(super) id: u64,
+    pub(super) name: Option<String>,
+    pub(super) kind: JobKind,
+    pub(super) tab_id: uuid::Uuid,
+    pub(super) control: Arc<JobControl>,
+}
+
 enum NameTarget {
-    Create { parent: PathBuf, kind: CreateKind },
+    Create {
+        parent: PathBuf,
+        kind: CreateKind,
+    },
     Rename(RenameTarget),
+    Extract {
+        source: PathBuf,
+        directory: PathBuf,
+        password: Entity<InputState>,
+        always_create_folder: bool,
+    },
+    Compress {
+        sources: Vec<PathBuf>,
+        format: CompressionFormat,
+        password: Entity<InputState>,
+    },
 }
 
 struct RenameTarget {
@@ -274,7 +308,7 @@ pub(super) struct FileNameEditor {
     target: NameTarget,
     input: Entity<InputState>,
     error: Option<String>,
-    _enter: Subscription,
+    _enter: Vec<Subscription>,
 }
 
 pub(super) struct FileProperties {
@@ -336,7 +370,7 @@ impl App {
         let clipboard = cx.global::<FileClipboard>();
         !clipboard.paths.is_empty()
             && !clipboard.pasting
-            && self.file_job.is_none()
+            && !self.has_regular_file_job()
             && matches!(
                 self.panes[self.pane_target].browser.state,
                 DirectoryState::Ready(_)
@@ -358,6 +392,32 @@ impl App {
         }
     }
 
+    pub(super) fn has_regular_file_job(&self) -> bool {
+        self.file_jobs.iter().any(|job| !job.kind.is_archive())
+    }
+
+    pub(super) fn extraction_source(&self) -> Option<&Path> {
+        let entry = self.pane().browser.single_selected_entry()?;
+        (entry.kind == EntryKind::File && CompressKind::for_path(&entry.path).is_supported())
+            .then_some(entry.path.as_path())
+    }
+
+    pub(super) fn compression_sources(&self) -> Option<Vec<PathBuf>> {
+        let mut selected = self.pane().browser.selected_entries();
+        let first = selected.next()?;
+        let parent = first.path.parent()?;
+        let mut sources = Vec::new();
+        for entry in std::iter::once(first).chain(selected) {
+            if !matches!(entry.kind, EntryKind::File | EntryKind::Directory)
+                || entry.path.parent() != Some(parent)
+            {
+                return None;
+            }
+            sources.push(entry.path.clone());
+        }
+        Some(sources)
+    }
+
     pub(super) fn file_action(
         &mut self,
         action: FileAction,
@@ -368,8 +428,17 @@ impl App {
         if self.file_name_editor.is_some()
             || self.file_properties.is_some()
             || self.trash_confirmation.is_some()
-            || (self.file_job.is_some()
-                && !matches!(action, FileAction::SelectAll | FileAction::Properties))
+            || self.trash_failure_prompt.is_some()
+            || (self.has_regular_file_job()
+                && !matches!(
+                    action,
+                    FileAction::SelectAll
+                        | FileAction::Properties
+                        | FileAction::Cut
+                        | FileAction::Copy
+                        | FileAction::Compress
+                        | FileAction::Extract
+                ))
         {
             return;
         }
@@ -444,6 +513,44 @@ impl App {
                             kind,
                         },
                         default_name,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            FileAction::Extract => {
+                if let Some(source) = self.extraction_source().map(Path::to_owned) {
+                    self.edit_extraction(source, ExtractOptions::default(), None, window, cx);
+                }
+            }
+            FileAction::Compress => {
+                if let Some(sources) = self.compression_sources() {
+                    let name = if let [source] = sources.as_slice() {
+                        let file = self
+                            .pane()
+                            .browser
+                            .selected_entries()
+                            .next()
+                            .is_some_and(|entry| entry.kind == EntryKind::File);
+                        let basename = if file {
+                            source.file_stem()
+                        } else {
+                            source.file_name()
+                        };
+                        basename.map_or_else(|| "归档".into(), |name| name.to_string_lossy())
+                    } else {
+                        "归档".into()
+                    }
+                    .into_owned();
+                    let password =
+                        cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("密码"));
+                    self.edit_file_name(
+                        NameTarget::Compress {
+                            sources,
+                            format: CompressionFormat::default(),
+                            password,
+                        },
+                        &name,
                         window,
                         cx,
                     );
@@ -590,7 +697,7 @@ impl App {
             let result = selection.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.with_pane(pane, |this| {
-                    if this.pane().navigation_revision != revision || this.file_job.is_some() {
+                    if this.pane().navigation_revision != revision || this.has_regular_file_job() {
                         return;
                     }
                     match result {
@@ -623,6 +730,104 @@ impl App {
         cx.notify();
     }
 
+    fn edit_extraction(
+        &mut self,
+        source: PathBuf,
+        options: ExtractOptions,
+        password_error: Option<&ArchivePasswordError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = options.directory.unwrap_or_else(|| {
+            source
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_owned()
+        });
+        let value = directory.to_string_lossy().into_owned();
+        let password = cx.new(|cx| {
+            let hint = if password_error.is_some() {
+                "密码"
+            } else {
+                "密码（加密归档时填写）"
+            };
+            InputState::new(window, cx).masked(true).placeholder(hint)
+        });
+        self.edit_file_name(
+            NameTarget::Extract {
+                source,
+                directory,
+                password: password.clone(),
+                always_create_folder: options.always_create_folder,
+            },
+            &value,
+            window,
+            cx,
+        );
+        if let Some(password_error) = password_error {
+            password.update(cx, |input, cx| input.focus(window, cx));
+            if let Some(editor) = &mut self.file_name_editor {
+                editor.error = Some(password_error.to_string());
+            }
+        }
+    }
+
+    fn choose_extract_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .file_name_editor
+            .as_ref()
+            .filter(|editor| matches!(editor.target, NameTarget::Extract { .. }))
+        else {
+            return;
+        };
+        let input = editor.input.clone();
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择解压目标文件夹".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = selection.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(editor) = &mut this.file_name_editor else {
+                    return;
+                };
+                if editor.input != input {
+                    return;
+                }
+                let NameTarget::Extract { directory, .. } = &mut editor.target else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            *directory = path;
+                            let value = directory.to_string_lossy().into_owned();
+                            input.update(cx, |input, cx| input.set_value(value, window, cx));
+                            editor.error = None;
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => editor.error = Some(error.to_string()),
+                    Err(error) => editor.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn editor_job_running(&self) -> bool {
+        self.file_name_editor.as_ref().is_some_and(|editor| {
+            matches!(
+                editor.target,
+                NameTarget::Create { .. } | NameTarget::Rename(_)
+            ) && self.has_regular_file_job()
+        })
+    }
+
     fn edit_file_name(
         &mut self,
         target: NameTarget,
@@ -635,17 +840,12 @@ impl App {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
-        let enter = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(
-                event,
-                InputEvent::PressEnter {
-                    secondary: false,
-                    shift: false
-                }
-            ) {
-                this.submit_file_name(window, cx);
-            }
-        });
+        let mut enter = vec![cx.subscribe_in(&input, window, Self::file_name_input_event)];
+        if let NameTarget::Compress { password, .. } | NameTarget::Extract { password, .. } =
+            &target
+        {
+            enter.push(cx.subscribe_in(password, window, Self::file_name_input_event));
+        }
         self.file_name_editor = Some(FileNameEditor {
             target,
             input,
@@ -655,7 +855,57 @@ impl App {
         cx.notify();
     }
 
+    fn file_name_input_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            event,
+            InputEvent::PressEnter {
+                secondary: false,
+                shift: false
+            }
+        ) {
+            self.submit_file_name(window, cx);
+        }
+    }
+
+    fn clear_archive_password(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.file_name_editor else {
+            return;
+        };
+        let (NameTarget::Compress { password, .. } | NameTarget::Extract { password, .. }) =
+            &editor.target
+        else {
+            return;
+        };
+        password.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn select_compression_format(
+        &mut self,
+        choice: CompressionFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &mut self.file_name_editor
+            && let NameTarget::Compress {
+                format, password, ..
+            } = &mut editor.target
+            && *format != choice
+        {
+            *format = choice;
+            editor.error = None;
+            password.update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+        }
+    }
+
     fn close_file_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_archive_password(window, cx);
         self.file_name_editor = None;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -671,6 +921,10 @@ impl App {
             let path = match &editor.target {
                 NameTarget::Create { parent, .. } => parent,
                 NameTarget::Rename(rename) => &rename.source,
+                NameTarget::Extract { source, .. } => source,
+                NameTarget::Compress { sources, .. } => {
+                    return sources.iter().any(|source| source.starts_with(mountpoint));
+                }
             };
             path.starts_with(mountpoint)
         }) {
@@ -679,21 +933,88 @@ impl App {
     }
 
     fn submit_file_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_job.is_some() {
+        if self.editor_job_running() {
             return;
         }
         let Some(editor) = &mut self.file_name_editor else {
             return;
         };
-        let value = editor.input.read(cx).value();
         let target = match &editor.target {
+            NameTarget::Extract {
+                source,
+                directory,
+                password,
+                always_create_folder,
+            } => {
+                let value = editor.input.read(cx).value();
+                let password = Zeroizing::new(password.read(cx).text().to_string());
+                if value.trim().is_empty() || value.contains('\0') {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "请输入目标文件夹",
+                    ))
+                } else if password.contains('\0') {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "请输入有效的密码",
+                    ))
+                } else {
+                    let directory = if directory.to_string_lossy() == value.as_str() {
+                        directory.clone()
+                    } else {
+                        source
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(value.as_str())
+                    };
+                    Ok(FileJob::ExtractArchive {
+                        source: source.clone(),
+                        options: ExtractOptions {
+                            directory: Some(directory),
+                            always_create_folder: *always_create_folder,
+                        },
+                        password: (!password.is_empty()).then_some(password),
+                    })
+                }
+            }
             NameTarget::Create { parent, kind } => {
-                files::named_path(parent, &value).map(|path| FileJob::Create { path, kind: *kind })
+                files::named_path(parent, &editor.input.read(cx).value())
+                    .map(|path| FileJob::Create { path, kind: *kind })
+            }
+            NameTarget::Compress {
+                sources,
+                format,
+                password,
+            } => {
+                let value = editor.input.read(cx).value();
+                let suffix = format!(".{}", format.extension());
+                let name = value.strip_suffix(&suffix).unwrap_or(&value);
+                files::named_path(Path::new(""), name).and_then(|name| {
+                    let password = format
+                        .requires_password()
+                        .then(|| Zeroizing::new(password.read(cx).text().to_string()));
+                    if password
+                        .as_ref()
+                        .is_some_and(|value| value.is_empty() || value.contains('\0'))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "请输入有效的密码",
+                        ));
+                    }
+                    Ok(FileJob::Compress {
+                        sources: sources.clone(),
+                        name: name.into_os_string(),
+                        format: *format,
+                        password,
+                    })
+                })
             }
             NameTarget::Rename(RenameTarget { source, .. }) => source
                 .parent()
                 .ok_or_else(|| io::Error::other("无法修改根目录名称"))
                 .and_then(|parent| {
+                    let value = editor.input.read(cx).value();
                     let original = source.file_name().unwrap_or_default();
                     if original.to_string_lossy() == value.as_str() {
                         Ok(source.clone())
@@ -707,7 +1028,12 @@ impl App {
                 }),
         };
         match target {
-            Ok(job) => self.run_file_job(job, window, cx),
+            Ok(job) => {
+                if job.kind().is_archive() {
+                    self.close_file_name(window, cx);
+                }
+                self.run_file_job(job, window, cx);
+            }
             Err(error) => {
                 editor.error = Some(error.to_string());
                 cx.notify();
@@ -732,27 +1058,100 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let kind = job.kind();
-        self.file_job = Some(kind);
+        let (name, extract_options) = match &job {
+            FileJob::ExtractArchive {
+                source, options, ..
+            } => (
+                source
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned()),
+                Some(options.clone()),
+            ),
+            FileJob::Compress { name, format, .. } => (
+                Some(format!("{}.{}", name.to_string_lossy(), format.extension())),
+                None,
+            ),
+            FileJob::Transfer {
+                directory,
+                mode: TransferMode::Move,
+                ..
+            }
+            | FileJob::TransferFromTrash {
+                directory,
+                mode: TransferMode::Move,
+                ..
+            } => (Some(format!("到 {}", directory.display())), None),
+            _ => (None, None),
+        };
         let jobs = cx.global_mut::<FileJobs>();
         jobs.running += 1;
         let job_id = jobs.next_id;
         jobs.next_id += 1;
+        let tab_id = self.pane().active_tab_id();
+        let control = Arc::new(JobControl::default());
+        self.file_jobs.push(RunningFileJob {
+            id: job_id,
+            kind,
+            tab_id,
+            name,
+            control: control.clone(),
+        });
+        let watched = control.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut previous = None;
+            loop {
+                executor.timer(Duration::from_millis(125)).await;
+                let current = watched.progress();
+                let active = this
+                    .update(cx, |this, cx| {
+                        let active = this.file_jobs.iter().any(|task| task.id == job_id);
+                        if active && previous != current {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+                previous = current;
+            }
+        })
+        .detach();
         let clipboard_revision = cx.global::<FileClipboard>().revision;
         self.panes[self.pane_target].browser.action_error = None;
-        if let Some(editor) = &mut self.file_name_editor {
+        let named_job = matches!(kind, JobKind::Create | JobKind::Rename);
+        if named_job && let Some(editor) = &mut self.file_name_editor {
             editor.error = None;
         }
         let pane_id = self.panes[self.pane_target].id;
         let navigation_revision = self.panes[self.pane_target].navigation_revision;
-        let named_job = matches!(kind, JobKind::Create | JobKind::Rename);
-        let work = cx.background_spawn(async move {
+        let executor = cx.background_executor().clone();
+        let app_context = cx.to_async();
+        cx.spawn_in(window, async move |this, cx| {
             tracing::debug!(job_id, ?kind, "开始文件任务");
             let started = std::time::Instant::now();
-            let outcome = job.run();
+            let outcome = match job {
+                FileJob::Trash(paths) => run_trash_with_prompt(paths, &this, cx).await,
+                job => {
+                    let worker_control = control.clone();
+                    executor
+                        .spawn(async move { job.run_with_control(&worker_control) })
+                        .await
+                }
+            };
             let mut errors = outcome
                 .items
                 .iter()
-                .filter_map(|item| item.result.as_ref().err());
+                .filter_map(|item| item.result.as_ref().err())
+                .filter(|error| {
+                    !control.is_cancelled()
+                        && error
+                            .get_ref()
+                            .and_then(|source| source.downcast_ref::<ArchivePasswordError>())
+                            .is_none()
+                });
             if let Some(error) = errors.next() {
                 let failures = 1 + errors.count();
                 tracing::warn!(job_id, ?kind, failures, %error, "文件任务存在失败项");
@@ -764,11 +1163,6 @@ impl App {
                 elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
                 "结束文件任务"
             );
-            outcome
-        });
-        let app_context = cx.to_async();
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await;
             // 窗口关闭后仍需结算任务并释放应用内剪贴板。
             app_context.update(|cx| {
                 cx.global_mut::<FileJobs>().running -= 1;
@@ -778,7 +1172,11 @@ impl App {
                 FileJobs::quit_if_idle(cx);
             });
             let _ = this.update_in(cx, |this, window, cx| {
-                this.file_job = None;
+                this.file_jobs.retain(|task| task.id != job_id);
+                if control.is_cancelled() && (!kind.is_move() || outcome.items.is_empty()) {
+                    cx.notify();
+                    return;
+                }
                 if matches!(
                     kind,
                     JobKind::Transfer {
@@ -800,12 +1198,29 @@ impl App {
                 };
                 this.with_pane(error_target, |this| {
                     let still_here = error_target == pane_id
-                        && this.panes[this.pane_target].navigation_revision == navigation_revision;
+                        && this.pane().active_tab_id() == tab_id
+                        && this.pane().navigation_revision == navigation_revision;
                     let mut failures = outcome.items.iter().filter_map(|item| {
                         let error = item.result.as_ref().err()?;
                         Some((item, error))
                     });
                     if let Some((item, error)) = failures.next() {
+                        if still_here
+                            && this.pane_changes_allowed()
+                            && let Some(source) = &item.source
+                            && let Some(password_error) = error
+                                .get_ref()
+                                .and_then(|source| source.downcast_ref::<ArchivePasswordError>())
+                        {
+                            this.edit_extraction(
+                                source.clone(),
+                                extract_options.unwrap_or_default(),
+                                Some(password_error),
+                                window,
+                                cx,
+                            );
+                            return;
+                        }
                         let failure_count = 1 + failures.count();
                         let path = item.target.as_ref().or(item.source.as_ref());
                         let error = match path {
@@ -833,7 +1248,7 @@ impl App {
                             this.close_file_name(window, cx);
                         }
                         if still_here {
-                            let reveal = if named_job {
+                            let reveal = if named_job || kind.is_archive() {
                                 outcome.items.first().and_then(|item| item.target.clone())
                             } else {
                                 None
@@ -1110,7 +1525,7 @@ impl App {
     ) {
         if let Some(editor) = &self.file_name_editor
             && let NameTarget::Rename(rename) = &editor.target
-            && self.file_job.is_none()
+            && !self.has_regular_file_job()
         {
             let pane = &self.panes[self.active_pane];
             let entry = pane
@@ -1140,9 +1555,11 @@ impl App {
                 ..
             } => "新建文档",
             NameTarget::Rename(_) => "重命名",
+            NameTarget::Compress { .. } => "压缩",
+            NameTarget::Extract { .. } => "解压",
         };
         let renaming = matches!(&editor.target, NameTarget::Rename(_));
-        let running = self.file_job.is_some();
+        let running = self.editor_job_running();
         let theme = cx.theme();
         let danger = theme.danger;
         let input = Input::new(&editor.input)
@@ -1155,7 +1572,7 @@ impl App {
         let panel = popup_surface("file-name-dialog", cx)
             .key_context("FileNameEditor")
             .on_action(cx.listener(|this, _: &CancelFileName, window, cx| {
-                if this.file_job.is_none() {
+                if !this.editor_job_running() {
                     this.close_file_name(window, cx);
                 }
             }))
@@ -1165,7 +1582,140 @@ impl App {
                     .when(!renaming, |panel| {
                         panel.child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                     })
-                    .child(input)
+                    .child(match &editor.target {
+                        NameTarget::Compress {
+                            format, password, ..
+                        } => {
+                            let format = *format;
+                            v_flex()
+                                .gap_3()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(div().flex_1().min_w_0().child(input))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .child(format!(".{}", format.extension())),
+                                        ),
+                                )
+                                .child(
+                                    h_flex().flex_wrap().gap_2().children(
+                                        [
+                                            ("archive-zip", "ZIP", CompressionFormat::Zip),
+                                            (
+                                                "archive-encrypted-zip",
+                                                "加密 ZIP",
+                                                CompressionFormat::EncryptedZip,
+                                            ),
+                                            ("archive-7z", "7z", CompressionFormat::SevenZip),
+                                            (
+                                                "archive-encrypted-7z",
+                                                "加密 7z",
+                                                CompressionFormat::EncryptedSevenZip,
+                                            ),
+                                            ("archive-tar", "TAR", CompressionFormat::Tar),
+                                            ("archive-tar-gz", "TAR.GZ", CompressionFormat::TarGz),
+                                            (
+                                                "archive-tar-bz2",
+                                                "TAR.BZ2",
+                                                CompressionFormat::TarBz2,
+                                            ),
+                                            ("archive-tar-xz", "TAR.XZ", CompressionFormat::TarXz),
+                                            (
+                                                "archive-tar-zst",
+                                                "TAR.ZST",
+                                                CompressionFormat::TarZst,
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(id, label, choice)| {
+                                                Button::new(id)
+                                                    .label(label)
+                                                    .when(format == choice, ButtonVariants::primary)
+                                                    .disabled(running)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.select_compression_format(
+                                                                choice, window, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            },
+                                        ),
+                                    ),
+                                )
+                                .when(format.requires_password(), |panel| {
+                                    panel.child(Input::new(password).disabled(running))
+                                })
+                                .into_any_element()
+                        }
+                        NameTarget::Extract {
+                            source,
+                            password,
+                            always_create_folder,
+                            ..
+                        } => v_flex()
+                            .gap_3()
+                            .child(
+                                div().truncate().child(
+                                    source
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(div().text_sm().child("解压到"))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(div().flex_1().min_w_0().child(input))
+                                            .child(
+                                                Button::new("browse-extract-directory")
+                                                    .label("浏览…")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.choose_extract_destination(
+                                                                window, cx,
+                                                            )
+                                                        },
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().text_sm().child("始终创建同名文件夹"))
+                                    .child(
+                                        Switch::new("extract-create-folder")
+                                            .accessibility_label("始终创建同名文件夹")
+                                            .checked(*always_create_folder)
+                                            .on_change(cx.listener(
+                                                |this, enabled: &bool, _, cx| {
+                                                    if let Some(editor) = &mut this.file_name_editor
+                                                        && let NameTarget::Extract {
+                                                            always_create_folder,
+                                                            ..
+                                                        } = &mut editor.target
+                                                    {
+                                                        *always_create_folder = *enabled;
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(Input::new(password))
+                            .into_any_element(),
+                        _ => input.into_any_element(),
+                    })
                     .when_some(editor.error.clone(), |panel, error| {
                         panel.child(div().text_sm().text_color(danger).child(error))
                     })
@@ -1201,7 +1751,7 @@ impl App {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
-                            if this.file_job.is_none() {
+                            if !this.has_regular_file_job() {
                                 this.close_file_name(window, cx);
                             }
                         }),
@@ -1241,7 +1791,21 @@ impl App {
                     .items_center()
                     .justify_center()
                     .bg(rgba(0x00000040))
-                    .child(panel.w(px(360.)).p_5()),
+                    .child(
+                        panel
+                            .w(px(
+                                if matches!(
+                                    &editor.target,
+                                    NameTarget::Compress { .. } | NameTarget::Extract { .. }
+                                ) {
+                                    420.
+                                } else {
+                                    360.
+                                },
+                            ))
+                            .max_w(relative(0.9))
+                            .p_5(),
+                    ),
             )
         }
     }

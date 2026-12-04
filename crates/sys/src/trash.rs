@@ -73,3 +73,22 @@ pub fn put(path: &Path) -> io::Result<()> {
         )))
     }
 }
+
+/// 彻底删除指定项目。目录会递归删除，符号链接只删除链接本身。
+pub fn delete_permanently(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::delete_permanently(path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// 检查项目及其子目录是否包含挂载点。
+#[cfg(target_os = "linux")]
+pub fn ensure_removable_payload(path: &Path) -> io::Result<()> {
+    linux::ensure_removable_payload(path)
+}

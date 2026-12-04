@@ -32,13 +32,9 @@ impl Trash {
             .ok_or_else(|| io::Error::other("无法定位用户数据目录"))?
             .data_dir()
             .to_owned();
-        let mountpoints = fs::read("/proc/self/mountinfo")?
-            .split(|&b| b == b'\n')
-            .filter_map(mount_path)
-            .collect();
         Ok(Self::discover(
             data,
-            mountpoints,
+            mountpoints()?,
             rustix::process::geteuid().as_raw(),
         ))
     }
@@ -236,15 +232,50 @@ impl Trash {
 
     pub fn remove(&self, path: &Path) -> io::Result<()> {
         let bin = self.bin_for(path)?;
-        if self.mountpoints.iter().any(|mount| mount.starts_with(path)) {
-            return Err(io::Error::other("项目包含挂载点"));
-        }
-        if fs::symlink_metadata(path)?.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
-        }
+        remove_payload(path, &self.mountpoints)?;
         remove_info(bin, path)
+    }
+}
+
+pub(super) fn ensure_removable_payload(path: &Path) -> io::Result<()> {
+    ensure_no_mounts(&resolve_payload_path(path)?, &mountpoints()?)
+}
+
+pub(super) fn delete_permanently(path: &Path) -> io::Result<()> {
+    remove_payload(&resolve_payload_path(path)?, &mountpoints()?)
+}
+
+fn resolve_payload_path(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    Ok(directory.join(name))
+}
+
+fn mountpoints() -> io::Result<Vec<PathBuf>> {
+    Ok(fs::read("/proc/self/mountinfo")?
+        .split(|&byte| byte == b'\n')
+        .filter_map(mount_path)
+        .collect())
+}
+
+fn ensure_no_mounts(path: &Path, mountpoints: &[PathBuf]) -> io::Result<()> {
+    if mountpoints.iter().any(|mount| mount.starts_with(path)) {
+        Err(io::Error::other("项目包含挂载点"))
+    } else {
+        Ok(())
+    }
+}
+
+fn remove_payload(path: &Path, mountpoints: &[PathBuf]) -> io::Result<()> {
+    ensure_no_mounts(path, mountpoints)?;
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     }
 }
 
