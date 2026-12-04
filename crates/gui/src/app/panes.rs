@@ -218,6 +218,7 @@ impl App {
         self.file_name_editor.is_none()
             && self.file_properties.is_none()
             && self.trash_confirmation.is_none()
+            && self.trash_failure_prompt.is_none()
             && self.tag_editor.is_none()
             && self.bookmark_rename.is_none()
             && self.bookmark_properties.is_none()

@@ -3,6 +3,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+
+use archive::JobControl;
 use std::{fs, io};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,12 +83,76 @@ pub fn transfer(
     )
 }
 
+/// 一个移动项目在总进度中的区间。
+#[derive(Clone, Copy)]
+pub(crate) struct MoveProgress<'a> {
+    control: &'a JobControl,
+    offset: u64,
+}
+
+impl<'a> MoveProgress<'a> {
+    const UNITS_PER_ITEM: u64 = 1_000;
+
+    pub(crate) fn prepare(control: &JobControl, count: usize) {
+        control.set_total((count as u64).saturating_mul(Self::UNITS_PER_ITEM));
+    }
+
+    pub(crate) fn new(control: &'a JobControl, index: usize) -> Self {
+        Self {
+            control,
+            offset: (index as u64).saturating_mul(Self::UNITS_PER_ITEM),
+        }
+    }
+
+    pub(crate) fn finish(self) {
+        self.control
+            .set_completed(self.offset.saturating_add(Self::UNITS_PER_ITEM));
+    }
+
+    fn check_cancelled(self) -> io::Result<()> {
+        if self.control.is_cancelled() {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn copied(self, bytes: u64, total: u64) {
+        if total != 0 {
+            let units = (u128::from(bytes) * u128::from(Self::UNITS_PER_ITEM) / u128::from(total))
+                .min(u128::from(Self::UNITS_PER_ITEM - 1));
+            let units = u64::try_from(units).unwrap_or(Self::UNITS_PER_ITEM - 1);
+            self.control
+                .set_completed(self.offset.saturating_add(units));
+        }
+    }
+}
+
 pub(crate) fn transfer_named(
     source: &Path,
     directory: &Path,
     name: &OsStr,
     mode: TransferMode,
     duplicate_on_same_directory_paste: bool,
+) -> io::Result<Option<PathBuf>> {
+    transfer_with_progress(
+        source,
+        directory,
+        name,
+        mode,
+        duplicate_on_same_directory_paste,
+        None,
+    )
+}
+
+pub(crate) fn transfer_with_progress(
+    source: &Path,
+    directory: &Path,
+    name: &OsStr,
+    mode: TransferMode,
+    duplicate_on_same_directory_paste: bool,
+    progress: Option<MoveProgress<'_>>,
 ) -> io::Result<Option<PathBuf>> {
     if Path::new(name).file_name() != Some(name) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -106,17 +172,32 @@ pub(crate) fn transfer_named(
     let same_directory = source_parent.canonicalize()? == resolved_directory;
     let target = resolved_directory.join(name);
     if mode == TransferMode::Move {
+        if let Some(progress) = progress {
+            progress.check_cancelled()?;
+        }
         if same_directory {
             return Ok(Some(directory.join(name)));
         }
         match rename_without_replace(source, &target) {
-            // 由系统工具处理跨设备移动，并在并发出现同名项时拒绝覆盖。
-            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => run(Command::new("mv")
-                .args(["-T", "--update=none-fail", "--"])
-                .arg(source)
-                .arg(target)),
-            result => result,
-        }?;
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::CrossesDevices
+                        | io::ErrorKind::Unsupported
+                        | io::ErrorKind::InvalidInput
+                ) && let Some(progress) = progress =>
+            {
+                return move_by_copying(source, directory, name, progress).map(Some);
+            }
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                run(Command::new("mv")
+                    .args(["-T", "--update=none-fail", "--"])
+                    .arg(source)
+                    .arg(target))?;
+            }
+            Err(error) => return Err(error),
+        }
         return Ok(Some(directory.join(name)));
     }
     if same_directory && !duplicate_on_same_directory_paste {
@@ -154,6 +235,130 @@ pub(crate) fn transfer_named(
             Err(error) => return Err(error),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_move_source(
+    root: &Path,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<(std::collections::HashMap<PathBuf, vfs::FileIdentity>, u64)> {
+    let mut pending = vec![root.to_owned()];
+    let mut entries = std::collections::HashMap::new();
+    let mut total = 0u64;
+    while let Some(path) = pending.pop() {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let metadata = path.symlink_metadata()?;
+        if metadata.is_dir() {
+            for child in fs::read_dir(&path)? {
+                if cancelled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                pending.push(child?.path());
+            }
+        } else if metadata.is_file() {
+            total = total.saturating_add(metadata.len());
+        }
+        let identity = vfs::FileIdentity::read(&path)?;
+        entries.insert(path, identity);
+    }
+    Ok((entries, total))
+}
+
+#[cfg(target_os = "linux")]
+fn move_by_copying(
+    source: &Path,
+    destination: &Path,
+    name: &OsStr,
+    progress: MoveProgress<'_>,
+) -> io::Result<PathBuf> {
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::Duration;
+
+    use vfs::OutputDirectory;
+
+    let source = std::path::absolute(source)?;
+    sys::trash::ensure_removable_payload(&source)?;
+    match destination.join(name).symlink_metadata() {
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let (original, size) = snapshot_move_source(&source, || progress.control.is_cancelled())?;
+    progress.check_cancelled()?;
+    let destination = OutputDirectory::open(destination)?;
+    let staging = destination.temporary(".ktfm-move-")?;
+    let staged = staging.path().join("output");
+    let mut stderr = tempfile::tempfile()?;
+    let mut child = Command::new("cp")
+        .current_dir(staging.path())
+        .args(["-a", "-T", "--"])
+        .arg(&source)
+        .arg("output")
+        .stderr(Stdio::from(stderr.try_clone()?))
+        .spawn()?;
+    let process_io = PathBuf::from(format!("/proc/{}/io", child.id()));
+    let status = loop {
+        if let Err(cancelled) = progress.check_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+        if let Ok(output) = fs::read_to_string(&process_io)
+            && let Some(bytes) = output.lines().find_map(|line| line.strip_prefix("wchar: "))
+            && let Ok(bytes) = bytes.parse()
+        {
+            progress.copied(bytes, size);
+        }
+        thread::sleep(Duration::from_millis(40));
+    };
+    if !status.success() {
+        use std::io::{Read, Seek, SeekFrom};
+        stderr.seek(SeekFrom::Start(0))?;
+        let mut detail = Vec::new();
+        stderr.take(64 * 1024).read_to_end(&mut detail)?;
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&detail).trim().to_owned(),
+        ));
+    }
+
+    // 发布之前始终保留源项目，取消只会清理临时副本。
+    progress.check_cancelled()?;
+    if snapshot_move_source(&source, || progress.control.is_cancelled())?.0 != original {
+        return Err(io::Error::other("源项目或其内容在移动期间发生变化"));
+    }
+    progress.check_cancelled()?;
+    let target = destination.publish_exact(&staged, name)?;
+    // 发布后完成源清理，即使此时取消也保留完整目标项目。
+    let remove_source = || {
+        if snapshot_move_source(&source, || false)?.0 != original {
+            return Err(io::Error::other("源项目或其内容已变化"));
+        }
+        sys::trash::delete_permanently(&source)
+    };
+    remove_source().map_err(|error| {
+        io::Error::other(format!(
+            "已复制到 {}，无法移除源项目：{error}",
+            target.display()
+        ))
+    })?;
+    Ok(target)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn move_by_copying(_: &Path, _: &Path, _: &OsStr, _: MoveProgress<'_>) -> io::Result<PathBuf> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(target_os = "linux")]
@@ -224,6 +429,34 @@ fn run(command: &mut Command) -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_moves_preserve_contents_and_refuse_to_replace_targets() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination)?;
+        let source = root.path().join("source");
+        fs::create_dir(&source)?;
+        fs::write(source.join("payload"), "要移动的内容")?;
+        std::os::unix::fs::symlink("payload", source.join("link"))?;
+        let existing = destination.join("existing");
+        fs::write(&existing, "已有内容")?;
+        let control = JobControl::default();
+        let progress = MoveProgress::new(&control, 0);
+        assert_eq!(
+            move_by_copying(&source, &destination, OsStr::new("existing"), progress)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(existing)?, "已有内容");
+        let moved = move_by_copying(&source, &destination, OsStr::new("moved"), progress)?;
+        assert!(!source.exists());
+        assert_eq!(fs::read_to_string(moved.join("payload"))?, "要移动的内容");
+        assert_eq!(fs::read_link(moved.join("link"))?, Path::new("payload"));
+        assert_eq!(fs::read_dir(destination)?.count(), 2);
+        Ok(())
+    }
 
     #[test]
     fn in_place_copy_with_a_long_utf8_name_fits_the_directory_limit() -> io::Result<()> {

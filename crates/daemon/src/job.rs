@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::files;
-use crate::files::{CreateKind, TransferMode};
+use crate::files::{CreateKind, MoveProgress, TransferMode};
 use sys::trash::Trash;
 use vfs::FileIdentity;
+use zeroize::Zeroizing;
 
 // 回收站的载荷和元数据分开保存，避免本进程的并发任务操作同一个条目。
 static TRASH_JOBS: Mutex<()> = Mutex::new(());
@@ -18,6 +19,45 @@ pub struct TrashTransferSource {
     pub path: PathBuf,
     pub name: OsString,
     pub identity: Option<FileIdentity>,
+}
+
+/// 放入回收站失败的项目，保存操作前的身份以便确认后删除。
+pub struct TrashFailure {
+    pub path: PathBuf,
+    pub error: io::Error,
+    identity: Option<FileIdentity>,
+}
+
+impl TrashFailure {
+    /// 尝试移到回收站，失败时保留原始错误和项目身份。
+    pub fn attempt(path: PathBuf) -> Result<PathBuf, Self> {
+        let _guard = TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+        let identity = FileIdentity::read(&path).ok();
+        match sys::trash::put(&path) {
+            Ok(()) => Ok(path),
+            Err(error) => Err(Self {
+                path,
+                error,
+                identity,
+            }),
+        }
+    }
+
+    /// 只在用户确认后执行，拒绝删除等待确认期间被替换的项目。
+    pub fn delete(self) -> ItemResult {
+        let _guard = TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = FileIdentity::read(&self.path).and_then(|identity| {
+            if Some(identity) != self.identity {
+                return Err(io::Error::other("项目已变化，请重新选中后再删除"));
+            }
+            sys::trash::delete_permanently(&self.path)
+        });
+        ItemResult {
+            source: Some(self.path),
+            target: None,
+            result,
+        }
+    }
 }
 
 /// 可交给后台工作线程执行的文件操作。
@@ -36,6 +76,17 @@ pub enum FileJob {
         mode: TransferMode,
         duplicate_on_same_directory_paste: bool,
     },
+    ExtractArchive {
+        source: PathBuf,
+        options: archive::ExtractOptions,
+        password: Option<Zeroizing<String>>,
+    },
+    Compress {
+        sources: Vec<PathBuf>,
+        name: OsString,
+        format: archive::CompressionFormat,
+        password: Option<Zeroizing<String>>,
+    },
     Trash(Vec<PathBuf>),
     TransferFromTrash {
         sources: Arc<[TrashTransferSource]>,
@@ -53,11 +104,37 @@ pub enum JobKind {
     Create,
     Rename,
     Transfer { mode: TransferMode },
+    ExtractArchive,
+    Compress,
     Trash,
     TransferFromTrash { mode: TransferMode },
     RestoreTrash,
     DeleteFromTrash,
     EmptyTrash,
+}
+
+impl JobKind {
+    #[must_use]
+    pub fn can_cancel(self) -> bool {
+        self.is_archive() || self.is_move()
+    }
+
+    #[must_use]
+    pub fn is_move(self) -> bool {
+        matches!(
+            self,
+            Self::Transfer {
+                mode: TransferMode::Move
+            } | Self::TransferFromTrash {
+                mode: TransferMode::Move
+            }
+        )
+    }
+
+    #[must_use]
+    pub fn is_archive(self) -> bool {
+        matches!(self, Self::ExtractArchive | Self::Compress)
+    }
 }
 
 /// 单个项目的路径及执行结果。批量任务允许部分成功。
@@ -81,6 +158,8 @@ impl FileJob {
             Self::Create { .. } => JobKind::Create,
             Self::Rename { .. } => JobKind::Rename,
             Self::Transfer { mode, .. } => JobKind::Transfer { mode: *mode },
+            Self::ExtractArchive { .. } => JobKind::ExtractArchive,
+            Self::Compress { .. } => JobKind::Compress,
             Self::Trash(_) => JobKind::Trash,
             Self::TransferFromTrash { mode, .. } => JobKind::TransferFromTrash { mode: *mode },
             Self::RestoreTrash(_) => JobKind::RestoreTrash,
@@ -92,6 +171,12 @@ impl FileJob {
     /// 同步执行任务，并继续处理部分失败的批量任务。
     #[must_use = "应检查逐项结果，文件任务可能部分失败"]
     pub fn run(self) -> JobResult {
+        self.run_with_control(&archive::JobControl::default())
+    }
+
+    /// 执行任务，支持的操作在读写检查点响应取消。
+    #[must_use = "应检查逐项结果，文件任务可能部分失败"]
+    pub fn run_with_control(self, control: &archive::JobControl) -> JobResult {
         let kind = self.kind();
         let _trash_guard = matches!(
             kind,
@@ -118,28 +203,76 @@ impl FileJob {
                 directory,
                 mode,
                 duplicate_on_same_directory_paste,
-            } => sources
-                .iter()
-                .map(|source| {
-                    let (result, target) = match files::transfer(
-                        source,
-                        &directory,
-                        mode,
-                        duplicate_on_same_directory_paste,
-                    ) {
-                        Ok(target) => (Ok(()), target),
-                        Err(error) => (
-                            Err(error),
-                            source.file_name().map(|name| directory.join(name)),
-                        ),
-                    };
-                    ItemResult {
-                        result,
-                        source: Some(source.clone()),
-                        target,
-                    }
-                })
-                .collect(),
+            } => transfer_items(&sources, mode, control, |source, progress| {
+                let result = source
+                    .file_name()
+                    .ok_or(io::ErrorKind::InvalidInput.into())
+                    .and_then(|name| {
+                        files::transfer_with_progress(
+                            source,
+                            &directory,
+                            name,
+                            mode,
+                            duplicate_on_same_directory_paste,
+                            progress,
+                        )
+                    });
+                let (result, target) = match result {
+                    Ok(target) => (Ok(()), target),
+                    Err(error) => (
+                        Err(error),
+                        source.file_name().map(|name| directory.join(name)),
+                    ),
+                };
+                ItemResult {
+                    result,
+                    source: Some(source.clone()),
+                    target,
+                }
+            }),
+            Self::ExtractArchive {
+                source,
+                options,
+                password,
+            } => {
+                let (target, result) = match archive::extract_to(
+                    &source,
+                    &options,
+                    password.as_ref().map(|value| value.as_str()),
+                    control,
+                ) {
+                    Ok(target) => (Some(target), Ok(())),
+                    Err(error) => (None, Err(error)),
+                };
+                vec![ItemResult {
+                    source: Some(source),
+                    target,
+                    result,
+                }]
+            }
+            Self::Compress {
+                sources,
+                name,
+                format,
+                password,
+            } => match archive::compress_controlled(
+                &sources,
+                &name,
+                format,
+                password.as_ref().map(|value| value.as_str()),
+                control,
+            ) {
+                Ok(target) => vec![ItemResult {
+                    source: None,
+                    target: Some(target),
+                    result: Ok(()),
+                }],
+                Err(error) => vec![ItemResult {
+                    source: sources.into_iter().next(),
+                    target: None,
+                    result: Err(error),
+                }],
+            },
             Self::Trash(paths) => paths
                 .into_iter()
                 .map(|path| ItemResult {
@@ -154,24 +287,19 @@ impl FileJob {
                 mode,
             } => {
                 let trash = Trash::open().and_then(|trash| Ok((trash, directory.canonicalize()?)));
-                sources
-                    .iter()
-                    .map(|source| {
-                        let (target, result) = match &trash {
-                            Ok((trash, directory)) => {
-                                transfer_from_trash(trash, source, directory, mode)
-                            }
-                            Err(error) => {
-                                (None, Err(io::Error::new(error.kind(), error.to_string())))
-                            }
-                        };
-                        ItemResult {
-                            source: Some(source.path.clone()),
-                            target,
-                            result,
+                transfer_items(&sources, mode, control, |source, progress| {
+                    let (target, result) = match &trash {
+                        Ok((trash, directory)) => {
+                            transfer_from_trash(trash, source, directory, mode, progress)
                         }
-                    })
-                    .collect()
+                        Err(error) => (None, Err(io::Error::new(error.kind(), error.to_string()))),
+                    };
+                    ItemResult {
+                        source: Some(source.path.clone()),
+                        target,
+                        result,
+                    }
+                })
             }
             Self::RestoreTrash(paths) => {
                 run_trash_job(Some(paths), |trash, path| trash.restore(path).map(Some))
@@ -187,18 +315,60 @@ impl FileJob {
     }
 }
 
+fn transfer_items<T>(
+    sources: &[T],
+    mode: TransferMode,
+    control: &archive::JobControl,
+    mut transfer: impl FnMut(&T, Option<MoveProgress<'_>>) -> ItemResult,
+) -> Vec<ItemResult> {
+    let moving = mode == TransferMode::Move;
+    if moving {
+        MoveProgress::prepare(control, sources.len());
+    }
+    let mut items = Vec::with_capacity(sources.len());
+    for (index, source) in sources.iter().enumerate() {
+        if moving && control.is_cancelled() {
+            break;
+        }
+        let progress = moving.then(|| MoveProgress::new(control, index));
+        let result = transfer(source, progress);
+        if moving
+            && control.is_cancelled()
+            && result
+                .result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+        {
+            break;
+        }
+        if let Some(progress) = progress {
+            progress.finish();
+        }
+        items.push(result);
+    }
+    items
+}
+
 fn transfer_from_trash(
     trash: &Trash,
     source: &TrashTransferSource,
     directory: &Path,
     mode: TransferMode,
+    progress: Option<MoveProgress<'_>>,
 ) -> (Option<PathBuf>, io::Result<()>) {
     let transfer = || {
         let top_level = trash.validate_export(&source.path, directory)?;
         if Some(FileIdentity::read(&source.path)?) != source.identity {
             return Err(io::Error::other("回收站项目已变化，请重新选中后再试"));
         }
-        let target = files::transfer_named(&source.path, directory, &source.name, mode, false)?;
+        let target = files::transfer_with_progress(
+            &source.path,
+            directory,
+            &source.name,
+            mode,
+            false,
+            progress,
+        )?;
         let result = if target.is_some() && top_level && mode == TransferMode::Move {
             trash.finish_export(&source.path).map_err(|error| {
                 io::Error::other(format!("项目已移出，无法清理回收站记录：{error}"))
@@ -268,6 +438,60 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn cancelling_a_move_stops_before_the_next_item_and_records_completed_items() {
+        let control = archive::JobControl::default();
+        let entries = ["first", "second"];
+        let items = transfer_items(&entries, TransferMode::Move, &control, |source, _| {
+            control.cancel();
+            ItemResult {
+                source: Some(PathBuf::from(source)),
+                target: None,
+                result: Ok(()),
+            }
+        });
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source.as_deref(), Some(Path::new("first")));
+        assert_eq!(control.progress(), Some((1_000, 2_000)));
+    }
+
+    #[test]
+    fn trash_failure_can_delete_a_directory_without_following_links() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join("failed");
+        let outside = root.path().join("keep");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(&outside, "保留")?;
+        std::fs::write(folder.join("child"), "删除")?;
+        std::os::unix::fs::symlink(&outside, folder.join("link"))?;
+        let attempt = TrashFailure {
+            identity: Some(FileIdentity::read(&folder)?),
+            path: folder.clone(),
+            error: io::ErrorKind::Unsupported.into(),
+        };
+        attempt.delete().result?;
+        assert!(!folder.exists());
+        assert_eq!(std::fs::read_to_string(outside)?, "保留");
+        Ok(())
+    }
+
+    #[test]
+    fn trash_failure_cannot_delete_a_replacement_created_while_waiting() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("failed");
+        std::fs::write(&path, "原文件")?;
+        let attempt = TrashFailure {
+            identity: Some(FileIdentity::read(&path)?),
+            path: path.clone(),
+            error: io::ErrorKind::Unsupported.into(),
+        };
+        std::fs::rename(&path, root.path().join("original"))?;
+        std::fs::write(&path, "替换文件")?;
+        assert!(attempt.delete().result.is_err());
+        assert_eq!(std::fs::read_to_string(path)?, "替换文件");
+        Ok(())
+    }
 
     #[test]
     fn trash_transfer_keeps_metadata_until_a_move_succeeds() -> io::Result<()> {

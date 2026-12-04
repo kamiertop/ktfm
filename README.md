@@ -28,6 +28,8 @@
 
 「打开方式」通过 GIO 查询并启动桌面应用。构建时需要安装 GIO 开发文件，并确保 `pkg-config --modversion gio-2.0` 能找到它。
 
+解压功能使用 libarchive，构建时需要安装对应的开发包（例如 Fedora 的 `libarchive-devel` 或 Debian 的 `libarchive-dev`）。默认双击压缩包时就地解压，可在「偏好设置 → 操作行为」改为用默认应用打开。
+
 优先考虑运行性能时，使用 `cargo build -p gui --profile fast`，产物位于 `target/fast/gui`。此配置启用全程序 LTO 和单编译单元优化，关闭调试信息并移除可裁剪的符号。
 
 ## 自定义文件图标

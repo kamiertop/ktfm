@@ -4,8 +4,16 @@ version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
 
-# 继承根 Cargo.toml 的 [workspace.lints]。
+
 [lints]
 workspace = true
 
 [dependencies]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rustix.workspace = true
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "aes256"] }
+tempfile = "3.27"
+vfs = { path = "../vfs" }
+zeroize = "1.9"

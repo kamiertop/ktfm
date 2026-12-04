@@ -17,7 +17,9 @@ use settings::config::workspace::Workspace;
 
 use super::bookmarks::{BookmarkProperties, BookmarkRename};
 use super::browser::{FileSelectionDirection, RecentDirectories};
-use super::file_operations::{FileAction, FileClipboard, FileJobs, FileNameEditor, FileProperties};
+use super::file_operations::{
+    FileAction, FileClipboard, FileJobs, FileNameEditor, FileProperties, RunningFileJob,
+};
 use super::io_queue::IoQueue;
 use super::keymap;
 use super::keymap::{
@@ -29,7 +31,7 @@ use super::preferences::{ActivePreferences, Preferences};
 use super::tabs::{BrowserTab, restore_tabs};
 use super::tags::{TagEditor, TagState};
 use super::thumbnails::Thumbnails;
-use super::trash::TrashConfirmation;
+use super::trash::{TrashConfirmation, TrashFailurePrompt};
 use super::volumes::{SharedStorage, StorageDevices, VolumeUnlock, VolumeUnmounted};
 use super::window_geometry::{self, GeometrySaver};
 use super::workspace::WorkspaceWriter;
@@ -50,10 +52,11 @@ pub struct App {
     pub(super) active_pane: usize,
     pub(super) pane_layout: PaneLayout,
     pub(super) focus: FocusHandle,
-    pub(super) file_job: Option<daemon::job::JobKind>,
+    pub(super) file_jobs: Vec<RunningFileJob>,
     pub(super) file_name_editor: Option<FileNameEditor>,
     pub(super) file_properties: Option<FileProperties>,
     pub(super) trash_confirmation: Option<TrashConfirmation>,
+    pub(super) trash_failure_prompt: Option<TrashFailurePrompt>,
     #[cfg(target_os = "linux")]
     pub(super) open_with: Option<super::open_with::OpenWith>,
     pub(super) bookmarks: Entity<Bookmarks>,
@@ -252,10 +255,11 @@ impl App {
         );
         let mut app = Self {
             focus,
-            file_job: None,
+            file_jobs: Vec::new(),
             file_name_editor: None,
             file_properties: None,
             trash_confirmation: None,
+            trash_failure_prompt: None,
             #[cfg(target_os = "linux")]
             open_with: None,
             panes: vec![pane],
@@ -533,5 +537,6 @@ impl Render for App {
             .children(open_with)
             .children(self.tag_editor_dialog(cx))
             .children(self.volume_unlock_dialog(cx))
+            .children(self.trash_failure_dialog(cx))
     }
 }

@@ -1045,12 +1045,9 @@ impl App {
             cx.notify();
             return;
         }
-        let activation = cx
-            .global::<super::preferences::ActivePreferences>()
-            .0
-            .general
-            .activation_policy;
-        let clicks = match activation {
+        let preferences = &cx.global::<super::preferences::ActivePreferences>().0;
+        let extract_archives = preferences.operations.extract_archives_on_activation;
+        let clicks = match preferences.general.activation_policy {
             settings::config::general::ActivationPolicy::Single => 1,
             settings::config::general::ActivationPolicy::Double => 2,
         };
@@ -1066,6 +1063,22 @@ impl App {
             return;
         }
 
+        if extract_archives
+            && kind == EntryKind::File
+            && !self.in_trash()
+            && archive::format::CompressKind::for_path(&path).is_supported()
+        {
+            self.run_file_job(
+                daemon::job::FileJob::ExtractArchive {
+                    source: path,
+                    options: archive::ExtractOptions::default(),
+                    password: None,
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         self.open_file_target(path, kind, window, cx);
     }
 

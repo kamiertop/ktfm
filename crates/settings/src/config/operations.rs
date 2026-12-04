@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[serde(default)]
+// 各开关独立生效，分别持久化。
+#[allow(clippy::struct_excessive_bools)]
 pub struct OperationsConfig {
     /// 按下Delete键时的删除模式
     pub delete_mode: DeleteMode,
@@ -15,6 +17,9 @@ pub struct OperationsConfig {
 
     /// 复制回原目录时创建副本，关闭后跳过该项目。
     pub duplicate_on_same_directory_paste: bool,
+
+    /// 点击打开受支持的压缩包时，就地解压。
+    pub extract_archives_on_activation: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
@@ -35,6 +40,7 @@ impl Default for OperationsConfig {
             confirm_permanent_delete: true,
             confirm_empty_trash: true,
             duplicate_on_same_directory_paste: true,
+            extract_archives_on_activation: true,
         }
     }
 }
@@ -42,6 +48,15 @@ impl Default for OperationsConfig {
 #[cfg(test)]
 mod tests {
     use super::OperationsConfig;
+
+    #[test]
+    fn archive_activation_defaults_to_extraction() {
+        let old: OperationsConfig = toml::from_str("confirm_empty_trash = false").unwrap();
+        assert!(old.extract_archives_on_activation);
+        let disabled: OperationsConfig =
+            toml::from_str("extract_archives_on_activation = false").unwrap();
+        assert!(!disabled.extract_archives_on_activation);
+    }
 
     #[test]
     fn same_directory_paste_defaults_to_creating_a_duplicate() {

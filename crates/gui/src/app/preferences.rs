@@ -102,6 +102,7 @@ struct PreferenceValues {
     middle_click_folder: FolderMiddleClickAction,
     blank_double_click: BlankDoubleClickAction,
     duplicate_on_same_directory_paste: bool,
+    extract_archives_on_activation: bool,
 }
 
 impl From<&AppConfig> for PreferenceValues {
@@ -117,6 +118,7 @@ impl From<&AppConfig> for PreferenceValues {
             middle_click_folder: config.actions.middle_click_folder,
             blank_double_click: config.actions.blank_double_click,
             duplicate_on_same_directory_paste: config.operations.duplicate_on_same_directory_paste,
+            extract_archives_on_activation: config.operations.extract_archives_on_activation,
         }
     }
 }
@@ -194,6 +196,9 @@ impl PreferenceValues {
         }
         if self.middle_click_tab != baseline.middle_click_tab {
             config.actions.middle_click_tab = self.middle_click_tab;
+        }
+        if self.extract_archives_on_activation != baseline.extract_archives_on_activation {
+            config.operations.extract_archives_on_activation = self.extract_archives_on_activation;
         }
         if self.duplicate_on_same_directory_paste != baseline.duplicate_on_same_directory_paste {
             config.operations.duplicate_on_same_directory_paste =
@@ -659,6 +664,36 @@ impl Preferences {
     fn behavior_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .gap_3()
+            .when(cfg!(target_os = "linux"), |page| {
+                let label = "点击打开压缩包时";
+                page.child(preference_row(
+                    label,
+                    preference_segments(
+                        cx,
+                        [
+                            ("archive-activate-extract", "就地解压", true),
+                            ("archive-activate-open", "用默认应用打开", false),
+                        ]
+                        .into_iter()
+                        .map(|(id, title, extract)| {
+                            preference_choice(
+                                id,
+                                title,
+                                self.draft.extract_archives_on_activation == extract,
+                                cx,
+                            )
+                            .disabled(self.busy())
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.change(window, cx, |draft| {
+                                        draft.extract_archives_on_activation = extract;
+                                    });
+                                },
+                            ))
+                        }),
+                    ),
+                ))
+            })
             .child(preference_row(
                 "复制后粘贴回原目录",
                 preference_segments(

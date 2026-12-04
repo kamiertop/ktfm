@@ -13,3 +13,8 @@ pub use local::{
 
 mod watch;
 pub use watch::{DirectoryChanges, DirectoryWatch, hidden_under};
+
+#[cfg(target_os = "linux")]
+mod staging;
+#[cfg(target_os = "linux")]
+pub use staging::OutputDirectory;
