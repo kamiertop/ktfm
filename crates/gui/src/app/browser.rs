@@ -334,6 +334,7 @@ pub(super) struct Browser {
     pub(super) reveal_path: Option<PathBuf>,
     pub(super) reveal_row: Option<usize>,
     pub(super) scroll: UniformListScrollHandle,
+    pub(super) wheel_scroll: Option<super::file_area::WheelScroll>,
     pub(super) scroll_layout: Option<(usize, Pixels)>,
     pub(super) grid_scroll: ListState,
     pub(super) grid_bindings: GridBindings,
@@ -496,6 +497,7 @@ impl Browser {
     }
 
     pub(super) fn suspend(&mut self) {
+        self.wheel_scroll = None;
         self.selection_drag = None;
         self.selection_hitboxes.borrow_mut().clear();
         self.stop_child_counts();
@@ -977,6 +979,7 @@ impl Browser {
     }
 
     pub(super) fn reset_grid_scroll(&mut self) {
+        self.wheel_scroll = None;
         self.grid_scroll.reset(0);
         self.grid_bindings = GridBindings::default();
         self.grid_layout = None;
@@ -1002,6 +1005,7 @@ impl Browser {
             reveal_path: None,
             reveal_row: None,
             scroll: UniformListScrollHandle::new(),
+            wheel_scroll: None,
             scroll_layout: None,
             grid_scroll: ListState::new(0, ListAlignment::Top, Pixels::ZERO),
             grid_bindings: GridBindings::default(),
