@@ -15,6 +15,11 @@ pub(super) struct Selection {
     pub(super) range_end: Option<PathBuf>,
 }
 
+pub(in crate::app) struct DeletionSelection {
+    position: usize,
+    revision: u64,
+}
+
 pub(in crate::app) type SelectionHitboxes = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
 
 pub(super) struct SelectionDrag {
@@ -63,6 +68,66 @@ impl FileSelectionDirection {
 }
 
 impl Browser {
+    pub(in crate::app) fn capture_deletion_selection(
+        &self,
+        paths: &[PathBuf],
+    ) -> Option<DeletionSelection> {
+        let paths: HashSet<_> = paths.iter().collect();
+        let position = self.visible.iter().position(|&index| {
+            self.entry(index)
+                .is_some_and(|entry| paths.contains(&entry.path) && self.is_selected(&entry.path))
+        })?;
+        Some(DeletionSelection {
+            position,
+            revision: self.selection_revision,
+        })
+    }
+
+    pub(super) fn restore_deletion_selection(&mut self) {
+        // 筛选任务也会恢复选区，删除后的定位要等目录读取完成。
+        if self.read_task.is_some() || self.filtering != super::FilterPhase::Idle {
+            return;
+        }
+        let Some(deletion) = self.deletion_selection.take() else {
+            return;
+        };
+        if deletion.revision != self.selection_revision {
+            return;
+        }
+        if !self.selection.paths.is_empty() {
+            if self
+                .selection
+                .anchor
+                .as_ref()
+                .is_none_or(|path| !self.is_selected(path))
+            {
+                self.selection.anchor = self
+                    .visible
+                    .iter()
+                    .filter_map(|&index| self.entry(index))
+                    .find(|entry| self.is_selected(&entry.path))
+                    .map(|entry| entry.path.clone());
+                self.selection.range_end = None;
+            }
+            return;
+        }
+        // 优先选中补到首个删除位置的条目，列表末尾则往前找。
+        let rows = self.visible.iter().copied().enumerate();
+        let target = rows
+            .clone()
+            .skip(deletion.position)
+            .chain(rows.take(deletion.position).rev())
+            .find(|&(_, index)| {
+                self.entry(index)
+                    .is_some_and(|entry| entry.kind != EntryKind::Missing)
+            });
+        if let Some((position, index)) = target {
+            self.select_entry(index, Modifiers::default());
+            self.restore_row = None;
+            self.reveal_row = Some(position);
+        }
+    }
+
     pub(in crate::app) fn selection_len(&self) -> usize {
         self.selection.paths.len()
     }
@@ -96,6 +161,7 @@ impl Browser {
     }
 
     pub(in crate::app) fn clear_selection(&mut self) {
+        self.selection_revision += 1;
         self.selection = Selection::default();
         self.reveal_path = None;
         self.reveal_row = None;
@@ -141,6 +207,7 @@ impl Browser {
         if drag.bounds.is_none() && (right - left).max(bottom - top) < px(4.) {
             return false;
         }
+        self.selection_revision += 1;
         let bounds = Bounds::from_corners(
             point(left, top),
             point(right.max(left + px(1.)), bottom.max(top + px(1.))),
@@ -204,6 +271,7 @@ impl Browser {
         let Some(path) = self.entry(index).map(|entry| entry.path.clone()) else {
             return;
         };
+        self.selection_revision += 1;
         self.tab_restore = None;
         self.reveal_path = None;
         self.reveal_row = None;
@@ -350,8 +418,89 @@ mod tests {
     use vfs::{Directory, Entry, EntryKind};
 
     use super::super::tests::{browser_with_entries, selected_names};
-    use super::super::{DirectoryState, ScrollAnchor};
+    use super::super::{Browser, DirectoryState, ScrollAnchor};
     use super::FileSelectionDirection;
+
+    fn refresh_entries(browser: &mut Browser, remaining: &[usize]) {
+        let entries = remaining
+            .iter()
+            .map(|&index| browser.entry(index).unwrap().clone())
+            .collect();
+        let snapshot = DirectorySnapshot::new(Directory {
+            entries,
+            read_errors: 0,
+        });
+        browser.replace_snapshot(snapshot.into(), (0..remaining.len()).collect(), None);
+    }
+
+    #[test]
+    fn deletion_selects_at_the_first_removed_visible_row_or_the_last_survivor() {
+        for (removed, remaining, expected) in [
+            (&[5][..], &[8, 2, 0][..], Some(("8", 0))),
+            (&[8][..], &[5, 2, 0][..], Some(("2", 1))),
+            (&[0][..], &[5, 8, 2][..], Some(("2", 2))),
+            (&[8, 0][..], &[5, 2][..], Some(("2", 1))),
+            (&[5, 8, 2, 0][..], &[][..], None),
+        ] {
+            let mut browser = browser_with_entries();
+            browser.visible = vec![5, 8, 2, 0];
+            for &index in removed {
+                browser.select_entry(
+                    index,
+                    Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            let paths = removed
+                .iter()
+                .map(|index| format!("/{index}").into())
+                .collect::<Vec<_>>();
+            browser.deletion_selection = browser.capture_deletion_selection(&paths);
+            refresh_entries(&mut browser, remaining);
+
+            assert_eq!(
+                selected_names(&browser),
+                expected.map_or_else(Vec::new, |(name, _)| vec![name])
+            );
+            assert_eq!(browser.reveal_row, expected.map(|(_, row)| row));
+        }
+    }
+
+    #[test]
+    fn deletion_keeps_the_selected_items_that_survive() {
+        let mut browser = browser_with_entries();
+        browser.select_all();
+        browser.deletion_selection = browser.capture_deletion_selection(&["/0".into()]);
+        refresh_entries(&mut browser, &[2, 5, 8]);
+
+        assert_eq!(selected_names(&browser), ["2", "5", "8"]);
+        assert_eq!(browser.selection.anchor.as_deref(), Some(Path::new("/2")));
+        assert_eq!(browser.reveal_row, None);
+    }
+
+    #[test]
+    fn deletion_completion_handles_an_earlier_watch_refresh_and_respects_new_input() {
+        for clear in [false, true] {
+            let mut browser = browser_with_entries();
+            browser.select_entry(2, Modifiers::default());
+            let deletion = browser.capture_deletion_selection(&["/2".into()]);
+            refresh_entries(&mut browser, &[0, 5, 8]);
+            assert_eq!(browser.selection_len(), 0);
+
+            if clear {
+                browser.clear_selection();
+            }
+            browser.deletion_selection = deletion;
+            browser.restore_snapshot_position();
+
+            assert_eq!(
+                selected_names(&browser),
+                if clear { &[][..] } else { &["5"][..] }
+            );
+        }
+    }
 
     #[test]
     fn arrow_selection_follows_visible_order_and_reveals_the_target() {

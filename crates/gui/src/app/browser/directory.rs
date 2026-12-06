@@ -755,7 +755,7 @@ impl App {
                     browser.replace_snapshot(Arc::new(snapshot), visible, counts);
                     browser.coverage = SnapshotCoverage::Complete;
                 }
-                Ok(None) => {}
+                Ok(None) => browser.restore_deletion_selection(),
                 Err(error) => {
                     browser.fail_snapshot(error);
                     if let Some(path) = directory_path {

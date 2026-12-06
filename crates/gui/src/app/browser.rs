@@ -26,8 +26,8 @@ mod search;
 mod selection;
 
 pub(super) use search::SearchOptions;
+use selection::{DeletionSelection, Selection, SelectionDrag};
 pub(super) use selection::{FileSelectionDirection, SelectionHitboxes};
-use selection::{Selection, SelectionDrag};
 
 const RECENT_DIRECTORY_LIMIT: usize = 8;
 const RECENT_ENTRY_LIMIT: usize = 20_000;
@@ -298,6 +298,9 @@ pub(super) struct Browser {
     child_count_scope: Option<ChildCountScope>,
     child_count_task: Option<ReadTask>,
     selection: Selection,
+    // 目录刷新可裁剪选区，只有用户改动选区或筛选条件时才让删除后的定位失效。
+    selection_revision: u64,
+    pub(super) deletion_selection: Option<DeletionSelection>,
     pub(super) selection_hitboxes: SelectionHitboxes,
     selection_drag: Option<SelectionDrag>,
     pub(super) reveal_path: Option<PathBuf>,
@@ -391,6 +394,7 @@ impl Browser {
             self.restore_row = None;
             self.reveal_row = Some(position);
         }
+        self.restore_deletion_selection();
     }
 
     fn validate_watch(&mut self, revision: Option<(u64, u64)>) {
@@ -659,6 +663,8 @@ impl Browser {
             child_count_scope: None,
             child_count_task: None,
             selection: Selection::default(),
+            selection_revision: 0,
+            deletion_selection: None,
             selection_hitboxes: SelectionHitboxes::default(),
             selection_drag: None,
             reveal_path: None,
@@ -886,6 +892,7 @@ impl App {
             return;
         }
         browser.show_hidden = show;
+        browser.selection_revision += 1;
         browser.watch_show_hidden.store(show, Relaxed);
         if self.recursive_search() {
             if !show {
