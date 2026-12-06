@@ -392,6 +392,7 @@ fn empty_snapshot() -> DirectorySnapshot {
 
 impl Browser {
     pub(in crate::app) fn set_search_pattern(&mut self, input: &str, options: SearchOptions) {
+        self.selection_revision += 1;
         self.search_options = options;
         options.pattern(input).clone_into(&mut self.query);
         self.matcher = NameMatcher::new(&self.query, options.case_sensitive, options.regex)

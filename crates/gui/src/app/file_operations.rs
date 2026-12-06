@@ -1058,6 +1058,12 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let kind = job.kind();
+        let deletion_selection = match &job {
+            FileJob::Trash(paths) | FileJob::DeleteFromTrash(paths) => {
+                self.pane().browser.capture_deletion_selection(paths)
+            }
+            _ => None,
+        };
         let (name, extract_options) = match &job {
             FileJob::ExtractArchive {
                 source, options, ..
@@ -1200,6 +1206,13 @@ impl App {
                     let still_here = error_target == pane_id
                         && this.pane().active_tab_id() == tab_id
                         && this.pane().navigation_revision == navigation_revision;
+                    if still_here
+                        && deletion_selection.is_some()
+                        && outcome.items.iter().any(|item| item.result.is_ok())
+                    {
+                        this.panes[this.pane_target].browser.deletion_selection =
+                            deletion_selection;
+                    }
                     let mut failures = outcome.items.iter().filter_map(|item| {
                         let error = item.result.as_ref().err()?;
                         Some((item, error))
