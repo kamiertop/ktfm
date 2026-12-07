@@ -601,6 +601,17 @@ impl App {
                     let trash_sources = self
                         .in_trash()
                         .then(|| self.selected_trash_sources().into());
+                    // 回收站条目的复制由专用任务保留原始文件名。
+                    #[cfg(target_os = "linux")]
+                    let action_error = if action == FileAction::Copy && trash_sources.is_none() {
+                        sys::clipboard::copy_files(&paths)
+                            .err()
+                            .map(|error| format!("无法复制到系统剪贴板：{error}"))
+                    } else {
+                        None
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let action_error = None;
                     let clipboard = cx.global_mut::<FileClipboard>();
                     clipboard.revision += 1;
                     clipboard.paths = paths.into();
@@ -610,7 +621,7 @@ impl App {
                     } else {
                         TransferMode::Copy
                     };
-                    self.panes[self.pane_target].browser.action_error = None;
+                    self.panes[self.pane_target].browser.action_error = action_error;
                     cx.notify();
                 }
             }
