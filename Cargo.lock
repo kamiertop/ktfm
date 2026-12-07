@@ -1172,7 +1172,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "windows 0.62.2",
- "wl-clipboard-rs",
  "x11rb",
 ]
 
@@ -7615,6 +7614,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
+ "wl-clipboard-rs",
  "xdg-mime",
  "zbus 6.6.0",
 ]
