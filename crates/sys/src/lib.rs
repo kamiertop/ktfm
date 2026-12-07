@@ -1,6 +1,8 @@
 //! 应用与桌面环境、系统工具和存储设备的集成。
 
 #[cfg(target_os = "linux")]
+pub mod clipboard;
+#[cfg(target_os = "linux")]
 pub mod desktop_thumbnail;
 pub mod media;
 pub mod mime;
