@@ -68,11 +68,11 @@ impl FileSelectionDirection {
 }
 
 impl Browser {
-    pub(in crate::app) fn capture_deletion_selection(
+    pub(in crate::app) fn capture_deletion_selection<'a>(
         &self,
-        paths: &[PathBuf],
+        paths: impl IntoIterator<Item = &'a PathBuf>,
     ) -> Option<DeletionSelection> {
-        let paths: HashSet<_> = paths.iter().collect();
+        let paths: HashSet<_> = paths.into_iter().collect();
         let position = self.visible.iter().position(|&index| {
             self.entry(index)
                 .is_some_and(|entry| paths.contains(&entry.path) && self.is_selected(&entry.path))

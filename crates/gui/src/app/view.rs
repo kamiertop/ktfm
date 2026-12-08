@@ -533,7 +533,7 @@ impl Render for App {
             .children(self.bookmark_properties_dialog(cx))
             .children(self.file_name_dialog(cx))
             .children(self.file_properties_dialog(cx))
-            .children(self.trash_confirmation_dialog(cx))
+            .children(self.trash_confirmation_dialog(window, cx))
             .children(open_with)
             .children(self.tag_editor_dialog(cx))
             .children(self.volume_unlock_dialog(cx))

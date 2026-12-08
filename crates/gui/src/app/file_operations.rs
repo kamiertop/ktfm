@@ -55,6 +55,7 @@ pub(super) enum FileAction {
     Copy,
     Paste,
     Trash,
+    DeletePermanently,
     RestoreTrash,
     DeleteFromTrash,
     EmptyTrash,
@@ -89,6 +90,7 @@ impl Action for FileAction {
             Self::Copy => "file_manager::Copy",
             Self::Paste => "file_manager::Paste",
             Self::Trash => "file_manager::Trash",
+            Self::DeletePermanently => "file_manager::DeletePermanently",
             Self::RestoreTrash => "file_manager::RestoreTrash",
             Self::DeleteFromTrash => "file_manager::DeleteFromTrash",
             Self::EmptyTrash => "file_manager::EmptyTrash",
@@ -168,6 +170,7 @@ impl FileClipboard {
                 }
             }
             JobKind::Trash
+            | JobKind::DeletePermanently
             | JobKind::RestoreTrash
             | JobKind::DeleteFromTrash
             | JobKind::EmptyTrash => {
@@ -625,6 +628,7 @@ impl App {
                     cx.notify();
                 }
             }
+            FileAction::DeletePermanently => self.delete_selected_permanently(window, cx),
             FileAction::Paste => {
                 let entry = menu_entry.filter(|&index| {
                     self.entry_target(index)
@@ -1073,6 +1077,10 @@ impl App {
             FileJob::Trash(paths) | FileJob::DeleteFromTrash(paths) => {
                 self.pane().browser.capture_deletion_selection(paths)
             }
+            FileJob::DeletePermanently(targets) => self
+                .pane()
+                .browser
+                .capture_deletion_selection(targets.iter().map(|target| &target.path)),
             _ => None,
         };
         let (name, extract_options) = match &job {
