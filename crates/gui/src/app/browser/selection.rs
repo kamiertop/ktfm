@@ -46,17 +46,13 @@ impl FileSelectionDirection {
         columns: Option<usize>,
     ) -> Option<usize> {
         let last = count.checked_sub(1)?;
+        let Some(position) = position else {
+            return Some(0);
+        };
         let width = columns.unwrap_or(1);
         if columns.is_none() && matches!(self, Self::Left | Self::Right) {
             return None;
         }
-        let Some(position) = position else {
-            return Some(if matches!(self, Self::Up | Self::Left) {
-                last
-            } else {
-                0
-            });
-        };
         match self {
             Self::Up => position.checked_sub(width),
             Self::Down if position / width < last / width => Some((position + width).min(last)),
@@ -523,11 +519,27 @@ mod tests {
     }
 
     #[test]
+    fn every_arrow_starts_at_the_first_visible_entry_without_a_selection() {
+        use FileSelectionDirection::{Down, Left, Right, Up};
+
+        for columns in [None, Some(3)] {
+            for extend in [false, true] {
+                for direction in [Up, Down, Left, Right] {
+                    let mut browser = browser_with_entries();
+                    browser.visible = vec![5, 2, 8, 0];
+                    assert!(browser.move_selection(direction, columns, extend));
+                    assert_eq!(selected_names(&browser), ["5"]);
+                    assert_eq!(browser.reveal_row, Some(0));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn grid_arrows_keep_the_column_and_clamp_to_the_last_card() {
         use FileSelectionDirection::{Down, Left, Right, Up};
 
         assert_eq!(Down.target(None, 0, Some(3)), None);
-        assert_eq!(Up.target(None, 5, Some(3)), Some(4));
         assert_eq!(Down.target(Some(2), 5, Some(3)), Some(4));
         assert_eq!(Up.target(Some(4), 5, Some(3)), Some(1));
         assert_eq!(Left.target(Some(3), 5, Some(3)), None);
