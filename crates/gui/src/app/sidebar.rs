@@ -21,7 +21,8 @@ use super::tags::tag_color;
 use super::volumes::VolumeOperation;
 use crate::components::icon_button;
 use crate::style::{
-    SIDEBAR_ICON_SIZE, SIDEBAR_WIDTH, icon_color, sidebar_divider_color, volume_usage_color,
+    SIDEBAR_ICON_SIZE, SIDEBAR_WIDTH, file_selection_color, icon_color, sidebar_divider_color,
+    volume_usage_fill,
 };
 
 impl App {
@@ -415,10 +416,24 @@ fn volume_row(
         .filter(|usage| operation.is_none() && usage.total > 0)
         .map(|usage| usage.used.min(usage.total) as f64 / usage.total as f64);
     let ratio = used.unwrap_or_default();
-    let tint = volume_usage_color(theme.mode, ratio);
-    let track_tint = theme.sidebar_foreground.opacity(0.075);
-    let background = volume_background(theme.sidebar.blend(track_tint), tint, ratio);
-    let hover_background = volume_background(theme.list_hover.blend(track_tint), tint, ratio);
+    let track = theme.sidebar.blend(theme.sidebar_foreground.opacity(0.045));
+    let (filled, emphasis) = if active {
+        (
+            volume_usage_fill(theme.mode),
+            sidebar_divider_color(theme.mode),
+        )
+    } else {
+        (file_selection_color(theme.mode), theme.sidebar_foreground)
+    };
+    let selected_tint = emphasis.opacity(if active { 0.24 } else { 0. });
+    let hover_tint = emphasis.opacity(if active { 0.30 } else { 0.09 });
+    let background = volume_background(
+        track.blend(selected_tint),
+        filled.blend(selected_tint),
+        ratio,
+    );
+    let hover_background =
+        volume_background(track.blend(hover_tint), filled.blend(hover_tint), ratio);
     let label = if let Some(used) = used {
         format!("{}，{status}，已用 {:.0}%", volume.label, used * 100.)
     } else {
@@ -456,18 +471,9 @@ fn volume_row(
                 .child(status),
         )
     })
-    .when(active && operation.is_none(), |row| {
-        row.child(
-            Icon::new(IconName::Check)
-                .size(px(14.))
-                .flex_shrink_0()
-                .text_color(theme.sidebar_foreground),
-        )
-    })
 }
 
-fn volume_background(background: Hsla, tint: Hsla, used: f64) -> Background {
-    let filled = background.blend(tint);
+fn volume_background(background: Hsla, filled: Hsla, used: f64) -> Background {
     // 0..=1 的占用比例用于 f32 色标位置。
     #[allow(clippy::cast_possible_truncation)]
     let used = used as f32;
