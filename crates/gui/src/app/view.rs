@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AppContext, Decorations, Entity, FocusHandle, Global, MouseButton, MouseDownEvent,
-    NavigationDirection, Result, Window, WindowBackgroundAppearance, WindowDecorations,
+    NavigationDirection, Result, Task, Window, WindowBackgroundAppearance, WindowDecorations,
     WindowHandle, WindowOptions, px, size,
 };
 use settings::config::AppConfig;
@@ -60,6 +60,10 @@ pub struct App {
     pub(super) trash_failure_prompt: Option<TrashFailurePrompt>,
     #[cfg(target_os = "linux")]
     pub(super) open_with: Option<super::open_with::OpenWith>,
+    #[cfg(target_os = "linux")]
+    pub(super) preview_pending: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) preview_parent_handle: Option<ashpd::WindowIdentifier>,
     pub(super) bookmarks: Entity<Bookmarks>,
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
@@ -73,6 +77,7 @@ pub struct App {
     pub(super) volume_unlock: Option<VolumeUnlock>,
     pub(super) home: Option<PathBuf>,
     pub(super) preferences: Option<WindowHandle<Preferences>>,
+    pub(super) preferences_opening: bool,
 }
 
 struct SharedTags(Entity<TagState>);
@@ -106,19 +111,24 @@ impl App {
         SharedStorage::install(cx);
         let tags = cx.new(|_| TagState::loading());
         cx.set_global(SharedTags(tags.clone()));
-        if let Err(error) = Self::open_window_at(cx, None) {
-            tracing::error!(error = %format_args!("{error:#}"), "无法打开窗口");
-            cx.quit();
-            return;
-        }
-        TagState::load_in_background(&tags, cx);
-        cx.activate(true);
+        let open_window = Self::open_window_at(cx, None);
+        cx.spawn(async move |cx| match open_window.await {
+            Ok(_) => cx.update(|cx| {
+                TagState::load_in_background(&tags, cx);
+                cx.activate(true);
+            }),
+            Err(error) => {
+                tracing::error!(error = %format_args!("{error:#}"), "无法打开窗口");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     }
 
     pub(super) fn open_window_at(
         cx: &mut gpui_kit::App,
         target: Option<(PathBuf, Entity<Bookmarks>)>,
-    ) -> Result<WindowHandle<Self>> {
+    ) -> Task<Result<WindowHandle<Self>>> {
         let workspace = Workspace::load();
         let saved_size = workspace
             .as_ref()
@@ -136,6 +146,19 @@ impl App {
         cx.open_window(options, |window, cx| {
             cx.new(|cx| Self::new(window, target, workspace, cx))
         })
+    }
+
+    pub(super) fn open_new_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let request = Self::open_window_at(cx, Some((path, self.bookmarks.clone())));
+        cx.spawn(async move |owner, cx| {
+            if let Err(error) = request.await {
+                let _ = owner.update(cx, |this, cx| {
+                    this.workspace_error = Some(format!("无法打开新窗口：{error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn new(
@@ -263,6 +286,10 @@ impl App {
             trash_failure_prompt: None,
             #[cfg(target_os = "linux")]
             open_with: None,
+            #[cfg(target_os = "linux")]
+            preview_pending: false,
+            #[cfg(target_os = "linux")]
+            preview_parent_handle: None,
             panes: vec![pane],
             thumbnails: Thumbnails::new(
                 cx.global::<ActivePreferences>()
@@ -287,6 +314,7 @@ impl App {
             volume_unlock: None,
             home,
             preferences: None,
+            preferences_opening: false,
         };
         cx.observe_global::<super::file_table::FileColumnPreferences>(|_, cx| cx.notify())
             .detach();
@@ -537,9 +565,12 @@ impl Render for App {
             )
             .map(|view| {
                 #[cfg(target_os = "linux")]
-                let view =
-                    view.on_action(cx.listener(|this, _: &keymap::OpenFileWith, window, cx| {
+                let view = view
+                    .on_action(cx.listener(|this, _: &keymap::OpenFileWith, window, cx| {
                         this.open_with_shortcut(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &keymap::QuickPreview, window, cx| {
+                        this.quick_preview_shortcut(window, cx);
                     }));
                 view
             })

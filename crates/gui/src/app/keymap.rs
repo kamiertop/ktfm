@@ -15,13 +15,13 @@ use gpui_kit::{
 };
 use settings::config::AppConfig;
 use settings::config::action::MouseNavigationAction;
-#[cfg(target_os = "linux")]
-use settings::config::shortcuts::DEFAULT_OPEN_WITH;
 use settings::config::shortcuts::{
     DEFAULT_FOCUS_SEARCH, DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD,
     DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES, MOUSE_BACK, MOUSE_FORWARD, ShortcutBindings,
     ShortcutConfig,
 };
+#[cfg(target_os = "linux")]
+use settings::config::shortcuts::{DEFAULT_OPEN_WITH, DEFAULT_QUICK_PREVIEW};
 
 use super::file_operations::FileAction;
 
@@ -75,6 +75,7 @@ actions!(
     browser,
     [
         OpenFileWith,
+        QuickPreview,
         SelectPreviousApplication,
         SelectNextApplication,
         LaunchApplication
@@ -256,6 +257,8 @@ shortcut_entries! {
     (FocusSearch, focus_search, ShortcutGroup::Files, "搜索文件", ShortcutScope::FileArea, optional),
     #[cfg(target_os = "linux")]
     (OpenFileWith, open_with, ShortcutGroup::Files, "打开方式", ShortcutScope::FileArea, optional),
+    #[cfg(target_os = "linux")]
+    (QuickPreview, quick_preview, ShortcutGroup::Files, "文件预览 / 文件夹属性", ShortcutScope::FileArea, optional),
     (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
     (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
@@ -318,6 +321,29 @@ pub(super) fn resolve_config_shortcuts(config: &mut AppConfig) {
 
 /// 旧配置缺少新增快捷键时，仅在默认键空闲时补上。
 fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
+    #[cfg(target_os = "linux")]
+    if shortcuts.quick_preview.is_none() {
+        // 旧版空格用于属性。迁移时保留同一动作的其他键位。
+        if let Some(properties) = &shortcuts.properties
+            && properties
+                .as_slice()
+                .iter()
+                .any(|key| key.trim().eq_ignore_ascii_case(DEFAULT_QUICK_PREVIEW))
+        {
+            let remaining: Vec<_> = properties
+                .as_slice()
+                .iter()
+                .filter(|key| !key.trim().eq_ignore_ascii_case(DEFAULT_QUICK_PREVIEW))
+                .cloned()
+                .collect();
+            shortcuts.properties =
+                (!remaining.is_empty()).then_some(ShortcutBindings::Multiple(remaining));
+        }
+        let key = available_default(shortcuts, DEFAULT_QUICK_PREVIEW, "文件预览 / 文件夹属性");
+        shortcuts.quick_preview = Some(ShortcutBindings::Multiple(
+            (!key.is_empty()).then_some(key).into_iter().collect(),
+        ));
+    }
     if shortcuts.focus_search.is_none() {
         shortcuts.focus_search = Some(ShortcutBindings::Single(available_default(
             shortcuts,
@@ -693,8 +719,8 @@ mod tests {
     }
 
     #[test]
-    fn properties_defaults_to_space_without_overwriting_existing_bindings() {
-        use super::ShortcutBindings;
+    fn properties_default_respects_existing_bindings() {
+        use super::{DEFAULT_PROPERTIES, ShortcutBindings};
 
         for properties in [None, Some("".into())] {
             let mut shortcuts = ShortcutConfig {
@@ -702,12 +728,15 @@ mod tests {
                 ..ShortcutConfig::default()
             };
             resolve_optional_shortcuts(&mut shortcuts);
-            assert_eq!(shortcuts.properties.unwrap().as_slice(), ["space"]);
+            assert_eq!(
+                shortcuts.properties.unwrap().as_slice(),
+                [DEFAULT_PROPERTIES]
+            );
         }
 
         let mut occupied = ShortcutConfig {
             properties: None,
-            rename: "space".into(),
+            rename: DEFAULT_PROPERTIES.into(),
             ..ShortcutConfig::default()
         };
         resolve_optional_shortcuts(&mut occupied);
@@ -723,9 +752,48 @@ mod tests {
             Some(ShortcutBindings::Multiple(Vec::new()))
         );
 
-        occupied.properties = Some("alt-enter".into());
+        occupied.properties = Some("f4".into());
         resolve_optional_shortcuts(&mut occupied);
-        assert_eq!(occupied.properties.unwrap().as_slice(), ["alt-enter"]);
+        assert_eq!(occupied.properties.unwrap().as_slice(), ["f4"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preview_migration_moves_space_from_properties_once() {
+        use super::ShortcutBindings;
+
+        let mut shortcuts = ShortcutConfig {
+            quick_preview: None,
+            properties: Some("space".into()),
+            ..ShortcutConfig::default()
+        };
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(
+            shortcuts.quick_preview,
+            Some(ShortcutBindings::Multiple(vec!["space".into()]))
+        );
+        assert_eq!(
+            shortcuts.properties,
+            Some(ShortcutBindings::Multiple(vec!["alt-enter".into()]))
+        );
+        assert!(validate(&shortcuts).is_ok());
+
+        shortcuts.quick_preview = None;
+        shortcuts.properties = Some(ShortcutBindings::Multiple(vec![
+            "space".into(),
+            "ctrl-i".into(),
+        ]));
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(
+            shortcuts.properties,
+            Some(ShortcutBindings::Multiple(vec!["ctrl-i".into()]))
+        );
+
+        shortcuts.quick_preview = Some(ShortcutBindings::Multiple(Vec::new()));
+        shortcuts.properties = Some("space".into());
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.properties, Some("space".into()));
+        assert!(validate(&shortcuts).is_ok());
     }
 
     #[cfg(target_os = "linux")]

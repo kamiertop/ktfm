@@ -215,12 +215,7 @@ impl App {
         match target {
             OpenVolumeTarget::CurrentTab => self.navigate(path, window, cx),
             OpenVolumeTarget::NewTab => self.new_tab(Some(Location::directory(path)), window, cx),
-            OpenVolumeTarget::NewWindow => {
-                if let Err(error) = Self::open_window_at(cx, Some((path, self.bookmarks.clone()))) {
-                    self.workspace_error = Some(format!("无法打开新窗口：{error}"));
-                    cx.notify();
-                }
-            }
+            OpenVolumeTarget::NewWindow => self.open_new_window(path, cx),
         }
     }
 

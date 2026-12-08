@@ -49,3 +49,10 @@
 Linux 上默认使用 Nautilus 同款的 GNOME 缩略图工厂，按 MIME 类型为图片和视频选择系统助手。系统缺少工厂或无法生成预览时可回退到 FFmpeg。在「偏好设置 → 视图」可关闭 GNOME 工厂。两种方式都复用桌面的共享缩略图缓存。
 
 用 `RUST_LOG=ktfm_perf=debug cargo run -p gui --profile fast` 可查看标签切换、缓存读取和缩略图生成耗时。
+
+## 快速预览
+
+Linux 上安装 GNOME Sushi 后，在文件列表或网格中选中文件并按空格，
+即可预览 PDF、图片、视频等 Sushi 支持的内容；选中文件夹时按空格打开属性。
+再次按空格关闭文件预览。此快捷键可在「偏好设置 → 快捷键」中修改，
+文件属性仍可使用 Alt+Enter。

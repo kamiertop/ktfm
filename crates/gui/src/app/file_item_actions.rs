@@ -54,10 +54,7 @@ impl App {
                 self.new_tab(Some(Location::directory(path)), window, cx);
             }
             Some(AppCommand::OpenNewWindow(path)) => {
-                if let Err(error) = Self::open_window_at(cx, Some((path, self.bookmarks.clone()))) {
-                    self.workspace_error = Some(format!("无法打开新窗口：{error}"));
-                    cx.notify();
-                }
+                self.open_new_window(path, cx);
             }
             _ => {}
         }
@@ -148,12 +145,7 @@ impl App {
                 .item(
                     MenuItem::NewWindow,
                     open_menu_item(owner, &target, "在新窗口打开", |app, path, _, cx| {
-                        if let Err(error) =
-                            App::open_window_at(cx, Some((path, app.bookmarks.clone())))
-                        {
-                            app.workspace_error = Some(format!("无法打开新窗口：{error}"));
-                            cx.notify();
-                        }
+                        app.open_new_window(path, cx);
                     }),
                 )
                 .item(
