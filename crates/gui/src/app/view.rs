@@ -6,8 +6,9 @@ use gpui_kit::AnyElement;
 use gpui_kit::component::{ActiveTheme, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AppContext, Decorations, Entity, FocusHandle, Global, Result, Window,
-    WindowBackgroundAppearance, WindowDecorations, WindowHandle, WindowOptions, px, size,
+    AppContext, Decorations, Entity, FocusHandle, Global, MouseButton, MouseDownEvent,
+    NavigationDirection, Result, Window, WindowBackgroundAppearance, WindowDecorations,
+    WindowHandle, WindowOptions, px, size,
 };
 use settings::config::AppConfig;
 use settings::config::bookmark::{BookmarkKind, Bookmarks};
@@ -150,7 +151,7 @@ impl App {
                 tracing::warn!(%error, "无法加载配置");
                 AppConfig::default()
             });
-            keymap::resolve_optional_shortcuts(&mut config.shortcuts);
+            keymap::resolve_config_shortcuts(&mut config);
             if let Err(error) = keymap::bind_all(&config.shortcuts, cx) {
                 // 键位无效时退回默认配置，保证窗口按键始终可用。
                 tracing::warn!(%error, "无法加载快捷键");
@@ -373,6 +374,41 @@ impl Render for App {
                 (None, false) => "FileManager",
             })
             .track_focus(&self.focus)
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                let MouseButton::Navigate(direction) = event.button else {
+                    return;
+                };
+                let Some(direction) = keymap::mouse_history_direction(
+                    &cx.global::<ActivePreferences>().0.shortcuts,
+                    direction,
+                ) else {
+                    return;
+                };
+                if !this.pane_changes_allowed() {
+                    return;
+                }
+                cx.stop_propagation();
+                match direction {
+                    NavigationDirection::Back => this.go_back(window, cx),
+                    NavigationDirection::Forward => this.go_forward(window, cx),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &keymap::NavigateBack, window, cx| {
+                if this.focus.is_focused(window) && this.pane_changes_allowed() {
+                    this.go_back(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::NavigateForward, window, cx| {
+                    if this.focus.is_focused(window) && this.pane_changes_allowed() {
+                        this.go_forward(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &keymap::CancelFileClipboard, window, cx| {
                     if this.focus.is_focused(window) && this.pane_changes_allowed() {

@@ -5,14 +5,15 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Focusable, Hsla, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, Role,
-    SharedString, Window, div, px,
+    AnyElement, Focusable, Hsla, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, Role, SharedString, Window, div, px,
 };
 use settings::config::shortcuts::ShortcutConfig;
 
 use super::{Page, Preferences, preference_row};
 use crate::app::keymap::{
-    SHORTCUTS, ShortcutEntry, ShortcutGroup, ShortcutScope, parse_shortcut, shortcut_os, validate,
+    SHORTCUTS, ShortcutEntry, ShortcutGroup, ShortcutScope, mouse_binding, mouse_binding_label,
+    parse_shortcut, shortcut_os, validate,
 };
 use crate::style::preferences_palette;
 
@@ -76,41 +77,21 @@ impl Preferences {
                 return;
             }
 
-            // 录制改键。
-            let Some(index) = self.recording else { return };
-            let Some(entry) = SHORTCUTS.get(index) else {
-                return;
-            };
-            if self.busy() {
+            if self.recording.is_none() || self.busy() {
                 return;
             }
             self.held_modifiers.clear();
             if key.key == "escape" && !key.modifiers.modified() {
                 self.recording = None;
                 self.error = None;
-            } else if key.key == "backspace" && !key.modifiers.modified() {
-                // 退格清除绑定，空串即未绑定。
-                (entry.set)(&mut self.draft.shortcuts, String::new());
-                self.recording = None;
                 self.focus_after_capture(window, cx);
-                self.save(window, cx);
-                return;
+                cx.notify();
             } else {
-                let value = key.unparse(shortcut_os());
-                let mut shortcuts = self.draft.shortcuts.clone();
-                (entry.set)(&mut shortcuts, value);
-                if let Err(error) = validate(&shortcuts) {
-                    // 无效按键只提示不退出录制，直接重按即可。
-                    self.error = Some(error);
-                    cx.notify();
-                    return;
-                }
-                self.draft.shortcuts = shortcuts;
-                self.recording = None;
-                self.focus_after_capture(window, cx);
-                self.save(window, cx);
-                return;
+                let value = (key.key != "backspace" || key.modifiers.modified())
+                    .then(|| key.unparse(shortcut_os()));
+                self.save_recorded_binding(value, window, cx);
             }
+            return;
         }
 
         // 搜索框聚焦时，输入框自己未占用的组合键与功能键直接转为按键查找。
@@ -122,6 +103,66 @@ impl Preferences {
                 .update(cx, |input, cx| input.set_value(value, window, cx));
             cx.notify();
         }
+    }
+
+    pub(super) fn handle_shortcut_mouse(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let MouseButton::Navigate(button) = event.button else {
+            return;
+        };
+        if !self.shortcut_focus.is_focused(window) {
+            return;
+        }
+        let value = mouse_binding(button);
+        if self.search_capture {
+            cx.stop_propagation();
+            self.shortcut_search
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+            self.search_capture = false;
+            self.held_modifiers.clear();
+            self.focus_after_capture(window, cx);
+            cx.notify();
+        } else if self.recording.is_some() && !self.busy() {
+            cx.stop_propagation();
+            self.held_modifiers.clear();
+            self.save_recorded_binding(Some(value.to_owned()), window, cx);
+        }
+    }
+
+    fn save_recorded_binding(
+        &mut self,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((index, slot)) = self.recording else {
+            return;
+        };
+        let entry = &SHORTCUTS[index];
+        let mut shortcuts = self.draft.shortcuts.clone();
+        let mut values = (entry.get)(&shortcuts).to_vec();
+        match value {
+            Some(value) if slot < values.len() => values[slot] = value,
+            Some(value) => values.push(value),
+            None if slot < values.len() => {
+                values.remove(slot);
+            }
+            None => {}
+        }
+        (entry.set)(&mut shortcuts, values);
+        if let Err(error) = validate(&shortcuts) {
+            self.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.draft.shortcuts = shortcuts;
+        self.recording = None;
+        self.focus_after_capture(window, cx);
+        self.save(window, cx);
     }
 
     /// 结束录制/按键查找后的落点：快捷键页回到搜索框（此后 Esc 只会清空
@@ -156,8 +197,44 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let entry = &SHORTCUTS[index];
-        let value = (entry.get)(&self.draft.shortcuts);
-        let recording = self.recording == Some(index);
+        let bindings = (entry.get)(&self.draft.shortcuts);
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let border = preferences_palette(theme.mode).border;
+        let keys = h_flex()
+            .id(("shortcut-bindings", index))
+            .min_w_0()
+            .overflow_x_scroll()
+            .children(bindings.iter().enumerate().map(|(slot, value)| {
+                h_flex()
+                    .flex_shrink_0()
+                    .when(slot > 0, |group| {
+                        group.child(div().w(px(1.)).h(px(14.)).bg(border))
+                    })
+                    .child(self.shortcut_binding(index, slot, value, false, cx))
+            }))
+            .when(
+                bindings.is_empty() && self.recording != Some((index, 0)),
+                |keys| keys.child(div().text_xs().text_color(muted).child("未绑定")),
+            );
+        let controls = h_flex()
+            .min_w_0()
+            .gap_1()
+            .child(keys)
+            .child(self.shortcut_binding(index, bindings.len(), "", true, cx));
+        preference_row(entry.label, controls)
+    }
+
+    fn shortcut_binding(
+        &self,
+        index: usize,
+        slot: usize,
+        value: &str,
+        adding: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let entry = &SHORTCUTS[index];
+        let recording = self.recording == Some((index, slot));
         let disabled =
             self.busy() || (entry.scope == ShortcutScope::Terminal && self.embedded_disabled());
         let theme = cx.theme();
@@ -184,7 +261,11 @@ impl Preferences {
                         .gap_1()
                         .items_center()
                         .when(self.held_modifiers.is_empty(), |row| {
-                            row.child(div().child("按下新按键…"))
+                            row.child(div().child(if entry.group == ShortcutGroup::Navigation {
+                                "按键或鼠标侧键…"
+                            } else {
+                                "按下新按键…"
+                            }))
                         })
                         .when(!self.held_modifiers.is_empty(), |row| {
                             row.children(
@@ -202,6 +283,13 @@ impl Preferences {
                         .child("Esc 取消"),
                 )
                 .into_any_element()
+        } else if adding {
+            Icon::new(IconName::Plus)
+                .size(px(15.))
+                .text_color(theme.muted_foreground)
+                .into_any_element()
+        } else if let Some(label) = mouse_binding_label(value) {
+            keycap(label, border, theme.list_hover).into_any_element()
         } else {
             match parse_shortcut(value, entry.label) {
                 Ok(key) if !value.trim().is_empty() => h_flex()
@@ -225,13 +313,19 @@ impl Preferences {
             }
         };
         // 整块仍是可点击组件，但不再用边框包裹，悬停以底色反馈。
-        let key_area = h_flex()
-            .id(SharedString::from(format!("shortcut-{index}")))
+        h_flex()
+            .id(SharedString::from(format!("shortcut-{index}-{slot}")))
             .role(Role::Button)
-            .aria_label(entry.label)
-            .justify_end()
+            .aria_label(if adding {
+                format!("添加绑定：{}", entry.label)
+            } else {
+                entry.label.to_owned()
+            })
             .items_center()
-            .w(px(190.))
+            .justify_center()
+            .flex_shrink_0()
+            .when(adding && !recording, |button| button.w(px(32.)))
+            .when(recording, |button| button.w(px(190.)))
             .h_9()
             .px_2()
             .rounded_md()
@@ -243,6 +337,9 @@ impl Preferences {
             .when(recording, |row| {
                 row.tooltip(|window, cx| Tooltip::new("Esc 取消，退格清除绑定").build(window, cx))
             })
+            .when(adding && !recording, |row| {
+                row.tooltip(|window, cx| Tooltip::new("添加绑定").build(window, cx))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.busy()
                     || (SHORTCUTS[index].scope == ShortcutScope::Terminal
@@ -252,13 +349,12 @@ impl Preferences {
                 }
                 this.search_capture = false;
                 this.held_modifiers.clear();
-                this.recording = Some(index);
+                this.recording = Some((index, slot));
                 this.error = None;
                 window.focus(&this.shortcut_focus, cx);
                 cx.notify();
             }))
-            .child(content);
-        preference_row(entry.label, key_area)
+            .child(content)
     }
 
     pub(super) fn shortcuts_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -269,6 +365,7 @@ impl Preferences {
         let mut sections = Vec::new();
         for group in [
             ShortcutGroup::Tabs,
+            ShortcutGroup::Navigation,
             ShortcutGroup::Files,
             ShortcutGroup::View,
             ShortcutGroup::Terminal,
@@ -555,8 +652,16 @@ fn shortcut_matches(
     if entry.label.to_lowercase().contains(query) {
         return true;
     }
-    let caption = shortcut_caption(entry, (entry.get)(shortcuts));
-    caption.to_lowercase().replace('+', "-").contains(query)
+    let values = (entry.get)(shortcuts);
+    (values.is_empty() && "未绑定".contains(query))
+        || values.iter().any(|value| {
+            value.to_lowercase().contains(query)
+                || mouse_binding_label(value).is_some_and(|label| label.contains(query))
+                || shortcut_caption(entry, value)
+                    .to_lowercase()
+                    .replace('+', "-")
+                    .contains(query)
+        })
 }
 
 #[cfg(test)]

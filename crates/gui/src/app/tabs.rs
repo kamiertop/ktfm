@@ -653,11 +653,13 @@ impl App {
     }
 
     pub(super) fn new_tab_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let label: SharedString = format!(
-            "新建标签页 ({})",
-            cx.global::<ActivePreferences>().0.shortcuts.new_tab
-        )
-        .into();
+        let keys = cx
+            .global::<ActivePreferences>()
+            .0
+            .shortcuts
+            .new_tab
+            .as_slice();
+        let label = super::keymap::shortcut_tooltip("新建标签页", keys);
         with_tooltip(
             icon_button("new-tab", IconName::Plus, "新建标签页")
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),

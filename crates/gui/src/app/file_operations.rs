@@ -355,6 +355,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         if !self.focus.is_focused(window) || self.file_name_editor.is_some() {
+            cx.propagate();
             return;
         }
         cx.stop_propagation();

@@ -29,6 +29,7 @@ use crate::error::{Error, Result};
 #[serde(default)]
 pub struct AppConfig {
     pub actions: ActionConfig,
+    #[serde(default = "shortcuts::ShortcutConfig::legacy_defaults")]
     pub shortcuts: shortcuts::ShortcutConfig,
     #[serde(skip_serializing_if = "context_menu::ContextMenuConfig::is_empty")]
     pub context_menus: context_menu::ContextMenuConfig,
