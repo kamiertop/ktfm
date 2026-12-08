@@ -19,6 +19,8 @@ mod open_with;
 mod panes;
 mod path_editor;
 mod preferences;
+#[cfg(target_os = "linux")]
+mod quick_preview;
 mod sidebar;
 mod tabs;
 mod tag_menu;

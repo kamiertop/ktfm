@@ -3,7 +3,11 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
 pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
 pub const DEFAULT_PERMANENT_DELETE: &str = "ctrl-delete";
+#[cfg(target_os = "linux")]
+pub const DEFAULT_PROPERTIES: &str = "alt-enter";
+#[cfg(not(target_os = "linux"))]
 pub const DEFAULT_PROPERTIES: &str = "space";
+pub const DEFAULT_QUICK_PREVIEW: &str = "space";
 pub const DEFAULT_NAVIGATE_BACK: &str = "alt-shift-left";
 pub const DEFAULT_NAVIGATE_FORWARD: &str = "alt-shift-right";
 pub const MOUSE_BACK: &str = "mouse-back";
@@ -86,9 +90,12 @@ pub struct ShortcutConfig {
     pub new_folder: ShortcutBindings,
     /// 新建文档，默认不绑定。
     pub new_document: ShortcutBindings,
-    /// 显示所选项目或当前文件夹的属性，默认空格。
+    /// 显示所选项目或当前文件夹的属性，Linux 默认 Alt+Enter。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<ShortcutBindings>,
+    /// 快速预览所选项目，默认空格。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_preview: Option<ShortcutBindings>,
     /// 内嵌终端选区复制。
     pub terminal_copy: ShortcutBindings,
     /// 内嵌终端剪贴板粘贴。
@@ -135,6 +142,7 @@ impl Default for ShortcutConfig {
             new_folder: ShortcutBindings::Multiple(Vec::new()),
             new_document: ShortcutBindings::Multiple(Vec::new()),
             properties: Some(DEFAULT_PROPERTIES.into()),
+            quick_preview: cfg!(target_os = "linux").then(|| DEFAULT_QUICK_PREVIEW.into()),
             // 与文件区的复制/粘贴同键：两者生效范围不相交（见 keymap 注册表）。
             terminal_copy: "ctrl-c".into(),
             terminal_paste: "ctrl-v".into(),
@@ -149,6 +157,7 @@ impl ShortcutConfig {
             navigate_back: None,
             navigate_forward: None,
             properties: None,
+            quick_preview: None,
             ..Self::default()
         }
     }

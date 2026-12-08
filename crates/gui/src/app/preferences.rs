@@ -235,6 +235,9 @@ pub(super) struct Preferences {
 
 impl App {
     pub(super) fn open_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.preferences_opening {
+            return;
+        }
         if self.preferences.is_some_and(|handle| {
             handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -244,6 +247,7 @@ impl App {
         }
 
         let owner = cx.entity();
+        let window_owner = owner.clone();
         let baseline = PreferenceValues::from(&cx.global::<ActivePreferences>().0);
         let options = WindowOptions {
             app_id: Some(APP_ID.into()),
@@ -257,7 +261,8 @@ impl App {
             window_decorations: Some(WindowDecorations::Client),
             ..TitleBar::window_options()
         };
-        self.preferences = match cx.open_window(options, move |window, cx| {
+        self.preferences_opening = true;
+        let request = cx.open_window(options, move |window, cx| {
             let handle = window.window_handle();
             cx.new(|cx| {
                 cx.observe_global::<ActivePreferences>(|this: &mut Preferences, cx| {
@@ -271,7 +276,7 @@ impl App {
                     }
                 })
                 .detach();
-                cx.observe_release(&owner, move |_, _, cx| {
+                cx.observe_release(&window_owner, move |_, _, cx| {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 })
                 .detach();
@@ -351,14 +356,23 @@ impl App {
                     error: None,
                 }
             })
-        }) {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                self.workspace_error = Some(format!("无法打开偏好设置：{error}"));
-                cx.notify();
-                None
+        });
+        cx.spawn(async move |owner, cx| match request.await {
+            Ok(handle) => {
+                let _ = owner.update(cx, |this, _| {
+                    this.preferences = Some(handle);
+                    this.preferences_opening = false;
+                });
             }
-        };
+            Err(error) => {
+                let _ = owner.update(cx, |this, cx| {
+                    this.preferences_opening = false;
+                    this.workspace_error = Some(format!("无法打开偏好设置：{error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 }
 
