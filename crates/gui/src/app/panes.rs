@@ -623,6 +623,15 @@ impl App {
                     .child(div().h(px(2.)).flex_shrink_0().bg(top_border))
                     .capture_any_mouse_down(cx.listener(
                         move |app, event: &MouseDownEvent, window, cx| {
+                            if let MouseButton::Navigate(button) = event.button
+                                && super::keymap::mouse_history_direction(
+                                    &cx.global::<ActivePreferences>().0.shortcuts,
+                                    button,
+                                )
+                                .is_none()
+                            {
+                                return;
+                            }
                             if let Some(index) = app.pane_index(id)
                                 && index != app.active_pane
                             {

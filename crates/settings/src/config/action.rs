@@ -13,9 +13,21 @@ pub struct ActionConfig {
     pub middle_click_tab: TabMiddleClickAction,
     /// 鼠标中键点击文件夹的操作
     pub middle_click_folder: FolderMiddleClickAction,
+    /// 旧版鼠标侧键设置，由 GUI 迁移到导航快捷键。
+    pub mouse_navigation: MouseNavigationAction,
 
     /// Ctrl+鼠标滚轮的操作
     pub ctrl_wheel: CtrlWheelAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseNavigationAction {
+    /// 在当前标签页的目录历史中前进或后退。
+    #[default]
+    History,
+    /// 无操作。
+    None,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

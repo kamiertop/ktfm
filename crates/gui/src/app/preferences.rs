@@ -217,8 +217,8 @@ pub(super) struct Preferences {
     menu_scope: MenuScope,
     font_controls: appearance::FontControls,
     draft: PreferenceValues,
-    /// 正在录制的快捷键，指向 `keymap::SHORTCUTS` 的下标。
-    recording: Option<usize>,
+    /// 正在录制的动作下标和绑定下标。绑定下标等于现有数量时追加。
+    recording: Option<(usize, usize)>,
     shortcut_focus: FocusHandle,
     /// 快捷键页顶部的搜索词。
     shortcut_search: Entity<InputState>,
@@ -455,7 +455,7 @@ impl Preferences {
                     return Err(settings::Error::InvalidExternalTerminal(program.clone()));
                 }
                 AppConfig::update_file(|config| {
-                    super::keymap::resolve_optional_shortcuts(&mut config.shortcuts);
+                    super::keymap::resolve_config_shortcuts(config);
                     draft.merge_into(baseline, config);
                     validate(&config.shortcuts).map_err(settings::Error::InvalidShortcuts)
                 })
@@ -878,6 +878,7 @@ impl Render for Preferences {
             })
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::handle_shortcut_key))
+            .capture_any_mouse_down(cx.listener(Self::handle_shortcut_mouse))
             // 录制与按键查找时刷新按住的修饰键，用于录制槽的实时预览。
             .on_modifiers_changed(cx.listener(Self::update_held_modifiers))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1036,6 +1037,8 @@ fn preference_row(label: &'static str, control: impl IntoElement) -> impl IntoEl
 
 #[cfg(test)]
 mod tests {
+    use settings::config::shortcuts::ShortcutBindings;
+
     use super::{AppConfig, BlankDoubleClickAction, PreferenceValues, ThemePreference, ViewMode};
 
     #[test]
@@ -1046,14 +1049,15 @@ mod tests {
         draft.view.show_hidden_files = true;
         let mut latest = AppConfig::default();
         latest.general.theme = ThemePreference::Dark;
-        latest.shortcuts.new_tab = "ctrl-shift-t".to_owned();
+        latest.shortcuts.new_tab =
+            ShortcutBindings::Multiple(vec!["ctrl-shift-t".into(), "f11".into()]);
         latest.view.view_mode = ViewMode::Grid;
         latest.actions.blank_double_click = BlankDoubleClickAction::Refresh;
         latest.operations.duplicate_on_same_directory_paste = false;
 
         draft.merge_into(baseline, &mut latest);
 
-        assert_eq!(latest.shortcuts.new_tab, "ctrl-shift-t");
+        assert_eq!(latest.shortcuts.new_tab.as_slice(), ["ctrl-shift-t", "f11"]);
         assert_eq!(latest.general.theme, ThemePreference::Dark);
         assert_eq!(latest.view.view_mode, ViewMode::Grid);
         assert!(latest.view.show_hidden_files);

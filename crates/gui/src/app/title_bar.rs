@@ -102,7 +102,7 @@ impl App {
             );
 
         let shortcuts = &cx.global::<ActivePreferences>().0.shortcuts;
-        let split_button = |layout, id, icon, open_label: &'static str, shortcut: &str| {
+        let split_button = |layout, id, icon, open_label: &'static str, shortcuts: &[String]| {
             let can_split = self.can_split(layout);
             let merge_label = match layout {
                 SplitLayout::SideBySide if !can_split && self.can_merge_horizontal() => {
@@ -112,15 +112,11 @@ impl App {
                 _ => None,
             };
             let merge = merge_label.is_some();
-            let (label, shortcut) = if let Some(label) = merge_label {
-                (label, "")
-            } else {
-                (open_label, shortcut)
-            };
-            let tooltip = if shortcut.is_empty() {
+            let label = merge_label.unwrap_or(open_label);
+            let tooltip = if merge {
                 label.to_owned()
             } else {
-                format!("{label} ({shortcut})")
+                super::keymap::shortcut_tooltip(label, shortcuts)
             };
             with_tooltip(
                 icon_button(id, icon, label)
@@ -142,14 +138,14 @@ impl App {
                 "split-right",
                 IconName::Columns3,
                 "左右分栏",
-                &shortcuts.split_pane,
+                shortcuts.split_pane.as_slice(),
             ))
             .child(split_button(
                 SplitLayout::Stacked,
                 "split-down",
                 IconName::Rows2,
                 "上下分栏",
-                &shortcuts.split_down,
+                shortcuts.split_down.as_slice(),
             ));
 
         // 两处拖拽区独立记录按下状态，区外点击只清除对应区域的状态。
