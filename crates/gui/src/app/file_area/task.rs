@@ -132,7 +132,7 @@ fn task_label(kind: JobKind) -> &'static str {
         } => "正在移动",
         JobKind::Trash => "正在移到回收站",
         JobKind::RestoreTrash => "正在还原",
-        JobKind::DeleteFromTrash => "正在彻底删除",
+        JobKind::DeleteFromTrash | JobKind::DeletePermanently => "正在彻底删除",
         JobKind::EmptyTrash => "正在清空回收站",
     }
 }

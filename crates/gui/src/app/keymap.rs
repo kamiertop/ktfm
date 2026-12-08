@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 #[cfg(target_os = "linux")]
 use settings::config::shortcuts::DEFAULT_OPEN_WITH;
-use settings::config::shortcuts::{DEFAULT_FOCUS_SEARCH, ShortcutConfig};
+use settings::config::shortcuts::{DEFAULT_FOCUS_SEARCH, DEFAULT_PERMANENT_DELETE, ShortcutConfig};
 
 use super::file_operations::FileAction;
 
@@ -57,6 +57,7 @@ actions!(
         ExtendFileSelectionLeft,
         ExtendFileSelectionRight,
         OpenSelectedEntry,
+        SwitchTrashConfirmationButton,
     ]
 );
 // 内嵌终端聚焦时由终端视图处理的剪贴板动作。
@@ -93,6 +94,8 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
     let file_selection =
         Some("FileManager && !EmbeddedTerminal && !PathEditor && !Input && !OpenWith");
     cx.bind_keys([
+        KeyBinding::new("tab", SwitchTrashConfirmationButton, Some("TrashConfirmation > Dialog")),
+        KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, Some("TrashConfirmation > Dialog")),
         KeyBinding::new(
             CANCEL_CLIPBOARD_KEY,
             CancelFileClipboard,
@@ -240,6 +243,7 @@ shortcut_entries! {
     (FileAction::Paste, paste, ShortcutGroup::Files, "粘贴", ShortcutScope::FileArea),
     (FileAction::Rename, rename, ShortcutGroup::Files, "重命名", ShortcutScope::FileArea),
     (FileAction::Trash, trash, ShortcutGroup::Files, "移到回收站", ShortcutScope::FileArea),
+    (FileAction::DeletePermanently, permanent_delete, ShortcutGroup::Files, "永久删除", ShortcutScope::FileArea, optional),
     (FileAction::NewFolder, new_folder, ShortcutGroup::Files, "新建文件夹", ShortcutScope::FileArea),
     (FileAction::NewDocument, new_document, ShortcutGroup::Files, "新建文档", ShortcutScope::FileArea),
     (FileAction::Properties, properties, ShortcutGroup::Files, "属性", ShortcutScope::FileArea),
@@ -268,6 +272,13 @@ pub(super) fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
     #[cfg(target_os = "linux")]
     if shortcuts.open_with.is_none() {
         shortcuts.open_with = Some(available_default(shortcuts, DEFAULT_OPEN_WITH, "打开方式"));
+    }
+    if shortcuts.permanent_delete.is_none() {
+        shortcuts.permanent_delete = Some(available_default(
+            shortcuts,
+            DEFAULT_PERMANENT_DELETE,
+            "永久删除",
+        ));
     }
 }
 
@@ -386,6 +397,34 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
 #[cfg(test)]
 mod tests {
     use super::{ShortcutConfig, parse_shortcut, resolve_optional_shortcuts, validate};
+
+    #[test]
+    fn old_configs_get_permanent_delete_on_ctrl_delete_when_available() {
+        use super::{FileAction, SHORTCUTS, ShortcutScope};
+        use gpui_kit::Action as _;
+
+        let entry = SHORTCUTS
+            .iter()
+            .find(|entry| (entry.action)().name() == FileAction::DeletePermanently.name())
+            .unwrap();
+        let mut shortcuts = ShortcutConfig {
+            permanent_delete: None,
+            ..ShortcutConfig::default()
+        };
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!((entry.get)(&shortcuts), "ctrl-delete");
+        assert_eq!(entry.scope, ShortcutScope::FileArea);
+        assert!(validate(&shortcuts).is_ok());
+
+        let mut occupied = ShortcutConfig {
+            permanent_delete: None,
+            rename: "ctrl-delete".into(),
+            ..ShortcutConfig::default()
+        };
+        resolve_optional_shortcuts(&mut occupied);
+        assert_eq!((entry.get)(&occupied), "");
+        assert!(validate(&occupied).is_ok());
+    }
 
     #[test]
     fn missing_search_shortcut_respects_existing_bindings_and_explicit_unbind() {

@@ -46,17 +46,35 @@ impl TrashFailure {
     /// 只在用户确认后执行，拒绝删除等待确认期间被替换的项目。
     pub fn delete(self) -> ItemResult {
         let _guard = TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = FileIdentity::read(&self.path).and_then(|identity| {
-            if Some(identity) != self.identity {
-                return Err(io::Error::other("项目已变化，请重新选中后再删除"));
-            }
-            sys::trash::delete_permanently(&self.path)
-        });
-        ItemResult {
-            source: Some(self.path),
-            target: None,
-            result,
+        delete_local_item(self.path, self.identity)
+    }
+}
+
+/// 等待确认期间保留路径和项目身份，防止删除同路径的替换项目。
+pub struct PermanentDeleteTarget {
+    pub path: PathBuf,
+    identity: Option<FileIdentity>,
+}
+
+impl PermanentDeleteTarget {
+    #[must_use]
+    pub fn capture(path: PathBuf) -> Self {
+        let identity = FileIdentity::read(&path).ok();
+        Self { path, identity }
+    }
+}
+
+fn delete_local_item(path: PathBuf, expected: Option<FileIdentity>) -> ItemResult {
+    let result = FileIdentity::read(&path).and_then(|identity| {
+        if Some(identity) != expected {
+            return Err(io::Error::other("项目已变化，请重新选中后再删除"));
         }
+        sys::trash::delete_permanently(&path)
+    });
+    ItemResult {
+        source: Some(path),
+        target: None,
+        result,
     }
 }
 
@@ -88,6 +106,7 @@ pub enum FileJob {
         password: Option<Zeroizing<String>>,
     },
     Trash(Vec<PathBuf>),
+    DeletePermanently(Vec<PermanentDeleteTarget>),
     TransferFromTrash {
         sources: Arc<[TrashTransferSource]>,
         directory: PathBuf,
@@ -107,6 +126,7 @@ pub enum JobKind {
     ExtractArchive,
     Compress,
     Trash,
+    DeletePermanently,
     TransferFromTrash { mode: TransferMode },
     RestoreTrash,
     DeleteFromTrash,
@@ -161,6 +181,7 @@ impl FileJob {
             Self::ExtractArchive { .. } => JobKind::ExtractArchive,
             Self::Compress { .. } => JobKind::Compress,
             Self::Trash(_) => JobKind::Trash,
+            Self::DeletePermanently(_) => JobKind::DeletePermanently,
             Self::TransferFromTrash { mode, .. } => JobKind::TransferFromTrash { mode: *mode },
             Self::RestoreTrash(_) => JobKind::RestoreTrash,
             Self::DeleteFromTrash(_) => JobKind::DeleteFromTrash,
@@ -280,6 +301,10 @@ impl FileJob {
                     source: Some(path),
                     target: None,
                 })
+                .collect(),
+            Self::DeletePermanently(targets) => targets
+                .into_iter()
+                .map(|target| delete_local_item(target.path, target.identity))
                 .collect(),
             Self::TransferFromTrash {
                 sources,
@@ -490,6 +515,29 @@ mod tests {
         std::fs::write(&path, "替换文件")?;
         assert!(attempt.delete().result.is_err());
         assert_eq!(std::fs::read_to_string(path)?, "替换文件");
+        Ok(())
+    }
+
+    #[test]
+    fn permanent_delete_removes_only_targets_still_matching_the_confirmation() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let unchanged = root.path().join("unchanged");
+        let replaced = root.path().join("replaced");
+        std::fs::write(&unchanged, "删除")?;
+        std::fs::write(&replaced, "原文件")?;
+        let targets = vec![
+            PermanentDeleteTarget::capture(unchanged.clone()),
+            PermanentDeleteTarget::capture(replaced.clone()),
+        ];
+        std::fs::rename(&replaced, root.path().join("original"))?;
+        std::fs::write(&replaced, "替换文件")?;
+
+        let result = FileJob::DeletePermanently(targets).run();
+        assert_eq!(result.kind, JobKind::DeletePermanently);
+        assert!(result.items[0].result.is_ok());
+        assert!(result.items[1].result.is_err());
+        assert!(!unchanged.exists());
+        assert_eq!(std::fs::read_to_string(replaced)?, "替换文件");
         Ok(())
     }
 

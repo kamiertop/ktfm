@@ -1,24 +1,31 @@
 use std::path::PathBuf;
 
-use daemon::job::{FileJob, ItemResult, JobKind, JobResult, TrashFailure};
+use daemon::job::{FileJob, ItemResult, JobKind, JobResult, PermanentDeleteTarget, TrashFailure};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Dialog;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme, FocusableExt as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AsyncWindowContext, FocusHandle, FontWeight, WeakEntity, Window, black, div, px, relative,
+    AsyncWindowContext, Div, FocusHandle, FontWeight, SharedString, WeakEntity, Window, black, div,
+    px, relative, rgb, white,
 };
+use vfs::{EntryKind, EntryOrigin};
 
 use super::App;
 use super::browser::DirectoryState;
 use super::file_operations::FileAction;
+use super::keymap::SwitchTrashConfirmationButton;
 use super::preferences::ActivePreferences;
 use crate::components::popup_surface;
 
 pub(super) struct TrashConfirmation {
     job: FileJob,
+    names: Vec<SharedString>,
     focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    delete_focus: FocusHandle,
     pane: uuid::Uuid,
     navigation_revision: u64,
 }
@@ -242,37 +249,99 @@ impl App {
             return;
         }
         let settings = &cx.global::<ActivePreferences>().0.operations;
-        let (job, confirm) = match action {
-            FileAction::EmptyTrash if self.can_empty_trash() => {
-                (FileJob::EmptyTrash, settings.confirm_empty_trash)
-            }
-            FileAction::RestoreTrash | FileAction::Trash | FileAction::DeleteFromTrash => {
-                let paths: Vec<_> = self
+        let (job, confirm, names) = match action {
+            FileAction::EmptyTrash if self.can_empty_trash() => (
+                FileJob::EmptyTrash,
+                settings.confirm_empty_trash,
+                Vec::new(),
+            ),
+            FileAction::RestoreTrash
+            | FileAction::Trash
+            | FileAction::DeleteFromTrash
+            | FileAction::DeletePermanently => {
+                let (paths, names): (Vec<_>, Vec<_>) = self
                     .pane()
                     .browser
                     .selected_entries()
-                    .map(|entry| entry.path.clone())
-                    .collect();
+                    .map(|entry| {
+                        (
+                            entry.path.clone(),
+                            entry.name.to_string_lossy().into_owned().into(),
+                        )
+                    })
+                    .unzip();
                 if paths.is_empty() {
                     return;
                 }
                 if action == FileAction::RestoreTrash {
-                    (FileJob::RestoreTrash(paths), false)
+                    (FileJob::RestoreTrash(paths), false, Vec::new())
                 } else {
                     (
                         FileJob::DeleteFromTrash(paths),
                         settings.confirm_permanent_delete,
+                        names,
                     )
                 }
             }
             _ => return,
         };
+        self.confirm_or_run_trash_job(job, confirm, names, window, cx);
+    }
+
+    pub(super) fn delete_selected_permanently(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_changes_allowed() {
+            return;
+        }
+        let (targets, names): (Vec<_>, Vec<_>) = self
+            .pane()
+            .browser
+            .selected_entries()
+            .filter(|entry| entry.kind != EntryKind::Missing && entry.origin == EntryOrigin::Local)
+            .map(|entry| {
+                (
+                    PermanentDeleteTarget::capture(entry.path.clone()),
+                    entry.name.to_string_lossy().into_owned().into(),
+                )
+            })
+            .unzip();
+        if targets.is_empty() {
+            return;
+        }
+        let confirm = cx
+            .global::<ActivePreferences>()
+            .0
+            .operations
+            .confirm_permanent_delete;
+        self.confirm_or_run_trash_job(
+            FileJob::DeletePermanently(targets),
+            confirm,
+            names,
+            window,
+            cx,
+        );
+    }
+
+    fn confirm_or_run_trash_job(
+        &mut self,
+        job: FileJob,
+        confirm: bool,
+        names: Vec<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if confirm {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             self.trash_confirmation = Some(TrashConfirmation {
                 job,
+                names,
                 focus,
+                cancel_focus: cx.focus_handle(),
+                delete_focus: cx.focus_handle(),
                 pane: self.pane().id,
                 navigation_revision: self.pane().navigation_revision,
             });
@@ -294,7 +363,7 @@ impl App {
         };
         self.close_trash_confirmation(window, cx);
         self.with_pane(confirmation.pane, |this| {
-            if this.at_trash_root()
+            if (this.at_trash_root() || matches!(confirmation.job, FileJob::DeletePermanently(_)))
                 && this.pane().navigation_revision == confirmation.navigation_revision
                 && !this.has_regular_file_job()
             {
@@ -303,62 +372,173 @@ impl App {
         });
     }
 
-    pub(super) fn trash_confirmation_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
+    pub(super) fn trash_confirmation_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let confirmation = self.trash_confirmation.as_ref()?;
-        let (title, message) = match &confirmation.job {
+        let (title, button_label, message) = match &confirmation.job {
             FileJob::EmptyTrash => (
                 "清空回收站",
-                "回收站中的所有项目将被彻底删除，无法还原。".to_owned(),
+                "清空",
+                "回收站中的所有项目将被永久删除，无法撤销。".to_owned(),
             ),
-            FileJob::DeleteFromTrash(paths) => (
-                "彻底删除",
-                format!("选中的 {} 个项目将被彻底删除，无法还原。", paths.len()),
+            FileJob::DeleteFromTrash(_) | FileJob::DeletePermanently(_) => (
+                "永久删除",
+                "删除",
+                format!(
+                    "以下 {} 个项目将被永久删除，无法撤销。",
+                    confirmation.names.len()
+                ),
             ),
             _ => return None,
         };
-        let owner = cx.weak_entity();
-        Some(
-            Dialog::new(cx)
-                .focus_handle(confirmation.focus.clone())
-                .accessibility_label(title)
-                .on_open_change(move |open, _, window, cx| {
-                    if !open {
-                        let _ =
-                            owner.update(cx, |this, cx| this.close_trash_confirmation(window, cx));
-                    }
-                })
-                .backdrop(div().size_full().bg(black().opacity(0.35)).occlude())
-                .popup(
-                    popup_surface("trash-confirmation", cx)
-                        .w(px(380.))
-                        .max_w(relative(0.9))
-                        .p_5()
-                        .occlude()
-                        .child(
-                            v_flex()
-                                .gap_3()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(div().text_sm().child(message))
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let list_background = theme.muted;
+        let border = theme.border;
+        let button_border = theme.popover_foreground.opacity(0.35);
+        let cancel_fill = black();
+        let cancel_style = ButtonCustomVariant::new(cx)
+            .foreground(white())
+            .hover(cancel_fill)
+            .active(cancel_fill);
+        let delete_fill = rgb(0xb4_23_36);
+        let delete_style = ButtonCustomVariant::new(cx)
+            .foreground(white())
+            .hover(rgb(0xa3_1f_31).into())
+            .active(rgb(0x8f_1b_2b).into());
+        let list_height = (window.viewport_size().height - px(214.)).clamp(px(100.), px(208.));
+        let header = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(div().text_sm().text_color(muted).child(message));
+
+        let buttons = h_flex()
+            .justify_center()
+            .gap_3()
+            .child(
+                Button::new("cancel-trash")
+                    .label("取消")
+                    .outline()
+                    .focus_ring(false)
+                    .track_focus(&confirmation.cancel_focus)
+                    .min_w(px(124.))
+                    .min_h(px(42.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(button_border)
+                    .when(confirmation.cancel_focus.is_focused(window), |button| {
+                        button.custom(cancel_style).bg(cancel_fill)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_trash_confirmation(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("confirm-trash")
+                    .label(button_label)
+                    .outline()
+                    .focus_ring(false)
+                    .track_focus(&confirmation.delete_focus)
+                    .min_w(px(124.))
+                    .min_h(px(42.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(button_border)
+                    .when(confirmation.delete_focus.is_focused(window), |button| {
+                        button.custom(delete_style).bg(delete_fill)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_trash_confirmation(window, cx);
+                    })),
+            );
+
+        let card = popup_surface("trash-confirmation", cx)
+            .w(px(520.))
+            .max_w(relative(0.9))
+            .rounded(px(18.))
+            .p_6()
+            .occlude()
+            .child(
+                v_flex()
+                    .gap_5()
+                    .child(header)
+                    .when(!confirmation.names.is_empty(), |content| {
+                        content.child(
+                            div()
+                                .w_full()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(border)
+                                .bg(list_background)
+                                .overflow_hidden()
                                 .child(
-                                    h_flex()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(Button::new("cancel-trash").label("取消").on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.close_trash_confirmation(window, cx);
-                                            }),
-                                        ))
-                                        .child(
-                                            Button::new("confirm-trash")
-                                                .danger()
-                                                .label(title)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.submit_trash_confirmation(window, cx);
-                                                })),
-                                        ),
+                                    v_flex()
+                                        .id("trash-confirmation-names")
+                                        .w_full()
+                                        .max_h(list_height)
+                                        .px_4()
+                                        .py_2()
+                                        .gap_1()
+                                        .children(confirmation.names.iter().cloned().map(|name| {
+                                            div().py_1().text_sm().whitespace_normal().child(name)
+                                        }))
+                                        .overflow_y_scrollbar(),
                                 ),
-                        ),
-                ),
+                        )
+                    })
+                    .child(buttons),
+            );
+
+        let owner = cx.weak_entity();
+        let submit = owner.clone();
+        let cancel_focus = confirmation.cancel_focus.clone();
+        let delete_focus = confirmation.delete_focus.clone();
+        let dialog = Dialog::new(cx)
+            .focus_handle(confirmation.focus.clone())
+            .accessibility_label(title)
+            .on_ok(move |_, window, cx| {
+                if cancel_focus.is_focused(window) {
+                    return true;
+                }
+                if delete_focus.is_focused(window) {
+                    let _ = submit.update(cx, |this, cx| {
+                        this.submit_trash_confirmation(window, cx);
+                    });
+                }
+                false
+            })
+            .on_open_change(move |open, _, window, cx| {
+                if !open {
+                    let _ = owner.update(cx, |this, cx| this.close_trash_confirmation(window, cx));
+                }
+            })
+            .backdrop(div().size_full().bg(black().opacity(0.35)).occlude())
+            .popup(card);
+        Some(
+            div()
+                .absolute()
+                .key_context("TrashConfirmation")
+                .on_action(
+                    cx.listener(|this, _: &SwitchTrashConfirmationButton, window, cx| {
+                        if let Some(confirmation) = &this.trash_confirmation {
+                            let next = if confirmation.delete_focus.is_focused(window) {
+                                &confirmation.cancel_focus
+                            } else {
+                                &confirmation.delete_focus
+                            };
+                            window.focus(next, cx);
+                        }
+                    }),
+                )
+                .child(dialog),
         )
     }
 }

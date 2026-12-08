@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
 pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
+pub const DEFAULT_PERMANENT_DELETE: &str = "ctrl-delete";
 
 /// 全部可配置快捷键，使用 GPUI 的按键格式存储。
 ///
@@ -42,6 +43,9 @@ pub struct ShortcutConfig {
     pub paste: String,
     pub rename: String,
     pub trash: String,
+    /// 永久删除所选项目，默认 Ctrl+Delete。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permanent_delete: Option<String>,
     /// 新建文件夹，默认不绑定。
     pub new_folder: String,
     /// 新建文档，默认不绑定。
@@ -82,6 +86,7 @@ impl Default for ShortcutConfig {
             paste: "ctrl-v".into(),
             rename: "f2".into(),
             trash: "delete".into(),
+            permanent_delete: Some(DEFAULT_PERMANENT_DELETE.into()),
             new_folder: String::new(),
             new_document: String::new(),
             properties: String::new(),
@@ -102,5 +107,6 @@ mod tests {
         let unbound = toml::from_str::<ShortcutConfig>("focus_search = ''").unwrap();
         assert_eq!(old.focus_search, None);
         assert_eq!(unbound.focus_search.as_deref(), Some(""));
+        assert_eq!(old.permanent_delete, None);
     }
 }
