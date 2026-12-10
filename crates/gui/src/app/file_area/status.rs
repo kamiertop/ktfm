@@ -15,7 +15,7 @@ use super::{App, STATUS_TIGHT_WIDTH};
 use crate::app::file_operations::FileAction;
 use crate::app::file_table::file_columns_controls;
 use crate::app::preferences::ActivePreferences;
-use crate::components::{icon_button, with_anchored_tooltip};
+use crate::components::{button_group, icon_button, with_anchored_tooltip};
 
 const VIEW_MODES: [(ViewMode, IconName, &str); 2] = [
     (ViewMode::List, IconName::Rows3, "列表视图"),
@@ -160,28 +160,22 @@ impl App {
             .flex_shrink_0()
             .gap_1()
             .when(!compact, |tools| {
-                tools.child(
-                    h_flex()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .p(px(1.))
-                        .children(VIEW_MODES.map(|(view, icon, label)| {
-                            with_anchored_tooltip(
-                                label,
-                                icon_button(label, icon, label)
-                                    .small()
-                                    .selected(mode == view)
-                                    .toggled(mode == view)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.with_pane(pane_id, |this| {
-                                            this.set_view_mode(view, cx)
-                                        });
-                                    })),
-                                label,
-                            )
-                        })),
-                )
+                tools.child(button_group(cx.theme().border).children(VIEW_MODES.map(
+                    |(view, icon, label)| {
+                        with_anchored_tooltip(
+                            label,
+                            icon_button(label, icon, label)
+                                .small()
+                                .rounded(px(0.))
+                                .selected(mode == view)
+                                .toggled(mode == view)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.with_pane(pane_id, |this| this.set_view_mode(view, cx));
+                                })),
+                            label,
+                        )
+                    },
+                )))
             })
             .when(compact || mode == ViewMode::List, |tools| {
                 let icon = if compact {

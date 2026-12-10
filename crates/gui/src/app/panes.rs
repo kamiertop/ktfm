@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{
     ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
 };
@@ -104,7 +104,7 @@ pub(super) struct BrowserPane {
     pub(super) search_open: bool,
     pub(super) browser: Browser,
     pub(super) breadcrumb_scroll: BreadcrumbScroll,
-    pub(super) path_editor: Option<PathEditor>,
+    pub(super) path_editor: PathEditor,
     pub(super) file_table: Option<Entity<FileTable>>,
     pub(super) view_mode: ViewMode,
     pub(super) zoom_step: i8,
@@ -141,10 +141,27 @@ impl BrowserPane {
         let id = Uuid::new_v4();
         let view = &cx.global::<ActivePreferences>().0.view;
         let (view_mode, show_hidden) = (view.view_mode, view.show_hidden_files);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件名"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径或搜索文件"));
         cx.observe(&search, move |app, search, cx| {
             let query = search.read(cx).value().to_string();
             app.with_pane(id, |app| app.search_directory(query, cx));
+        })
+        .detach();
+        cx.subscribe_in(&search, window, move |app, _, event, window, cx| {
+            app.with_pane(id, |app| match event {
+                InputEvent::Change => app.check_path_input(false, window, cx),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => {
+                    app.check_path_input(true, window, cx);
+                }
+                InputEvent::Blur => {
+                    app.reset_path_suggestions();
+                    cx.notify();
+                }
+                _ => {}
+            });
         })
         .detach();
         Self {
@@ -157,7 +174,7 @@ impl BrowserPane {
             search_open: false,
             browser: Browser::new(show_hidden),
             breadcrumb_scroll: BreadcrumbScroll::default(),
-            path_editor: None,
+            path_editor: PathEditor::default(),
             file_table: None,
             view_mode,
             zoom_step: 0,

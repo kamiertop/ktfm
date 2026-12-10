@@ -9,7 +9,7 @@ use gpui_kit::{Anchor, Context, IntoElement, ParentElement, Styled, Window, px};
 
 use super::preferences::{ActivePreferences, save_theme_preference};
 use crate::app::App;
-use crate::components::{title_bar, title_icon_button, with_tooltip};
+use crate::components::{button_group, title_bar, title_icon_button, with_tooltip};
 use crate::style::toolbar_border_color;
 
 impl App {
@@ -32,13 +32,10 @@ impl App {
             .flex_shrink_0()
             .gap_1()
             .child(
-                h_flex()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(toolbar_border_color(cx.theme()))
-                    .px(px(2.))
+                button_group(toolbar_border_color(cx.theme()))
                     .child(with_tooltip(
                         title_icon_button("back", IconName::ArrowLeft, "后退")
+                            .rounded(px(0.))
                             .disabled(!self.can_go_back())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.go_back(window, cx);
@@ -47,6 +44,7 @@ impl App {
                     ))
                     .child(with_tooltip(
                         title_icon_button("forward", IconName::ArrowRight, "前进")
+                            .rounded(px(0.))
                             .disabled(!self.can_go_forward())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.go_forward(window, cx);
@@ -55,6 +53,7 @@ impl App {
                     ))
                     .child(with_tooltip(
                         title_icon_button("go-up", IconName::ArrowUp, "上一级目录")
+                            .rounded(px(0.))
                             .disabled(self.parent_location().is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(parent) = this.parent_location() {
@@ -112,7 +111,9 @@ impl App {
             };
             with_tooltip(
                 title_icon_button(id, icon, label)
+                    .rounded(px(0.))
                     .disabled(!can_split && !merge)
+                    .selected(merge)
                     .toggled(merge)
                     .on_click(
                         cx.listener(move |this, _, window, cx| match (layout, merge) {
@@ -124,7 +125,7 @@ impl App {
                 tooltip,
             )
         };
-        let split_controls = h_flex()
+        let split_controls = button_group(toolbar_border_color(cx.theme()))
             .child(split_button(
                 SplitLayout::SideBySide,
                 "split-right",

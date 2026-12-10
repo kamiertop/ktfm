@@ -29,7 +29,7 @@ use super::App;
 use super::bookmarks::BookmarkDrag;
 use super::browser::Browser;
 use super::file_area::{PENDING_CUT_OPACITY, entry_source, format_size};
-use super::file_icon::file_icon;
+use super::file_icon::{entry_icon_fallback, file_icon};
 use super::file_operations::{FileClipboard, clipboard_marker};
 use super::io_queue::IoQueue;
 use super::menu::file_menu_trigger;
@@ -420,7 +420,7 @@ impl TableDelegate for FileTableDelegate {
         // 占满单元格的内容区，让图标和文字共用行的垂直中心。
         let cell = h_flex().size_full().items_center().min_w_0();
         if matches!(column, FileColumn::Name) {
-            let icon = entry_appearance(kind, entry.display_path().unwrap_or(&path)).0;
+            let icon = entry_icon_fallback(entry);
             let source = self.show_source.then(|| entry_source(entry)).flatten();
             let icon = file_icon(kind, &path, icon, self.icon_size, window, cx);
             let name = v_flex()

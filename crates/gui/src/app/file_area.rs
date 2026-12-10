@@ -313,7 +313,7 @@ impl App {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.browser_toolbar(width, cx))
+            .child(self.browser_toolbar(width, window, cx))
             .child(
                 div()
                     .id("file-area-entries")

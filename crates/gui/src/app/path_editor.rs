@@ -1,107 +1,66 @@
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AppContext, Entity, Focusable, Result, Role, Subscription, Task, Window, deferred, div,
-    relative,
-};
+use gpui_kit::{AnyElement, Entity, Result, Role, Task, Window, deferred, div, relative};
 
 use super::App;
-use super::keymap::{CancelPathEdit, NextPathSuggestion, PreviousPathSuggestion, SubmitPathEdit};
+use super::browser::is_navigation_path;
+use super::keymap::{NextPathSuggestion, PreviousPathSuggestion};
 use crate::components::popup_surface;
 use crate::style::file_selection_color;
 
 const MAX_SUGGESTIONS: usize = 6;
 
+#[derive(Default)]
 pub(super) struct PathEditor {
-    input: Entity<InputState>,
     suggestions: Vec<String>,
     selected: Option<usize>,
     error: Option<String>,
-    _input_events: Subscription,
-    _blur: Subscription,
     work: Option<Task<()>>,
 }
 
 impl App {
-    pub(super) fn toggle_path_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane_id = self.pane().id;
-        if self.pane().path_editor.is_some() {
-            self.close_path_editor(window, cx);
+    pub(super) fn reset_path_suggestions(&mut self) {
+        self.panes[self.pane_target].path_editor = PathEditor::default();
+    }
+
+    pub(super) fn check_path_input(
+        &mut self,
+        submit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.pane();
+        let value = pane.search.read(cx).value();
+        if !pane.search_visible() || !is_navigation_path(&value) {
+            self.reset_path_suggestions();
+            cx.notify();
             return;
         }
-        let value = self.location().and_then(Path::to_str).unwrap_or("");
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("输入路径")
-                .default_value(value.to_owned())
-        });
-        let input_events = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.with_pane(pane_id, |this| this.check_path_input(false, window, cx));
+        if submit {
+            if !self.pane_changes_allowed() {
+                return;
             }
-        });
-        let blur = cx.on_blur(
-            &input.read(cx).focus_handle(cx),
-            window,
-            move |this, _, cx| {
-                this.with_pane(pane_id, |this| {
-                    this.panes[this.pane_target].path_editor = None;
-                    cx.notify();
-                });
-            },
-        );
-        input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
-        self.panes[self.pane_target].path_editor = Some(PathEditor {
-            input,
-            suggestions: Vec::new(),
-            selected: None,
-            error: None,
-            _input_events: input_events,
-            _blur: blur,
-            work: None,
-        });
-        cx.notify();
-    }
-
-    pub(super) fn close_path_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.panes[self.pane_target].path_editor.take() {
-            if editor.input.read(cx).focus_handle(cx).is_focused(window) {
-                window.focus(&self.focus, cx);
+            let editor = &pane.path_editor;
+            if let Some(suggestion) = editor
+                .selected
+                .and_then(|index| editor.suggestions.get(index))
+            {
+                fill_path_suggestion(&pane.search, suggestion, window, cx);
+                return;
             }
-            cx.notify();
         }
-    }
-
-    fn check_path_input(&mut self, submit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.pane();
         let pane_id = pane.id;
         let show_hidden = pane.browser.show_hidden;
         let home = self.home().map(Path::to_owned);
         let base = self.location().map(Path::to_owned).or_else(|| home.clone());
-        let Some(editor) = &mut self.panes[self.pane_target].path_editor else {
-            return;
-        };
-        let value = editor.input.read(cx).value();
-        editor.work = None;
-        editor.error = None;
-        editor.suggestions.clear();
-        editor.selected = None;
+        self.reset_path_suggestions();
         cx.notify();
-
-        if value.is_empty() {
-            if submit {
-                editor.error = Some("请输入路径".into());
-            }
-            return;
-        }
+        let editor = &mut self.panes[self.pane_target].path_editor;
 
         editor.work = Some(cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor();
@@ -128,20 +87,21 @@ impl App {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.with_pane(pane_id, |this| {
-                    let Some(editor) = &mut this.panes[this.pane_target].path_editor else {
-                        return;
-                    };
                     match result {
                         PathLookup::Open(Ok((path, kind))) => {
-                            this.close_path_editor(window, cx);
+                            this.cancel_search(window, cx);
                             if kind == vfs::EntryKind::Directory {
                                 this.navigate(path, window, cx);
                             } else {
                                 this.open_file_target(path, kind, window, cx);
                             }
                         }
-                        PathLookup::Open(Err(error)) => editor.error = Some(error),
-                        PathLookup::Suggest(suggestions) => editor.suggestions = suggestions,
+                        PathLookup::Open(Err(error)) => {
+                            this.panes[this.pane_target].path_editor.error = Some(error);
+                        }
+                        PathLookup::Suggest(suggestions) => {
+                            this.panes[this.pane_target].path_editor.suggestions = suggestions;
+                        }
                     }
                     cx.notify();
                 });
@@ -150,10 +110,7 @@ impl App {
     }
 
     fn move_path_suggestion(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(editor) = self.panes[self.pane_target].path_editor.as_mut() else {
-            cx.propagate();
-            return;
-        };
+        let editor = &mut self.panes[self.pane_target].path_editor;
         let count = editor.suggestions.len();
         if count == 0 {
             cx.propagate();
@@ -171,116 +128,92 @@ impl App {
 
     pub(super) fn path_editor_view(
         &self,
+        field: AnyElement,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let editor = self.pane().path_editor.as_ref()?;
-        let input = &editor.input;
+    ) -> impl IntoElement + use<> {
+        let pane = self.pane();
+        let editor = &pane.path_editor;
+        let input = &pane.search;
         let danger = cx.theme().danger;
         let hover = cx.theme().list_hover;
         let selected_bg = file_selection_color(cx.theme().mode);
         let selected_fg = cx.theme().popover_foreground;
         let muted = cx.theme().muted_foreground;
-        Some(
-            v_flex()
-                .id("path-editor")
-                .key_context("PathEditor")
-                .on_action(cx.listener(|this, _: &CancelPathEdit, window, cx| {
-                    cx.stop_propagation();
-                    this.close_path_editor(window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &SubmitPathEdit, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(editor) = &this.pane().path_editor
-                        && let Some(value) = editor
-                            .selected
-                            .and_then(|index| editor.suggestions.get(index))
-                    {
-                        fill_path_suggestion(&editor.input, value, window, cx);
-                        return;
-                    }
-                    this.check_path_input(true, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &NextPathSuggestion, _, cx| {
-                    this.move_path_suggestion(true, cx);
-                }))
-                .on_action(cx.listener(|this, _: &PreviousPathSuggestion, _, cx| {
-                    this.move_path_suggestion(false, cx);
-                }))
-                .min_w_0()
-                .flex_1()
-                .relative()
-                .child(Input::new(input).small())
-                .when_some(editor.error.clone(), |view, error| {
-                    view.child(
-                        div()
-                            .id("path-editor-error")
-                            .truncate()
-                            .text_xs()
-                            .text_color(danger)
-                            .child(error.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(error.clone()).build(window, cx)
-                            }),
-                    )
-                })
-                .when(!editor.suggestions.is_empty(), |view| {
-                    view.child(deferred(
-                        popup_surface("path-completions", cx)
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(relative(1.))
-                            .occlude()
-                            .p_1()
-                            .children(editor.suggestions.iter().enumerate().map(
-                                |(index, suggestion)| {
-                                    let input = input.clone();
-                                    let value = suggestion.clone();
-                                    let end = suggestion
-                                        .trim_end_matches(MAIN_SEPARATOR)
-                                        .rfind(MAIN_SEPARATOR)
-                                        .map_or(0, |index| index + MAIN_SEPARATOR.len_utf8());
-                                    let (parent, name) = suggestion.split_at(end);
-                                    let selected = editor.selected == Some(index);
-                                    h_flex()
-                                        .id(("path-suggestion", index))
-                                        .h_6()
-                                        .min_w_0()
-                                        .px_1()
-                                        .text_sm()
-                                        .rounded_sm()
-                                        .role(Role::Button)
-                                        .when(selected, |row| row.bg(selected_bg))
-                                        .cursor_pointer()
-                                        .when(!selected, |row| {
-                                            row.hover(move |style| style.bg(hover))
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            fill_path_suggestion(&input, &value, window, cx)
-                                        })
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(if selected {
-                                                    selected_fg
-                                                } else {
-                                                    muted
-                                                })
-                                                .child(parent.to_owned()),
-                                        )
-                                        .child(div().min_w_0().truncate().child(name.to_owned()))
-                                        .tooltip({
-                                            let suggestion = suggestion.clone();
-                                            move |window, cx| {
-                                                Tooltip::new(suggestion.clone()).build(window, cx)
-                                            }
-                                        })
-                                },
-                            )),
-                    ))
-                }),
-        )
+        v_flex()
+            .id("navigation-input")
+            .key_context("SearchField")
+            .on_action(cx.listener(|this, _: &NextPathSuggestion, _, cx| {
+                this.move_path_suggestion(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousPathSuggestion, _, cx| {
+                this.move_path_suggestion(false, cx);
+            }))
+            .min_w_0()
+            .flex_1()
+            .relative()
+            .child(field)
+            .when_some(editor.error.clone(), |view, error| {
+                view.child(
+                    div()
+                        .id("path-editor-error")
+                        .truncate()
+                        .text_xs()
+                        .text_color(danger)
+                        .child(error.clone())
+                        .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx)),
+                )
+            })
+            .when(!editor.suggestions.is_empty(), |view| {
+                view.child(deferred(
+                    popup_surface("path-completions", cx)
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(relative(1.))
+                        .occlude()
+                        .p_1()
+                        .children(editor.suggestions.iter().enumerate().map(
+                            |(index, suggestion)| {
+                                let input = input.clone();
+                                let value = suggestion.clone();
+                                let end = suggestion
+                                    .trim_end_matches(MAIN_SEPARATOR)
+                                    .rfind(MAIN_SEPARATOR)
+                                    .map_or(0, |index| index + MAIN_SEPARATOR.len_utf8());
+                                let (parent, name) = suggestion.split_at(end);
+                                let selected = editor.selected == Some(index);
+                                h_flex()
+                                    .id(("path-suggestion", index))
+                                    .h_6()
+                                    .min_w_0()
+                                    .px_1()
+                                    .text_sm()
+                                    .rounded_sm()
+                                    .role(Role::Button)
+                                    .when(selected, |row| row.bg(selected_bg))
+                                    .cursor_pointer()
+                                    .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+                                    .on_click(move |_, window, cx| {
+                                        fill_path_suggestion(&input, &value, window, cx)
+                                    })
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(if selected { selected_fg } else { muted })
+                                            .child(parent.to_owned()),
+                                    )
+                                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                                    .tooltip({
+                                        let suggestion = suggestion.clone();
+                                        move |window, cx| {
+                                            Tooltip::new(suggestion.clone()).build(window, cx)
+                                        }
+                                    })
+                            },
+                        )),
+                ))
+            })
     }
 }
 

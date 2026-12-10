@@ -16,7 +16,7 @@ use settings::tag::Tag;
 use uuid::Uuid;
 
 use super::App;
-use super::browser::{BrowsePosition, Browser, TabBrowseState};
+use super::browser::{BrowsePosition, Browser, TabBrowseState, search_term};
 use super::embed_terminal::TabTerminal;
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
@@ -486,11 +486,7 @@ impl App {
     pub(super) fn remember_active_tab(&mut self, cx: &Context<Self>) {
         self.remember_directory_view();
         if cx.global::<ActivePreferences>().0.view.remember_tab_state {
-            let search = self.panes[self.pane_target]
-                .search
-                .read(cx)
-                .value()
-                .to_string();
+            let search = search_term(&self.pane().search.read(cx).value()).to_owned();
             let pane = &mut self.panes[self.pane_target];
             pane.tabs[pane.active_tab].browse_state =
                 Some(pane.browser.take_tab_browse_state(search));
@@ -512,7 +508,7 @@ impl App {
         tab.resident = Some(ResidentView {
             browser: Box::new(std::mem::replace(&mut pane.browser, next)),
             search: if remember {
-                pane.search.read(cx).value().to_string()
+                search_term(&pane.search.read(cx).value()).to_owned()
             } else {
                 String::new()
             },
@@ -560,7 +556,7 @@ impl App {
                 pane.search
                     .update(cx, |input, cx| input.set_value(view.search, window, cx));
             }
-            self.close_path_editor(window, cx);
+            self.reset_path_suggestions();
             self.thumbnails.pump(&self.visible_thumbnail_tabs(), cx);
             tracing::debug!(target: "ktfm_perf", dirty, "切换到保留的标签页视图");
             if dirty {
@@ -589,7 +585,7 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_path_editor(window, cx);
+        self.reset_path_suggestions();
         let pane = &mut self.panes[self.pane_target];
         pane.navigation_revision += 1;
         pane.search_open = false;
