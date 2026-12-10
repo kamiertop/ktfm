@@ -101,6 +101,7 @@ pub(super) struct BrowserPane {
     pub(super) active_tab: usize,
     pub(super) navigation_revision: u64,
     pub(super) search: Entity<InputState>,
+    pub(super) search_open: bool,
     pub(super) browser: Browser,
     pub(super) breadcrumb_scroll: BreadcrumbScroll,
     pub(super) path_editor: Option<PathEditor>,
@@ -111,6 +112,10 @@ pub(super) struct BrowserPane {
 }
 
 impl BrowserPane {
+    pub(super) fn search_visible(&self) -> bool {
+        self.search_open || !self.browser.query.is_empty()
+    }
+
     pub(super) fn active_tab_id(&self) -> Uuid {
         self.tabs[self.active_tab].id
     }
@@ -149,6 +154,7 @@ impl BrowserPane {
             active_tab,
             navigation_revision: 0,
             search,
+            search_open: false,
             browser: Browser::new(show_hidden),
             breadcrumb_scroll: BreadcrumbScroll::default(),
             path_editor: None,
@@ -547,7 +553,6 @@ impl App {
 
     pub(super) fn sidebar_and_panes(
         &mut self,
-        radius: Pixels,
         border_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -567,6 +572,8 @@ impl App {
         let owner = cx.weak_entity();
         h_resizable("sidebar-layout")
             .with_state(&self.sidebar_resizable_state)
+            // 分隔线由侧栏右边框绘制，与标题栏边框对齐。
+            .with_handle_appearance(Rc::new(|_, _, _| Some(gpui_kit::Empty.into_any_element())))
             .on_resize(move |state, _, cx| {
                 let Some(width) = state.read(cx).sizes().first().copied() else {
                     return;
@@ -587,9 +594,13 @@ impl App {
                     .size(sidebar_width)
                     .size_range(SIDEBAR_MIN_WIDTH..SIDEBAR_MAX_WIDTH)
                     .fixed()
-                    .child(self.sidebar(radius, cx)),
+                    .child(self.sidebar(cx)),
             )
-            .child(resizable_panel().child(self.browser_panes(available, border_width, window, cx)))
+            .child(
+                resizable_panel()
+                    .bg(cx.theme().background)
+                    .child(self.browser_panes(available, border_width, window, cx)),
+            )
     }
 
     fn resizable_group(

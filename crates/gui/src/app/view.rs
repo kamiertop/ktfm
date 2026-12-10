@@ -464,15 +464,8 @@ impl Render for App {
                 this.file_shortcut(*action, window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::FocusSearch, window, cx| {
-                if this.pane_changes_allowed() {
-                    let search = &this.panes[this.active_pane].search;
-                    search.update(cx, |input, cx| {
-                        input.focus(window, cx);
-                        input.select_all(window, cx);
-                    });
-                } else {
-                    cx.propagate();
-                }
+                let pane_id = this.panes[this.active_pane].id;
+                this.with_pane(pane_id, |this| this.focus_search(window, cx));
             }))
             .on_action(cx.listener(|this, _: &keymap::CancelSearch, window, cx| {
                 this.cancel_search(window, cx);
@@ -591,12 +584,14 @@ impl Render for App {
             .relative()
             .size_full()
             .rounded(radius)
+            .overflow_hidden()
             .border(border)
             .border_color(cx.theme().border)
-            .bg(cx.theme().background)
+            // 左侧底色在外框上一并绘制，避免叠加两个圆角露出底色。
+            .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
-            .child(self.title_bar(window, radius, cx))
-            .child(self.sidebar_and_panes(radius, border, window, cx))
+            .child(self.title_bar(window, cx))
+            .child(self.sidebar_and_panes(border, window, cx))
             .when(
                 !square
                     && window.is_resizable()

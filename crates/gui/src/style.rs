@@ -15,7 +15,7 @@ pub const WINDOW_HEIGHT: Pixels = px(900.);
 pub const MIN_WINDOW_WIDTH: Pixels = px(880.);
 pub const MIN_WINDOW_HEIGHT: Pixels = px(400.);
 pub const TITLE_BAR_HEIGHT: Pixels = px(48.);
-pub const SEARCH_MAX_WIDTH: Pixels = px(320.);
+pub const NAVIGATION_LEFT_INSET: Pixels = px(4.);
 pub const TITLE_ICON_SIZE: Pixels = px(18.);
 pub const SIDEBAR_WIDTH: Pixels = px(160.);
 pub const SIDEBAR_MIN_WIDTH: Pixels = SIDEBAR_WIDTH;
@@ -27,7 +27,6 @@ const SIDEBAR_DIVIDER_DARK: u32 = 0x66b59b;
 pub const WINDOW_RADIUS: Pixels = px(18.);
 pub const WINDOW_RESIZE_EDGE: Pixels = px(5.);
 pub const WINDOW_RESIZE_CORNER: Pixels = px(12.);
-pub const WINDOW_CONTROL_ICON_SIZE: Pixels = px(16.);
 
 struct Palette {
     sidebar: &'static str,
@@ -169,6 +168,14 @@ pub fn sidebar_divider_color(mode: ThemeMode) -> Hsla {
         SIDEBAR_DIVIDER_LIGHT
     })
     .into()
+}
+
+pub fn toolbar_border_color(theme: &Theme) -> Hsla {
+    if theme.mode.is_dark() {
+        theme.border.blend(theme.foreground.opacity(0.32))
+    } else {
+        theme.border
+    }
 }
 
 pub fn volume_usage_fill(mode: ThemeMode) -> Hsla {

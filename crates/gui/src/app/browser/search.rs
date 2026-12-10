@@ -53,16 +53,34 @@ impl App {
             )
     }
 
-    pub(in crate::app) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pane().browser.query.is_empty() || !self.pane_changes_allowed() {
+    pub(in crate::app) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pane_changes_allowed() {
             cx.propagate();
             return;
         }
+        self.close_path_editor(window, cx);
+        let pane = &mut self.panes[self.pane_target];
+        pane.search_open = true;
+        pane.search.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(in crate::app) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pane().search_visible() || !self.pane_changes_allowed() {
+            cx.propagate();
+            return;
+        }
+        cx.stop_propagation();
+        self.panes[self.pane_target].search_open = false;
         self.pane()
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.search_directory(String::new(), cx);
         window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     pub(in crate::app) fn search_directory(&mut self, query: String, cx: &mut Context<Self>) {

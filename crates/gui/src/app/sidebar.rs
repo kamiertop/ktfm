@@ -7,7 +7,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Background, Div, ElementId, Hsla, Pixels, Role, SharedString, Stateful, div, linear_color_stop,
+    Background, Div, ElementId, Hsla, Role, SharedString, Stateful, div, linear_color_stop,
     linear_gradient, px, relative,
 };
 use settings::config::tab::Location;
@@ -25,11 +25,14 @@ use crate::style::{
 };
 
 impl App {
-    pub(super) fn sidebar(&self, radius: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, border, foreground, danger) = (
-            theme.sidebar,
-            theme.sidebar_border,
+        let (border, foreground, danger) = (
+            if self.sidebar_resizable_state.read(cx).is_resizing() {
+                theme.ring
+            } else {
+                theme.sidebar_border
+            },
             theme.sidebar_foreground,
             theme.danger,
         );
@@ -304,8 +307,6 @@ impl App {
             .w_full()
             .min_h_0()
             .flex_shrink_0()
-            .rounded_bl(radius)
-            .bg(background)
             .text_color(foreground)
             .child(
                 div()

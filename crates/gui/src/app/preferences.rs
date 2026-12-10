@@ -9,8 +9,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable, FontWeight, Global,
-    KeyDownEvent, Pixels, Result, Role, TitlebarOptions, WeakEntity, Window,
+    AnyWindowHandle, AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, Global, KeyDownEvent, Pixels, Result, Role, TitlebarOptions, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, px, rgb, size,
     transparent_black,
 };
@@ -238,13 +238,20 @@ impl App {
         if self.preferences_opening {
             return;
         }
-        if self.preferences.is_some_and(|handle| {
-            handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        }) {
+        if let Some(handle) = self.preferences.map(AnyWindowHandle::from)
+            && cx.windows().contains(&handle)
+        {
+            // 窗口正在处理事件时可能暂时不可更新，等本轮事件结束再激活。
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| {
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                });
+            });
             return;
         }
+        self.preferences = None;
 
         let owner = cx.entity();
         let window_owner = owner.clone();
