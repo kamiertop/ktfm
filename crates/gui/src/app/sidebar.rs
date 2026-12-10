@@ -14,7 +14,7 @@ use settings::config::tab::Location;
 use sys::mount::{Volume, VolumeSource};
 
 use super::App;
-use super::bookmarks::BookmarkDrag;
+use super::bookmarks::BrowserDrag;
 use super::context_menus::{MenuEntries, MenuItem, MenuScope};
 use super::preferences::ActivePreferences;
 use super::tags::tag_color;
@@ -68,13 +68,13 @@ impl App {
                     )
                     .cursor_pointer()
                     .on_drag(
-                        BookmarkDrag::Existing {
+                        BrowserDrag::Existing {
                             id,
                             name,
                             icon,
                             color,
                         },
-                        BookmarkDrag::preview,
+                        BrowserDrag::preview,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_bookmark(id, window, cx);
@@ -328,7 +328,13 @@ fn bookmark_drop_half(before: Option<uuid::Uuid>, upper: bool, cx: &Context<App>
         .right_0()
         .when(upper, |zone| zone.top(px(-1.)).bottom(relative(0.5)))
         .when(!upper, |zone| zone.top(relative(0.5)).bottom(px(-1.)))
-        .drag_over::<BookmarkDrag>(move |style, _, _, _| {
+        .can_drop(|drag, _, _| {
+            matches!(
+                drag.downcast_ref::<BrowserDrag>(),
+                Some(BrowserDrag::Folder(_) | BrowserDrag::Existing { .. })
+            )
+        })
+        .drag_over::<BrowserDrag>(move |style, _, _, _| {
             let style = if upper {
                 style.border_t_2()
             } else {
@@ -336,7 +342,7 @@ fn bookmark_drop_half(before: Option<uuid::Uuid>, upper: bool, cx: &Context<App>
             };
             style.border_color(color)
         })
-        .on_drop(cx.listener(move |this, drag: &BookmarkDrag, _, cx| {
+        .on_drop(cx.listener(move |this, drag: &BrowserDrag, _, cx| {
             this.drop_bookmark(drag, before, cx);
         }))
 }

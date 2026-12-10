@@ -30,6 +30,10 @@ impl App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let label = "复制路径";
+        let tooltip = path.as_ref().map_or_else(
+            || label.to_owned(),
+            |path| format!("{label}\n{}", path.display()),
+        );
         with_anchored_tooltip(
             "copy-path",
             icon_button("copy-full-path", IconName::Copy, label)
@@ -47,7 +51,7 @@ impl App {
                     }
                     cx.notify();
                 })),
-            label,
+            tooltip,
         )
     }
 

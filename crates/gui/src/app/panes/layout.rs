@@ -170,6 +170,25 @@ impl PaneLayout {
     }
 
     pub(super) fn split(&mut self, active: usize, layout: SplitLayout, forward: bool) -> usize {
+        self.split_at(active, layout, forward, false)
+    }
+
+    pub(super) fn split_adjacent(
+        &mut self,
+        active: usize,
+        layout: SplitLayout,
+        forward: bool,
+    ) -> usize {
+        self.split_at(active, layout, forward, true)
+    }
+
+    fn split_at(
+        &mut self,
+        active: usize,
+        layout: SplitLayout,
+        forward: bool,
+        adjacent: bool,
+    ) -> usize {
         let (column, row, start) = self.pane_row(active);
         match layout {
             SplitLayout::SideBySide
@@ -182,10 +201,10 @@ impl PaneLayout {
                 index
             }
             SplitLayout::SideBySide => {
-                let (column, index) = if forward {
-                    (self.columns.len(), self.pane_count())
-                } else {
-                    (column, start)
+                let (column, index) = match (forward, adjacent) {
+                    (true, true) => (column + 1, start + self.columns[column].pane_count()),
+                    (true, false) => (self.columns.len(), self.pane_count()),
+                    (false, _) => (column, start),
                 };
                 self.columns.insert(column, PaneColumn::default());
                 self.equalize_columns();
@@ -244,5 +263,14 @@ mod tests {
         layout.remove_pane(column, row);
         assert_eq!(layout.columns.len(), 2);
         assert_eq!(layout.neighbor(0, SplitLayout::SideBySide, true), Some(1));
+    }
+
+    #[test]
+    fn dropping_to_the_right_inserts_before_an_existing_neighbor() {
+        let mut layout = PaneLayout::default();
+        assert_eq!(layout.split(0, SplitLayout::SideBySide, true), 1);
+        assert_eq!(layout.split_adjacent(0, SplitLayout::SideBySide, true), 1);
+        assert_eq!(layout.neighbor(0, SplitLayout::SideBySide, true), Some(1));
+        assert_eq!(layout.neighbor(1, SplitLayout::SideBySide, true), Some(2));
     }
 }

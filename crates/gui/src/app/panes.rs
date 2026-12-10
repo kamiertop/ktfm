@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
@@ -12,7 +13,7 @@ use gpui_kit::{
     AnyElement, AppContext, Bounds, Div, Entity, MouseButton, MouseDownEvent, Pixels, SharedString,
     Size, Stateful, Window, div, px, size,
 };
-use settings::config::tab::{GridSession, PaneColumn, SplitLayout};
+use settings::config::tab::{GridSession, Location, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
 use uuid::Uuid;
 
@@ -89,6 +90,8 @@ fn restored_zoom_step(mode: ViewMode, step: i8, fine_zoom_steps: bool) -> i8 {
     clamp_zoom_step(mode, step)
 }
 
+mod drop;
+pub(super) use drop::{FileDropTarget, folder_drop_feedback};
 mod layout;
 pub(super) use layout::PaneLayout;
 const MIN_COLUMN_WIDTH: Pixels = px(200.);
@@ -273,11 +276,31 @@ impl App {
             return;
         }
         let index = self.pane_layout.split(self.active_pane, layout, forward);
-        let tab = BrowserTab::new(Uuid::new_v4(), self.current_location().cloned());
+        self.insert_split_pane(index, self.current_location().cloned(), None, window, cx);
+    }
+
+    fn insert_split_pane(
+        &mut self,
+        index: usize,
+        location: Option<Location>,
+        reveal: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = BrowserTab::new(Uuid::new_v4(), location);
         let pane = BrowserPane::new(vec![tab], 0, window, cx);
         self.panes.insert(index, pane);
         self.select_pane(index);
         self.load_directory(window, cx);
+        let browser = &mut self.panes[index].browser;
+        browser.reveal_path = reveal;
+        if browser
+            .reveal_path
+            .as_ref()
+            .is_some_and(|path| browser.visible_entry_index(path).is_some())
+        {
+            browser.restore_snapshot_position();
+        }
         window.focus(&self.focus, cx);
         self.save_workspace(cx);
     }

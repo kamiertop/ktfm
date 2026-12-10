@@ -25,11 +25,12 @@ use super::{
     GRID_LABEL_LINES, GRID_SOURCE_LINE_HEIGHT, PENDING_CUT_OPACITY, entry_source,
 };
 use crate::app::App;
-use crate::app::bookmarks::BookmarkDrag;
+use crate::app::bookmarks::BrowserDrag;
 use crate::app::browser::DirectoryState;
 use crate::app::file_icon::{entry_icon_fallback, file_icon};
 use crate::app::file_operations::{FileClipboard, clipboard_marker};
 use crate::app::menu::file_menu_trigger;
+use crate::app::panes::folder_drop_feedback;
 use crate::app::thumbnails::{FAILED_RETRY, ThumbnailKey, ThumbnailPriority, Thumbnails};
 use crate::components::truncated_text;
 use crate::model::entry_appearance;
@@ -518,8 +519,9 @@ impl App {
             index,
             clipboard_mode,
             directory: file.kind == EntryKind::Directory,
-            folder_path: (file.kind == EntryKind::Directory && !self.in_trash())
-                .then(|| file.path.clone()),
+            drag: (!self.in_trash())
+                .then(|| BrowserDrag::for_entry(file))
+                .flatten(),
             selected: pane.browser.is_selected(&file.path),
         };
         if card.read(cx).state.as_ref() != Some(&state) {
@@ -551,7 +553,7 @@ struct GridCardState {
     index: usize,
     clipboard_mode: Option<TransferMode>,
     directory: bool,
-    folder_path: Option<PathBuf>,
+    drag: Option<BrowserDrag>,
     selected: bool,
 }
 
@@ -576,7 +578,7 @@ impl Render for GridCard {
             index,
             clipboard_mode,
             directory: is_directory,
-            folder_path,
+            drag,
             selected,
         } = state;
         let (
@@ -600,7 +602,11 @@ impl Render for GridCard {
         );
         let name = name.clone();
         let source = source.clone();
-        let folder_drag = folder_path.clone().map(BookmarkDrag::Folder);
+        let drag = drag.clone();
+        let drop_folder = match &drag {
+            Some(BrowserDrag::Folder(path)) => Some(path.clone()),
+            _ => None,
+        };
         let owner = self.owner.clone();
         let click_owner = owner.clone();
         let middle_owner = owner.clone();
@@ -675,8 +681,9 @@ impl Render for GridCard {
                 entry.child(clipboard_marker(mode, cx).absolute().top_1().right_1())
             });
         card
-            .when_some(folder_drag, |entry, folder| {
-                entry.on_drag(folder, BookmarkDrag::preview)
+            .when_some(drag, |entry, drag| entry.on_drag(drag, BrowserDrag::preview))
+            .when_some(drop_folder, |entry, destination| {
+                folder_drop_feedback(entry, destination, owner.clone())
             })
             .when(!selected, |entry| entry.hover(|style| style.bg(hover)))
             .cursor_pointer()

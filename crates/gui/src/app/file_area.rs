@@ -2,23 +2,26 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Scrollbar, ScrollbarMode};
+use gpui_kit::base::{ElementExt as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ClickEvent, ClipboardItem, DispatchPhase, HitboxBehavior, ListOffset,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollEvent,
-    ScrollStrategy, UniformListScrollHandle, Window, canvas, div, list, point, px, quad,
+    BorderStyle, Bounds, ClickEvent, ClipboardItem, DispatchPhase, ExternalPaths, HitboxBehavior,
+    ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role,
+    ScrollEvent, ScrollStrategy, UniformListScrollHandle, Window, canvas, div, list, point, px,
+    quad,
 };
 use settings::command::AppCommand;
 use settings::config::view::ViewMode;
 use vfs::{Entry, EntryOrigin};
 
 use super::App;
+use super::bookmarks::BrowserDrag;
 use super::browser::{DirectoryState, FilterPhase, SelectedSize};
 use super::file_table::{HEADER_HEIGHT, RIGHT_CLICK_WIDTH, SCROLLBAR_WIDTH};
+use super::panes::FileDropTarget;
 use super::panes::{clamp_zoom_step, zoom_icon_size};
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
@@ -79,7 +82,7 @@ pub(super) fn entry_source(entry: &Entry) -> Option<String> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct FileLayout {
+pub(super) struct FileLayout {
     grid: bool,
     icon_size: Pixels,
     tile_width: Pixels,
@@ -92,6 +95,23 @@ struct FileLayout {
 }
 
 impl FileLayout {
+    pub(super) fn content_viewport(
+        self,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        // 表头和滚动条保留原有的鼠标交互。
+        let header = if self.grid { px(0.) } else { HEADER_HEIGHT };
+        Bounds::from_corners(
+            point(bounds.left(), (bounds.top() + header).min(bounds.bottom())),
+            point(
+                (bounds.right() - SCROLLBAR_WIDTH).max(bounds.left()),
+                bounds.bottom(),
+            ),
+        )
+        .intersect(&window.content_mask().bounds)
+    }
+
     fn new(
         mode: ViewMode,
         step: i8,
@@ -308,6 +328,10 @@ impl App {
         let status_hover = cx.theme().list_hover;
         let selection_color = cx.theme().primary;
         let selection_bounds = self.pane().browser.selection_drag_bounds();
+        let drop_target = FileDropTarget::new(pane_id, layout);
+        let drop_measure = drop_target.clone();
+        let drop_internal = drop_target.clone();
+        let drop_external = drop_target.clone();
 
         v_flex()
             .flex_1()
@@ -317,6 +341,21 @@ impl App {
             .child(
                 div()
                     .id("file-area-entries")
+                    .on_prepaint(move |bounds, window, _| drop_measure.measure(bounds, window))
+                    .on_drop(cx.listener(move |app, drag: &BrowserDrag, window, cx| {
+                        if let Some(path) = drag.path() {
+                            drop_internal.transfer(
+                                app,
+                                std::slice::from_ref(path),
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .on_drop(cx.listener(move |app, drag: &ExternalPaths, window, cx| {
+                        drop_external.transfer(app, drag.paths(), true, window, cx);
+                    }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if this.pane().id == pane_id
                             && !event.modifiers().control
@@ -442,6 +481,7 @@ impl App {
                             .inset_0(),
                         )
                     })
+                    .children(self.split_drop_targets(drop_target, cx))
                     .map(|area| {
                         if !self.in_trash() && self.location().is_none() && count == 0 {
                             return area.into_any_element();
@@ -574,7 +614,7 @@ impl App {
     }
 
     // 滚动层会平移旧行的绘制记录，命中几何在手势发生时按当前偏移计算。
-    fn measure_selection_hitboxes(
+    pub(super) fn measure_selection_hitboxes(
         browser: &super::browser::Browser,
         layout: FileLayout,
         viewport: Bounds<Pixels>,
@@ -636,16 +676,7 @@ impl App {
         let owner = cx.weak_entity();
         canvas(
             move |bounds, window, _| {
-                // 表头和滚动条保留原有的鼠标交互。
-                let header = if layout.grid { px(0.) } else { HEADER_HEIGHT };
-                let viewport = Bounds::from_corners(
-                    point(bounds.left(), (bounds.top() + header).min(bounds.bottom())),
-                    point(
-                        (bounds.right() - SCROLLBAR_WIDTH).max(bounds.left()),
-                        bounds.bottom(),
-                    ),
-                )
-                .intersect(&window.content_mask().bounds);
+                let viewport = layout.content_viewport(bounds, window);
                 window.insert_hitbox(viewport, HitboxBehavior::Normal)
             },
             move |_, hitbox, window, _| {

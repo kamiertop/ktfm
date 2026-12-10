@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use settings::config::bookmark::{Bookmark, BookmarkKind, Bookmarks};
 use uuid::Uuid;
-use vfs::EntryKind;
+use vfs::{Entry, EntryKind, EntryOrigin};
 
 use super::App;
 use super::directory_properties::DirectoryProperties;
@@ -22,8 +22,10 @@ use super::workspace::WorkspaceWriter;
 use crate::components::popup_surface;
 use crate::style::{SIDEBAR_ICON_SIZE, icon_color};
 
-pub(super) enum BookmarkDrag {
+#[derive(Clone, PartialEq)]
+pub(super) enum BrowserDrag {
     Folder(PathBuf),
+    File(PathBuf, IconName),
     Existing {
         id: Uuid,
         name: String,
@@ -32,27 +34,51 @@ pub(super) enum BookmarkDrag {
     },
 }
 
-impl BookmarkDrag {
+impl BrowserDrag {
+    pub(super) fn path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::File(path, _) | Self::Folder(path) => Some(path),
+            Self::Existing { .. } => None,
+        }
+    }
+
+    pub(super) fn for_entry(entry: &Entry) -> Option<Self> {
+        if !matches!(entry.origin, EntryOrigin::Local) {
+            return None;
+        }
+        match entry.kind {
+            EntryKind::Directory => Some(Self::Folder(entry.path.clone())),
+            EntryKind::File | EntryKind::Symlink => Some(Self::File(
+                entry.path.clone(),
+                super::file_icon::entry_icon_fallback(entry),
+            )),
+            _ => None,
+        }
+    }
+
     pub(super) fn preview(
         &self,
         cursor_offset: Point<Pixels>,
         _: &mut Window,
         cx: &mut gpui_kit::App,
-    ) -> Entity<BookmarkDragPreview> {
+    ) -> Entity<BrowserDragPreview> {
         let (name, icon, color) = match self {
-            Self::Folder(path) => (
+            Self::Folder(path) | Self::File(path, _) => (
                 path.file_name()
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy()
                     .into_owned(),
-                IconName::Folder,
+                match self {
+                    Self::File(_, icon) => *icon,
+                    _ => IconName::Folder,
+                },
                 None,
             ),
             Self::Existing {
                 name, icon, color, ..
             } => (name.clone(), *icon, *color),
         };
-        cx.new(|_| BookmarkDragPreview {
+        cx.new(|_| BrowserDragPreview {
             name,
             icon,
             color,
@@ -61,14 +87,14 @@ impl BookmarkDrag {
     }
 }
 
-pub(super) struct BookmarkDragPreview {
+pub(super) struct BrowserDragPreview {
     name: String,
     icon: IconName,
     color: Option<Hsla>,
     cursor_offset: Point<Pixels>,
 }
 
-impl Render for BookmarkDragPreview {
+impl Render for BrowserDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // GPUI 从鼠标位置减去起拖偏移来定位预览，补回偏移后只留固定间距。
         let offset = self.cursor_offset + point(px(12.), px(12.));
@@ -76,7 +102,7 @@ impl Render for BookmarkDragPreview {
             .color
             .unwrap_or_else(|| icon_color(self.icon, cx.theme().mode));
         div().child(
-            popup_surface("bookmark-folder-drag", cx)
+            popup_surface("browser-drag", cx)
                 .relative()
                 .left(offset.x)
                 .top(offset.y)
@@ -117,7 +143,7 @@ pub(super) struct BookmarkRename {
 impl App {
     pub(super) fn drop_bookmark(
         &mut self,
-        drag: &BookmarkDrag,
+        drag: &BrowserDrag,
         before: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
@@ -126,7 +152,7 @@ impl App {
             return;
         }
         match drag {
-            BookmarkDrag::Folder(path) => {
+            BrowserDrag::Folder(path) => {
                 if bookmarks.find(path).is_some() {
                     return;
                 }
@@ -143,13 +169,13 @@ impl App {
                     cx,
                 );
             }
-            BookmarkDrag::Existing { id, .. }
+            BrowserDrag::Existing { id, .. }
                 if Some(*id) != before && bookmarks.get(*id).is_some() =>
             {
                 let id = *id;
                 self.change_bookmarks(move |bookmarks| bookmarks.move_before(id, before), cx);
             }
-            BookmarkDrag::Existing { .. } => {}
+            BrowserDrag::Existing { .. } | BrowserDrag::File(..) => {}
         }
     }
 
