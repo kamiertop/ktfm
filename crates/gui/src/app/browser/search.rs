@@ -14,6 +14,18 @@ use super::{App, Browser, DirectoryState, FilterPhase, ReadTask, Selection, TabB
 
 const IMMEDIATE_SEARCH_LIMIT: usize = 2_048;
 
+pub(in crate::app) fn is_navigation_path(input: &str) -> bool {
+    Path::new(input).is_absolute()
+        || input == "~"
+        || ["~/", "./", "../"]
+            .iter()
+            .any(|prefix| input.starts_with(prefix))
+}
+
+pub(in crate::app) fn search_term(input: &str) -> &str {
+    if is_navigation_path(input) { "" } else { input }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum SearchUpdate {
     Typing,
@@ -58,12 +70,17 @@ impl App {
             cx.propagate();
             return;
         }
-        self.close_path_editor(window, cx);
+        let path = self.location().and_then(Path::to_str).map(str::to_owned);
         let pane = &mut self.panes[self.pane_target];
         pane.search_open = true;
         pane.search.update(cx, |input, cx| {
+            if input.value().is_empty()
+                && let Some(path) = path
+            {
+                input.set_value(path, window, cx);
+            }
             input.focus(window, cx);
-            input.select_all(window, cx);
+            input.set_selected_range(0..input.value().len(), cx);
         });
         cx.notify();
     }
@@ -75,6 +92,7 @@ impl App {
         }
         cx.stop_propagation();
         self.panes[self.pane_target].search_open = false;
+        self.reset_path_suggestions();
         self.pane()
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -93,6 +111,8 @@ impl App {
         options: SearchOptions,
         cx: &mut Context<Self>,
     ) {
+        // 导航路径留在输入框中，目录搜索只使用关键词。
+        let input = search_term(input);
         let query = options.pattern(input);
         let browser = &self.pane().browser;
         if browser.query == query && browser.search_options == options {
@@ -487,6 +507,22 @@ impl Browser {
 mod tests {
     use super::*;
     use vfs::{Entry, EntryKind};
+
+    #[test]
+    fn navigation_paths_are_distinct_from_search_terms() {
+        let absolute = std::env::current_dir().expect("应能读取测试工作目录");
+        assert!(is_navigation_path(
+            absolute.to_str().expect("测试路径应是 UTF-8")
+        ));
+        for path in ["~", "~/documents", "./notes", "../notes"] {
+            assert!(is_navigation_path(path));
+            assert!(search_term(path).is_empty());
+        }
+        for term in ["", ".", "report.pdf", "annual report", "report.*"] {
+            assert!(!is_navigation_path(term));
+            assert_eq!(search_term(term), term);
+        }
+    }
 
     #[test]
     fn confirmed_search_hits_replace_cached_entries_without_duplicates() {

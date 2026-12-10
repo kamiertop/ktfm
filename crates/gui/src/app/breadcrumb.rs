@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, Selectable as _, StyledExt};
@@ -8,13 +8,14 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Pixels, Role, ScrollHandle, SharedString, div, point, px};
+use gpui_kit::{Pixels, Role, ScrollHandle, SharedString, Window, div, point, px};
 use settings::config::tab::Location;
 use settings::config::workspace::SavedPath;
 
-use super::browser::SearchOptions;
+use super::browser::{SearchOptions, is_navigation_path};
+use super::file_icon::{entry_icon_fallback, file_icon};
 use crate::app::App;
-use crate::components::{icon_button, with_anchored_tooltip};
+use crate::components::{icon_button, truncated_text, with_anchored_tooltip};
 use crate::style::{NAVIGATION_LEFT_INSET, toolbar_border_color};
 
 const SCROLLBAR_HEIGHT: Pixels = px(6.);
@@ -23,6 +24,7 @@ const SCROLLBAR_HEIGHT: Pixels = px(6.);
 pub(super) struct BreadcrumbScroll {
     handle: ScrollHandle,
     navigation_revision: u64,
+    selected_path: Option<PathBuf>,
 }
 
 fn reveal_path_end(scroll: &ScrollHandle) {
@@ -48,29 +50,22 @@ impl App {
     pub(super) fn browser_toolbar(
         &mut self,
         width: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let editing = self.pane().path_editor.is_some();
-        let searching = !editing && self.pane().search_visible();
+        let searching = self.pane().search_visible();
         let compact = width < px(190.);
         let tight = width < px(150.);
-        let (edit_icon, edit_label) = if editing {
-            (IconName::X, "取消编辑路径")
-        } else {
-            (IconName::Pencil, "编辑路径")
-        };
         let foreground = cx.theme().muted_foreground;
         let field_background = cx.theme().muted.opacity(0.35);
         let field_border = toolbar_border_color(cx.theme());
-        let field = if let Some(editor) = self.path_editor_view(cx) {
-            editor.into_any_element()
-        } else if searching {
+        let field = if searching {
             let (scope, _) = self.location_appearance(self.current_location(), cx);
-            h_flex()
-                .key_context("SearchField")
+            let path_input = is_navigation_path(&self.pane().search.read(cx).value());
+            let input = h_flex()
                 .flex_1()
                 .min_w_0()
-                .when(width >= px(340.), |field| {
+                .when(width >= px(340.) && !path_input, |field| {
                     field.child(
                         div()
                             .ml_2()
@@ -91,40 +86,30 @@ impl App {
                             .when(!compact, |input| input.suffix(self.search_options(cx))),
                     ),
                 )
-                .into_any_element()
+                .into_any_element();
+            self.path_editor_view(input, cx).into_any_element()
         } else {
-            self.breadcrumb_strip(cx).into_any_element()
+            self.breadcrumb_strip(window, cx).into_any_element()
         };
         let search_toggle = if searching {
-            icon_button("close-pane-search", IconName::X, "退出搜索")
+            icon_button("close-pane-search", IconName::X, "关闭导航输入")
                 .on_click(cx.listener(|this, _, window, cx| this.cancel_search(window, cx)))
         } else {
-            icon_button("open-pane-search", IconName::Search, "搜索文件")
+            icon_button("open-pane-search", IconName::Search, "编辑路径或搜索")
                 .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
         };
+        let selected_path = self
+            .pane()
+            .browser
+            .single_selected_entry()
+            .filter(|_| !matches!(self.current_location(), Some(Location::TrashFolder { .. })))
+            .and_then(vfs::Entry::display_path)
+            .map(Path::to_owned);
         let path_actions = (!searching).then(|| {
-            let copy_path = self
-                .pane()
-                .browser
-                .single_selected_entry()
-                .filter(|_| !matches!(self.current_location(), Some(Location::TrashFolder { .. })))
-                .and_then(vfs::Entry::display_path)
-                .or_else(|| self.location())
-                .map(Path::to_owned);
-            h_flex()
-                .flex_shrink_0()
-                .child(with_anchored_tooltip(
-                    "edit-path",
-                    icon_button("edit-path-trigger", edit_icon, edit_label)
-                        .small()
-                        .when(compact, |button| button.with_size(px(20.)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_path_editor(window, cx);
-                        })),
-                    edit_label,
-                ))
-                .child(self.copy_path_button(copy_path, compact, cx))
-                .into_any_element()
+            let copy_path = selected_path
+                .clone()
+                .or_else(|| self.location().map(Path::to_owned));
+            self.copy_path_button(copy_path, compact, cx)
         });
         let (inline_actions, actions_below) = if tight {
             (None, path_actions)
@@ -154,7 +139,6 @@ impl App {
                             .border_1()
                             .border_color(field_border)
                             .bg(field_background)
-                            .when(editing, Styled::items_start)
                             .child(field)
                             .children(inline_actions)
                             .child(with_anchored_tooltip(
@@ -163,9 +147,9 @@ impl App {
                                     .small()
                                     .when(compact, |button| button.with_size(px(20.))),
                                 if searching {
-                                    "退出搜索"
+                                    "关闭导航输入"
                                 } else {
-                                    "搜索文件"
+                                    "编辑路径或搜索"
                                 },
                             )),
                     )
@@ -175,13 +159,42 @@ impl App {
             .when(searching && compact, |bar| {
                 bar.child(h_flex().justify_end().child(self.search_options(cx)))
             })
+            .when_some(selected_path.filter(|_| searching), |bar, path| {
+                let label = SharedString::from(path.to_string_lossy().into_owned());
+                bar.child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .px_1()
+                        .text_sm()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(truncated_text(label.clone(), label)),
+                        )
+                        .child(self.copy_path_button(Some(path), compact, cx)),
+                )
+            })
     }
 
-    fn breadcrumb_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn breadcrumb_strip(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let pane = &mut self.panes[self.pane_target];
+        let selected_path = pane
+            .browser
+            .single_selected_entry()
+            .map(|entry| &entry.path);
         let scroll = &mut pane.breadcrumb_scroll;
-        if scroll.navigation_revision != pane.navigation_revision {
+        if scroll.navigation_revision != pane.navigation_revision
+            || scroll.selected_path.as_ref() != selected_path
+        {
             scroll.navigation_revision = pane.navigation_revision;
+            scroll.selected_path = selected_path.cloned();
             reveal_path_end(&scroll.handle);
         }
         let scroll = scroll.handle.clone();
@@ -229,6 +242,11 @@ impl App {
                     }),
             );
         }
+        let mut selected_icon = self.pane().browser.single_selected_entry().map(|entry| {
+            let fallback = entry_icon_fallback(entry);
+            path.push((None, entry.name.to_string_lossy().into_owned(), fallback));
+            file_icon(entry.kind, &entry.path, fallback, px(15.), window, cx)
+        });
         let active_index = path.len().checked_sub(1);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -259,12 +277,15 @@ impl App {
                             // 滚动时排版与绘制的悬停状态可能不同，文字颜色保持一致。
                             .hover(move |style| style.bg(hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.visit(destination.clone(), window, cx);
                             }))
                     })
-                    .when(index == 0, |segment| {
-                        segment.child(Icon::new(icon).size(px(15.)).flex_shrink_0())
-                    })
+                    .when(
+                        index == 0 && !(active && selected_icon.is_some()),
+                        |segment| segment.child(Icon::new(icon).size(px(15.)).flex_shrink_0()),
+                    )
+                    .children(if active { selected_icon.take() } else { None })
                     .child(name);
 
                 h_flex()
@@ -296,6 +317,8 @@ impl App {
             .child(
                 h_flex()
                     .id("breadcrumb-scroll")
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
                     .w_full()
                     .h_7()
                     .overflow_hidden()

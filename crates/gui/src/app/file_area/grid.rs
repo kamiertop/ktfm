@@ -27,7 +27,7 @@ use super::{
 use crate::app::App;
 use crate::app::bookmarks::BookmarkDrag;
 use crate::app::browser::DirectoryState;
-use crate::app::file_icon::file_icon;
+use crate::app::file_icon::{entry_icon_fallback, file_icon};
 use crate::app::file_operations::{FileClipboard, clipboard_marker};
 use crate::app::menu::file_menu_trigger;
 use crate::app::thumbnails::{FAILED_RETRY, ThumbnailKey, ThumbnailPriority, Thumbnails};
@@ -122,8 +122,10 @@ impl GridBindings {
         cx: &mut Context<App>,
     ) -> &GridCell {
         let (_, icon_size, show_source) = self.layout.expect("网格已设置绑定参数");
+        let icon = entry_icon_fallback(file);
         if self.cells.get(&file.path).is_some_and(|cell| {
             cell.kind == file.kind
+                && cell.preview.read(cx).fallback == icon
                 && cell.key.as_ref().map_or_else(
                     || !cell.previewable || file.modified.is_none() || file.size.is_none(),
                     |key| key.matches_entry(file),
@@ -140,7 +142,7 @@ impl GridBindings {
             }
             return cell;
         }
-        let (icon, _, previewable) =
+        let (_, _, previewable) =
             entry_appearance(file.kind, file.display_path().unwrap_or(&file.path));
         let key = previewable
             .then(|| ThumbnailKey::new(file))

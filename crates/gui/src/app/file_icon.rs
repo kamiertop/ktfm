@@ -9,9 +9,10 @@ use gpui_kit::{
     AnyElement, App, Asset, DevicePixels, Global, Image, ImageFormat, ObjectFit, Pixels,
     RenderImage, SvgSize, Window, img, size,
 };
-use vfs::EntryKind;
+use vfs::{Entry, EntryKind};
 
 use crate::assets::{IconOverride, file_icon_overrides};
+use crate::model::entry_appearance;
 use crate::style::icon_color;
 
 struct ThemedFileIcon;
@@ -107,6 +108,22 @@ impl Asset for ThemedFileIcon {
     }
 }
 
+pub(super) fn entry_icon_fallback(entry: &Entry) -> IconName {
+    let fallback = entry_appearance(entry.kind, entry.display_path().unwrap_or(&entry.path)).0;
+    // 复用目录快照里的权限位，绘制时无需重新读取文件。
+    if fallback == IconName::File
+        && entry.kind == EntryKind::File
+        && entry
+            .access
+            .as_ref()
+            .is_some_and(|access| access.mode & 0o111 != 0)
+    {
+        IconName::FileTerminal
+    } else {
+        fallback
+    }
+}
+
 pub(super) fn file_icon(
     kind: EntryKind,
     path: &Path,
@@ -116,6 +133,12 @@ pub(super) fn file_icon(
     cx: &mut App,
 ) -> AnyElement {
     let (overrides, names) = match kind {
+        EntryKind::File if fallback == IconName::FileTerminal => (
+            path.file_name().map_or_else(Vec::new, |name| {
+                file_icon_overrides(name, Some("application/x-executable"))
+            }),
+            Vec::new(),
+        ),
         EntryKind::File => path.file_name().map_or_else(Default::default, |name| {
             let (mime, names) = sys::mime::icon_names(name);
             (file_icon_overrides(name, mime.as_deref()), names)
@@ -204,5 +227,37 @@ fn render_icon(
             .flex_shrink_0()
             .text_color(icon_color(fallback, cx.theme().mode))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn executable_files_use_a_terminal_icon_and_keep_known_script_icons() {
+        let mut entry = Entry {
+            name: "ktfm".into(),
+            path: PathBuf::from("ktfm"),
+            origin: vfs::EntryOrigin::Local,
+            kind: EntryKind::File,
+            size: None,
+            modified: None,
+            created: None,
+            accessed: None,
+            access: Some(vfs::EntryAccess {
+                owner: "user".into(),
+                group: "group".into(),
+                mode: 0o755,
+            }),
+        };
+        assert_eq!(entry_icon_fallback(&entry), IconName::FileTerminal);
+
+        entry.path.set_extension("sh");
+        assert_eq!(entry_icon_fallback(&entry), IconName::FileCode);
+
+        entry.path.set_extension("");
+        entry.access.as_mut().expect("测试条目应有权限信息").mode = 0o644;
+        assert_eq!(entry_icon_fallback(&entry), IconName::File);
     }
 }

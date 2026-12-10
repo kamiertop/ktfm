@@ -12,7 +12,6 @@ use gpui_kit::{
     AnyWindowHandle, AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, Global, KeyDownEvent, Pixels, Result, Role, TitlebarOptions, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, px, rgb, size,
-    transparent_black,
 };
 use settings::config::action::{
     BlankDoubleClickAction, FolderMiddleClickAction, TabMiddleClickAction,
@@ -1000,13 +999,7 @@ fn preference_segments(
     } else {
         (0xe9eff0, 0xcbd8da)
     };
-    h_flex()
-        .flex_shrink_0()
-        .gap_0p5()
-        .p_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(border))
+    crate::components::button_group(rgb(border))
         .bg(rgb(track))
         .children(choices)
 }
@@ -1017,10 +1010,10 @@ fn preference_choice(
     selected: bool,
     cx: &gpui_kit::App,
 ) -> Button {
-    let (background, foreground, muted, border) = if cx.theme().mode.is_dark() {
-        (0x465457, 0xffffff, 0xc5d0d2, 0x778b8e)
+    let (background, foreground, muted) = if cx.theme().mode.is_dark() {
+        (0x465457, 0xffffff, 0xc5d0d2)
     } else {
-        (0xffffff, 0x172426, 0x46585b, 0xaebfc2)
+        (0xffffff, 0x172426, 0x46585b)
     };
     Button::new(id)
         .ghost()
@@ -1028,20 +1021,14 @@ fn preference_choice(
         .small()
         .h_7()
         .px_3()
-        .border_1()
-        .border_color(transparent_black())
+        .rounded(px(0.))
         .text_color(rgb(if selected { foreground } else { muted }))
         .font_weight(if selected {
             FontWeight::BOLD
         } else {
             FontWeight::NORMAL
         })
-        .when(selected, |button| {
-            button
-                .bg(rgb(background))
-                .border_color(rgb(border))
-                .shadow_sm()
-        })
+        .when(selected, |button| button.bg(rgb(background)))
         .selected(selected)
         .toggled(selected)
 }

@@ -23,6 +23,7 @@ use daemon::browse::{ChildCount, ChildCountMonitor, DirectorySnapshot, FileSort,
 
 mod directory;
 mod search;
+pub(super) use search::{is_navigation_path, search_term};
 mod selection;
 
 pub(super) use search::SearchOptions;

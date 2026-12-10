@@ -35,8 +35,6 @@ actions!(
         NavigateForward,
         CancelFileClipboard,
         CancelFileName,
-        CancelPathEdit,
-        SubmitPathEdit,
         NextPathSuggestion,
         PreviousPathSuggestion,
         OpenTerminal,
@@ -100,8 +98,7 @@ fn open_with_keys() -> [KeyBinding; 3] {
 }
 
 pub(super) fn bind_fixed_keys(cx: &mut App) {
-    let file_selection =
-        Some("FileManager && !EmbeddedTerminal && !PathEditor && !Input && !OpenWith");
+    let file_selection = Some("FileManager && !EmbeddedTerminal && !Input && !OpenWith");
     cx.bind_keys([
         KeyBinding::new("tab", SwitchTrashConfirmationButton, Some("TrashConfirmation > Dialog")),
         KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, Some("TrashConfirmation > Dialog")),
@@ -109,22 +106,20 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
             CANCEL_CLIPBOARD_KEY,
             CancelFileClipboard,
             Some(
-                "(PendingFileCut || (PendingFileCopy && !SearchingDirectory)) && !Input && !EmbeddedTerminal && !PathEditor && !FileNameEditor",
+                "(PendingFileCut || (PendingFileCopy && !SearchingDirectory)) && !Input && !EmbeddedTerminal && !FileNameEditor",
             ),
         ),
         KeyBinding::new("escape", CancelFileName, Some("FileNameEditor")),
-        KeyBinding::new("escape", CancelPathEdit, Some("PathEditor")),
         KeyBinding::new("escape", CancelSearch, Some("SearchField > Input")),
         KeyBinding::new(
             "escape",
             CancelSearch,
             Some(
-                "SearchingDirectory && !PendingFileCut && !EmbeddedTerminal && !PathEditor && !FileNameEditor",
+                "SearchingDirectory && !PendingFileCut && !EmbeddedTerminal && !FileNameEditor",
             ),
         ),
-        KeyBinding::new("enter", SubmitPathEdit, Some("PathEditor > Input")),
-        KeyBinding::new("down", NextPathSuggestion, Some("PathEditor > Input")),
-        KeyBinding::new("up", PreviousPathSuggestion, Some("PathEditor > Input")),
+        KeyBinding::new("down", NextPathSuggestion, Some("SearchField > Input")),
+        KeyBinding::new("up", PreviousPathSuggestion, Some("SearchField > Input")),
         KeyBinding::new("up", SelectFileUp, file_selection),
         KeyBinding::new("down", SelectFileDown, file_selection),
         KeyBinding::new("left", SelectFileLeft, file_selection),
