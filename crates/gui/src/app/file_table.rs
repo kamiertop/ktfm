@@ -375,7 +375,7 @@ impl TableDelegate for FileTableDelegate {
             })
             .when_some(drag, |row, drag| row.on_drag(drag, BrowserDrag::preview))
             .when_some(drop_folder, |row, destination| {
-                folder_drop_feedback(row, destination, self.owner.clone())
+                folder_drop_feedback(row, destination, self.owner.clone(), pane_id, revision)
             })
             .cursor_pointer()
             .on_click(move |event, window, cx| {
