@@ -11,7 +11,7 @@ use gpui_kit::{Anchor, ClipboardItem, Pixels, div, px};
 use settings::config::terminal::TerminalMode;
 use settings::config::view::ViewMode;
 
-use super::App;
+use super::{App, STATUS_COMPACT_WIDTH, STATUS_TIGHT_WIDTH};
 use crate::app::file_operations::FileAction;
 use crate::app::file_table::file_columns_controls;
 use crate::app::preferences::ActivePreferences;
@@ -71,8 +71,8 @@ impl App {
         let list = pane.view_mode == ViewMode::List;
         let in_trash = self.in_trash();
         let at_trash_root = self.at_trash_root();
-        let compact = width < px(190.);
-        let tight = width < px(85.);
+        let compact = width < STATUS_COMPACT_WIDTH;
+        let tight = width < STATUS_TIGHT_WIDTH;
         let external = cx.global::<ActivePreferences>().0.terminal.mode == TerminalMode::External;
         let terminal_visible = !external && self.embedded_terminal_visible();
         let terminal_label = if external {
