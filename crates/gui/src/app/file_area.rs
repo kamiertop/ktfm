@@ -30,7 +30,6 @@ mod task;
 
 pub(super) use grid::{GridBindings, GridPreview, PreviewAvailability};
 use scroll::ObservedGridScrollbar;
-pub(super) use scroll::WheelScroll;
 
 // 网格列宽按窗格宽度计算，背景点击使用卡片之间的空隙。
 const GRID_MARGIN: Pixels = px(18.);
@@ -41,10 +40,6 @@ const GRID_CARD_PADDING: Pixels = px(6.);
 const GRID_CARD_RADIUS: Pixels = px(12.);
 const GRID_LABEL_GAP: Pixels = px(6.);
 pub(super) const PENDING_CUT_OPACITY: f32 = 0.5;
-fn grid_row_height(icon_size: Pixels, show_source: bool) -> Pixels {
-    let source = if show_source { px(14.) } else { Pixels::ZERO };
-    icon_size + GRID_CARD_PADDING * 2. + GRID_LABEL_GAP + px(54.) + source + GRID_GAP
-}
 
 pub(super) fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
@@ -85,10 +80,20 @@ struct FileLayout {
     tile_width: Pixels,
     slot_width: Pixels,
     columns: usize,
+    grid_margin: Pixels,
+    grid_gap: Pixels,
+    grid_card_height: Pixels,
+    row_height: Pixels,
 }
 
 impl FileLayout {
-    fn new(mode: ViewMode, step: i8, width: Pixels) -> Self {
+    fn new(
+        mode: ViewMode,
+        step: i8,
+        width: Pixels,
+        show_source: bool,
+        snap: impl Fn(Pixels) -> Pixels,
+    ) -> Self {
         let grid = mode == ViewMode::Grid;
         let mut icon_size = zoom_icon_size(mode, step);
         if !grid {
@@ -98,31 +103,41 @@ impl FileLayout {
                 tile_width: px(0.),
                 slot_width: px(0.),
                 columns: 1,
+                grid_margin: Pixels::ZERO,
+                grid_gap: Pixels::ZERO,
+                grid_card_height: Pixels::ZERO,
+                row_height: icon_size + px(24.),
             };
         }
-        let content_width = (width - GRID_MARGIN * 2.).max(px(1.));
+        // GPUI 按设备像素测量行。布局、滚动和命中检测须用相同的长度。
+        let grid_margin = snap(GRID_MARGIN);
+        let grid_gap = snap(GRID_GAP);
+        let content_width = (width - grid_margin * 2.).max(px(1.));
         let tile_width =
-            (icon_size + (GRID_ICON_SIDE_SPACE + GRID_CARD_PADDING) * 2.).min(content_width);
+            snap(icon_size + (GRID_ICON_SIDE_SPACE + GRID_CARD_PADDING) * 2.).min(content_width);
         // 按能放下的整列数布局，至少保留一列。
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let columns = ((content_width + GRID_GAP) / (tile_width + GRID_GAP))
+        let columns = ((content_width + grid_gap) / (tile_width + grid_gap))
             .floor()
             .max(1.) as usize;
-        icon_size = icon_size.min((tile_width - GRID_CARD_PADDING * 2.).max(px(1.)));
+        icon_size = snap(icon_size.min((tile_width - GRID_CARD_PADDING * 2.).max(px(1.))));
+        let source = if show_source { px(14.) } else { Pixels::ZERO };
+        let grid_card_height =
+            snap(icon_size + GRID_CARD_PADDING * 2. + GRID_LABEL_GAP + px(54.) + source);
         // 列数受视口宽度限制，在像素布局中可精确表示。
         #[allow(clippy::cast_precision_loss)]
-        let slot_width = (content_width - GRID_GAP * (columns - 1)) / columns as f32;
+        let slot_width = (content_width - grid_gap * (columns - 1)) / columns as f32;
         Self {
             grid,
             icon_size,
             tile_width,
             slot_width,
             columns,
+            grid_margin,
+            grid_gap,
+            grid_card_height,
+            row_height: snap(grid_card_height + grid_gap),
         }
-    }
-
-    fn row_height(self) -> Pixels {
-        self.icon_size + px(24.)
     }
 }
 
@@ -140,7 +155,13 @@ impl App {
         let pane_id = pane.id;
         let browser = &pane.browser;
         let count = browser.visible.len();
-        let layout = FileLayout::new(pane.view_mode, pane.zoom_step, width);
+        let layout = FileLayout::new(
+            pane.view_mode,
+            pane.zoom_step,
+            width,
+            self.show_entry_location(),
+            |value| window.pixel_snap(value),
+        );
         let selected = browser.selection_len();
         let selection_details = browser.single_selected_entry().map(|entry| {
             let size = match browser.selected_size() {
@@ -218,12 +239,9 @@ impl App {
             }
         };
 
-        let row_height = grid_row_height(layout.icon_size, self.show_entry_location());
+        let row_height = layout.row_height;
         let browser = &mut self.panes[self.pane_target].browser;
         let positioning = browser.restore_row.is_some() || browser.reveal_row.is_some();
-        if positioning {
-            browser.wheel_scroll = None;
-        }
         if layout.grid {
             browser.stop_child_counts();
             browser.prepare_grid_scroll(layout.columns, layout.tile_width, row_height);
@@ -245,7 +263,7 @@ impl App {
                 }
             }
         } else {
-            browser.scroll_layout = Some((1, layout.row_height()));
+            browser.scroll_layout = Some((1, layout.row_height));
             if let Some(restore) = browser.restore_row.take() {
                 browser
                     .scroll
@@ -256,7 +274,7 @@ impl App {
             }
         }
         if layout.grid && positioning {
-            self.schedule_grid_viewport(layout, row_height, window.scale_factor(), cx);
+            self.schedule_grid_viewport(layout, window.scale_factor(), cx);
         }
         let mut message = message;
         let file_table = (!layout.grid)
@@ -298,43 +316,24 @@ impl App {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(self.selection_drag_input(layout, row_height, cx))
+                    .child(self.selection_drag_input(layout, cx))
                     .child(
                         canvas(
                             |bounds, window, _| {
                                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
                             },
                             move |_, hitbox, window, _| {
-                                // 先处理缩放与滚轮步进，让触控板像素滚动直接交给列表。
-                                let pointer_owner = zoom_owner.clone();
-                                let pointer_hitbox = hitbox.id;
-                                window.on_mouse_event(
-                                    move |_: &MouseDownEvent, phase, window, cx| {
-                                        if phase == DispatchPhase::Capture
-                                            && pointer_hitbox.is_hovered(window)
-                                        {
-                                            let _ = pointer_owner.update(cx, |app, _| {
-                                                app.with_pane(pane_id, |app| {
-                                                    app.panes[app.pane_target]
-                                                        .browser
-                                                        .wheel_scroll = None;
-                                                });
-                                            });
-                                        }
-                                    },
-                                );
                                 window.on_mouse_event(
                                     move |event: &ScrollEvent, phase, window, cx| {
-                                        if phase != DispatchPhase::Capture
+                                        if !event.control
+                                            || phase != DispatchPhase::Capture
                                             || !hitbox.should_handle_scroll(window)
                                         {
                                             return;
                                         }
                                         let _ = zoom_owner.update(cx, |app, cx| {
                                             app.with_pane(pane_id, |app| {
-                                                app.handle_file_wheel_scroll(
-                                                    event, layout, row_height, window, cx,
-                                                );
+                                                app.scroll_file_zoom(event, cx);
                                             });
                                         });
                                     },
@@ -358,12 +357,8 @@ impl App {
                     .when(count > 0 && layout.grid, |content| {
                         let pane = self.pane();
                         let scroll = &pane.browser.grid_scroll;
-                        let request = self.grid_viewport_observer(
-                            layout,
-                            row_height,
-                            window.scale_factor(),
-                            cx,
-                        );
+                        let request =
+                            self.grid_viewport_observer(layout, window.scale_factor(), cx);
                         let wheel_request = request.clone();
                         scroll.set_scroll_handler(move |_, _, cx| wheel_request(cx));
                         let app = cx.to_async();
@@ -372,6 +367,7 @@ impl App {
                         let scrollbar = ObservedGridScrollbar {
                             list: scroll.clone(),
                             row_height,
+                            margin: layout.grid_margin,
                             rows: count.div_ceil(layout.columns),
                             changed: Rc::new(move || {
                                 if queued.replace(true) {
@@ -392,14 +388,14 @@ impl App {
                                     scroll.clone(),
                                     cx.processor(move |this, row, window, cx| {
                                         this.with_pane(pane_id, |this| {
-                                            this.file_row(row, layout, row_height, window, cx)
+                                            this.file_row(row, layout, window, cx)
                                                 .into_any_element()
                                         })
                                         .unwrap_or_else(|| div().into_any_element())
                                     }),
                                 )
                                 .size_full()
-                                .p(GRID_MARGIN),
+                                .p(layout.grid_margin),
                             )
                             .when(pane.browser.scrollbar_ready(), |content| {
                                 content.child(
@@ -567,40 +563,39 @@ impl App {
     fn measure_selection_hitboxes(
         browser: &super::browser::Browser,
         layout: FileLayout,
-        grid_row_height: Pixels,
         viewport: Bounds<Pixels>,
+        window: &Window,
     ) {
         let mut hitboxes = browser.selection_hitboxes.borrow_mut();
         hitboxes.clear();
-        let (mut row, mut y, row_height, card_height, left, card_width, column_step) =
-            if layout.grid {
-                let top = browser.grid_scroll.logical_scroll_top();
-                let bounds = browser.grid_scroll.viewport_bounds();
-                (
-                    top.item_ix,
-                    bounds.top() + GRID_MARGIN - top.offset_in_item,
-                    grid_row_height,
-                    grid_row_height - GRID_GAP,
-                    bounds.left() + GRID_MARGIN + (layout.slot_width - layout.tile_width) / 2.,
-                    layout.tile_width,
-                    layout.slot_width + GRID_GAP,
-                )
-            } else {
-                let height = layout.row_height();
-                let offset = -browser.scroll.0.borrow().base_handle.offset().y;
-                // 仅把仍可能与视口相交的行加入命中范围。
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let first = (offset / height).floor().max(0.) as usize;
-                (
-                    first,
-                    viewport.top() + height * first - offset,
-                    height,
-                    height,
-                    viewport.left(),
-                    (viewport.size.width - RIGHT_CLICK_WIDTH).max(Pixels::ZERO),
-                    Pixels::ZERO,
-                )
-            };
+        let row_height = layout.row_height;
+        let (mut row, mut y, card_height, left, card_width, column_step) = if layout.grid {
+            let top = browser.grid_scroll.logical_scroll_top();
+            let bounds = browser.grid_scroll.viewport_bounds();
+            let row_start = row_height * top.item_ix;
+            let distance = row_start + top.offset_in_item;
+            (
+                top.item_ix,
+                bounds.top() + layout.grid_margin + row_start - window.pixel_snap(distance),
+                layout.grid_card_height,
+                bounds.left() + layout.grid_margin + (layout.slot_width - layout.tile_width) / 2.,
+                layout.tile_width,
+                layout.slot_width + layout.grid_gap,
+            )
+        } else {
+            let offset = -browser.scroll.0.borrow().base_handle.offset().y;
+            // 仅把仍可能与视口相交的行加入命中范围。
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let first = (offset / row_height).floor().max(0.) as usize;
+            (
+                first,
+                viewport.top() + row_height * first - offset,
+                row_height,
+                viewport.left(),
+                (viewport.size.width - RIGHT_CLICK_WIDTH).max(Pixels::ZERO),
+                Pixels::ZERO,
+            )
+        };
         while y < viewport.bottom() && row * layout.columns < browser.visible.len() {
             let first = row * layout.columns;
             let right = (first + layout.columns).min(browser.visible.len());
@@ -621,7 +616,6 @@ impl App {
     fn selection_drag_input(
         &self,
         layout: FileLayout,
-        grid_row_height: Pixels,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let pane_id = self.pane().id;
@@ -655,12 +649,7 @@ impl App {
                             return;
                         }
                         let browser = &mut app.panes[app.pane_target].browser;
-                        Self::measure_selection_hitboxes(
-                            browser,
-                            layout,
-                            grid_row_height,
-                            viewport,
-                        );
+                        Self::measure_selection_hitboxes(browser, layout, viewport, window);
                         let over_entry = browser
                             .selection_hitboxes
                             .borrow()
@@ -673,7 +662,7 @@ impl App {
                 });
 
                 let move_owner = owner.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
@@ -683,12 +672,7 @@ impl App {
                         }
                         let browser = &mut app.panes[app.pane_target].browser;
                         let changed = if event.dragging() && browser.selection_drag_active() {
-                            Self::measure_selection_hitboxes(
-                                browser,
-                                layout,
-                                grid_row_height,
-                                viewport,
-                            );
+                            Self::measure_selection_hitboxes(browser, layout, viewport, window);
                             browser.update_selection_drag(event.position, viewport)
                         } else {
                             browser.finish_selection_drag()
@@ -747,8 +731,8 @@ mod tests {
     #[test]
     fn grid_reflows_at_the_next_icon_size() {
         let width = px(550.);
-        let original = FileLayout::new(ViewMode::Grid, 0, width);
-        let enlarged = FileLayout::new(ViewMode::Grid, 1, width);
+        let original = FileLayout::new(ViewMode::Grid, 0, width, false, |value| value);
+        let enlarged = FileLayout::new(ViewMode::Grid, 1, width, false, |value| value);
         assert_eq!(original.icon_size, px(96.));
         assert_eq!(enlarged.icon_size, px(114.));
         assert!(enlarged.columns < original.columns);
@@ -759,13 +743,31 @@ mod tests {
 
     #[test]
     fn grid_spreads_unused_width_without_stretching_cards() {
-        let first = FileLayout::new(ViewMode::Grid, 0, px(680.));
-        let wider = FileLayout::new(ViewMode::Grid, 0, px(780.));
+        let first = FileLayout::new(ViewMode::Grid, 0, px(680.), false, |value| value);
+        let wider = FileLayout::new(ViewMode::Grid, 0, px(780.), false, |value| value);
         assert_eq!(first.columns, wider.columns);
         assert_eq!(first.tile_width, wider.tile_width);
         assert!(wider.slot_width > first.slot_width);
         let used = wider.slot_width * wider.columns + GRID_GAP * (wider.columns - 1);
         assert!((used - (px(780.) - GRID_MARGIN * 2.)).as_f32().abs() < 0.01);
+    }
+
+    #[test]
+    fn grid_row_pitch_matches_the_drawn_card_and_gap_at_fractional_scale() {
+        let scale = 1.25;
+        // 模拟 GPUI 将正数舍入到最近的设备像素，中点向零舍入。
+        let snap = |value: gpui_kit::Pixels| px((value.as_f32() * scale - 0.5).ceil() / scale);
+        for show_source in [false, true] {
+            let layout = FileLayout::new(ViewMode::Grid, 0, px(780.), show_source, snap);
+            let height_in_device_pixels = if show_source { 227. } else { 210. };
+            assert_eq!(layout.grid_margin, px(22. / scale));
+            assert_eq!(layout.grid_gap, px(22. / scale));
+            assert_eq!(layout.grid_card_height, px(height_in_device_pixels / scale));
+            assert_eq!(
+                layout.row_height,
+                px((height_in_device_pixels + 22.) / scale)
+            );
+        }
     }
 
     #[test]
