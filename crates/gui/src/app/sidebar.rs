@@ -21,8 +21,7 @@ use super::tags::tag_color;
 use super::volumes::VolumeOperation;
 use crate::components::icon_button;
 use crate::style::{
-    SIDEBAR_ICON_SIZE, SIDEBAR_WIDTH, file_selection_color, icon_color, sidebar_divider_color,
-    volume_usage_fill,
+    SIDEBAR_ICON_SIZE, file_selection_color, icon_color, sidebar_divider_color, volume_usage_fill,
 };
 
 impl App {
@@ -302,7 +301,7 @@ impl App {
             .overflow_y_scrollbar();
 
         div()
-            .w(SIDEBAR_WIDTH)
+            .w_full()
             .min_h_0()
             .flex_shrink_0()
             .rounded_bl(radius)

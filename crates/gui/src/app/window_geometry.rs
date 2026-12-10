@@ -1,4 +1,4 @@
-//! 记住普通窗口的大小，并在下次打开窗口时恢复。
+//! 记住普通窗口和侧边栏尺寸，并在下次打开窗口时恢复。
 
 use std::time::Duration;
 
@@ -39,6 +39,7 @@ fn windowed_size(window: &Window) -> Option<WindowSize> {
 #[derive(Default)]
 pub(super) struct GeometrySaver {
     pending: Option<WindowSize>,
+    pending_sidebar_width: Option<f32>,
     timer: Option<Task<()>>,
 }
 
@@ -60,15 +61,23 @@ impl GeometrySaver {
     }
 
     fn schedule(size: WindowSize, cx: &mut gpui_kit::App) {
+        cx.global_mut::<Self>().pending = Some(size);
+        Self::schedule_write(cx);
+    }
+
+    pub(super) fn schedule_sidebar_width(width: f32, cx: &mut gpui_kit::App) {
+        cx.global_mut::<Self>().pending_sidebar_width = Some(width);
+        Self::schedule_write(cx);
+    }
+
+    fn schedule_write(cx: &mut gpui_kit::App) {
         let executor = cx.background_executor().clone();
         let timer = cx.spawn(async move |cx| {
             executor.timer(SAVE_DELAY).await;
             cx.update(Self::submit_pending);
         });
-        // 多个窗口共用一个待保存尺寸。单个窗口关闭后，计时器仍会提交。
-        let saver = cx.global_mut::<Self>();
-        saver.pending = Some(size);
-        saver.timer = Some(timer);
+        // 多个窗口共用同一个延迟写入任务，合并窗口和侧栏尺寸变更。
+        cx.global_mut::<Self>().timer = Some(timer);
     }
 
     pub(super) fn flush(cx: &mut gpui_kit::App) {
@@ -77,12 +86,21 @@ impl GeometrySaver {
     }
 
     fn submit_pending(cx: &mut gpui_kit::App) {
-        let Some(size) = cx.global_mut::<Self>().pending.take() else {
+        let size = cx.global_mut::<Self>().pending.take();
+        let sidebar_width = cx.global_mut::<Self>().pending_sidebar_width.take();
+        if size.is_none() && sidebar_width.is_none() {
             return;
-        };
+        }
         let queued = cx.global::<IoQueue>().enqueue(move || {
-            if let Err(error) = Workspace::update(|workspace| workspace.window_size = Some(size)) {
-                tracing::warn!(%error, "无法保存窗口大小");
+            if let Err(error) = Workspace::update(|workspace| {
+                if let Some(size) = size {
+                    workspace.window_size = Some(size);
+                }
+                if let Some(width) = sidebar_width {
+                    workspace.sidebar_width = Some(width);
+                }
+            }) {
+                tracing::warn!(%error, "无法保存窗口和侧边栏尺寸");
             }
         });
         if !queued {

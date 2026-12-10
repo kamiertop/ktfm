@@ -10,14 +10,18 @@ use gpui_kit::{
 use super::window_controls::window_controls;
 use super::{icon_button, with_tooltip};
 use crate::style::{
-    SIDEBAR_WIDTH, TITLE_BAR_HEIGHT, TITLE_ICON_SIZE, WINDOW_RADIUS, icon_color,
-    preferences_palette,
+    TITLE_BAR_HEIGHT, TITLE_ICON_SIZE, WINDOW_RADIUS, icon_color, preferences_palette,
 };
+
+pub struct TitleBarLayout {
+    pub radius: Pixels,
+    pub sidebar_width: Pixels,
+}
 
 pub fn title_bar(
     navigation: impl IntoElement,
     toolbar_controls: impl IntoElement,
-    radius: Pixels,
+    layout: TitleBarLayout,
     toggle_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &Window,
     [title_drag, toolbar_drag]: [Entity<bool>; 2],
@@ -26,12 +30,16 @@ pub fn title_bar(
     let client = matches!(window.window_decorations(), Decorations::Client { .. });
 
     let theme = cx.theme();
+    let TitleBarLayout {
+        radius,
+        sidebar_width,
+    } = layout;
     h_flex()
         .h(TITLE_BAR_HEIGHT)
         .flex_shrink_0()
         .child(drag_region(
             h_flex()
-                .w(SIDEBAR_WIDTH)
+                .w(sidebar_width)
                 .h_full()
                 .flex_shrink_0()
                 .px(WINDOW_RADIUS)

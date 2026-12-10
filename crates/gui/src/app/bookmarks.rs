@@ -20,7 +20,7 @@ use super::io_queue::IoQueue;
 use super::video_properties::VideoProperties;
 use super::workspace::WorkspaceWriter;
 use crate::components::popup_surface;
-use crate::style::{SIDEBAR_ICON_SIZE, SIDEBAR_WIDTH, icon_color};
+use crate::style::{SIDEBAR_ICON_SIZE, icon_color};
 
 pub(super) enum BookmarkDrag {
     Folder(PathBuf),
@@ -267,7 +267,7 @@ impl App {
         self.bookmark_rename = Some(BookmarkRename {
             id,
             input,
-            position: point(SIDEBAR_WIDTH + px(8.), anchor_y),
+            position: point(self.sidebar_width + px(8.), anchor_y),
             previous_focus,
             _submit_subscription: submit_subscription,
             saving: false,
