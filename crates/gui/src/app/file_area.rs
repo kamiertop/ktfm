@@ -39,6 +39,11 @@ const GRID_ICON_SIDE_SPACE: Pixels = px(18.);
 const GRID_CARD_PADDING: Pixels = px(6.);
 const GRID_CARD_RADIUS: Pixels = px(12.);
 const GRID_LABEL_GAP: Pixels = px(6.);
+pub(super) const GRID_LABEL_LINES: usize = 3;
+pub(super) const GRID_LABEL_LINE_HEIGHT: Pixels = px(18.);
+pub(super) const GRID_SOURCE_LINE_HEIGHT: Pixels = px(14.);
+pub(super) const STATUS_COMPACT_WIDTH: Pixels = px(190.);
+pub(super) const STATUS_TIGHT_WIDTH: Pixels = px(85.);
 pub(super) const PENDING_CUT_OPACITY: f32 = 0.5;
 
 pub(super) fn format_size(bytes: u64) -> String {
@@ -121,9 +126,18 @@ impl FileLayout {
             .floor()
             .max(1.) as usize;
         icon_size = snap(icon_size.min((tile_width - GRID_CARD_PADDING * 2.).max(px(1.))));
-        let source = if show_source { px(14.) } else { Pixels::ZERO };
-        let grid_card_height =
-            snap(icon_size + GRID_CARD_PADDING * 2. + GRID_LABEL_GAP + px(54.) + source);
+        let source = if show_source {
+            GRID_SOURCE_LINE_HEIGHT
+        } else {
+            Pixels::ZERO
+        };
+        let grid_card_height = snap(
+            icon_size
+                + GRID_CARD_PADDING * 2.
+                + GRID_LABEL_GAP
+                + GRID_LABEL_LINE_HEIGHT * GRID_LABEL_LINES
+                + source,
+        );
         // 列数受视口宽度限制，在像素布局中可精确表示。
         #[allow(clippy::cast_precision_loss)]
         let slot_width = (content_width - grid_gap * (columns - 1)) / columns as f32;
@@ -452,8 +466,8 @@ impl App {
                     .pl_2()
                     .pr_5()
                     .py_1()
-                    .when(width < px(190.), Styled::pr_2)
-                    .when(width < px(85.), |bar| bar.px(px(1.)).gap_0p5())
+                    .when(width < STATUS_COMPACT_WIDTH, Styled::pr_2)
+                    .when(width < STATUS_TIGHT_WIDTH, |bar| bar.px(px(1.)).gap_0p5())
                     .border_t_1()
                     .border_color(border)
                     .text_sm()

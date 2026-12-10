@@ -21,8 +21,8 @@ use uuid::Uuid;
 use vfs::{Entry, EntryKind};
 
 use super::{
-    FileLayout, GRID_CARD_PADDING, GRID_CARD_RADIUS, GRID_LABEL_GAP, PENDING_CUT_OPACITY,
-    entry_source,
+    FileLayout, GRID_CARD_PADDING, GRID_CARD_RADIUS, GRID_LABEL_GAP, GRID_LABEL_LINE_HEIGHT,
+    GRID_LABEL_LINES, GRID_SOURCE_LINE_HEIGHT, PENDING_CUT_OPACITY, entry_source,
 };
 use crate::app::App;
 use crate::app::bookmarks::BookmarkDrag;
@@ -649,9 +649,9 @@ impl Render for GridCard {
                 div()
                     .text_center()
                     .text_sm()
-                    .line_height(px(18.))
+                    .line_height(GRID_LABEL_LINE_HEIGHT)
                     .whitespace_normal()
-                    .line_clamp(3)
+                    .line_clamp(GRID_LABEL_LINES)
                     .text_ellipsis()
                     .child(truncated_text(name.clone(), name)),
             )
@@ -660,7 +660,7 @@ impl Render for GridCard {
                     div()
                         .truncate()
                         .text_center()
-                        .line_height(px(14.))
+                        .line_height(GRID_SOURCE_LINE_HEIGHT)
                         .text_xs()
                         .text_color(detail_color)
                         .child(source),
