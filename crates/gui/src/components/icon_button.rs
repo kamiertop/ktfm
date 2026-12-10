@@ -26,16 +26,20 @@ pub fn with_tooltip(button: Button, label: impl Into<gpui_kit::SharedString>) ->
 pub fn with_anchored_tooltip(
     id: &'static str,
     button: Button,
-    label: &'static str,
+    label: impl Into<gpui_kit::SharedString>,
 ) -> impl IntoElement {
-    AnchoredTooltipButton { id, button, label }
+    AnchoredTooltipButton {
+        id,
+        button,
+        label: label.into(),
+    }
 }
 
 #[derive(IntoElement)]
 struct AnchoredTooltipButton {
     id: &'static str,
     button: Button,
-    label: &'static str,
+    label: gpui_kit::SharedString,
 }
 
 impl RenderOnce for AnchoredTooltipButton {
@@ -62,8 +66,9 @@ impl RenderOnce for AnchoredTooltipButton {
             .on_hover(move |hovered, window, cx| {
                 hover_overlay.update(cx, |overlay, cx| {
                     if *hovered {
+                        let label = label.clone();
                         let request = TooltipRequest::new(bounds.get(), move |window, cx| {
-                            Tooltip::new(label).build(window, cx)
+                            Tooltip::new(label.clone()).build(window, cx)
                         })
                         .with_placement(Placement::Bottom);
                         overlay.request_show(request, window, cx);

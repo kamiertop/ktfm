@@ -15,7 +15,7 @@ use settings::config::workspace::SavedPath;
 use super::browser::{SearchOptions, is_navigation_path};
 use super::file_icon::{entry_icon_fallback, file_icon};
 use crate::app::App;
-use crate::components::{icon_button, truncated_text, with_anchored_tooltip};
+use crate::components::{icon_button, with_anchored_tooltip};
 use crate::style::{NAVIGATION_LEFT_INSET, toolbar_border_color};
 
 const SCROLLBAR_HEIGHT: Pixels = px(6.);
@@ -82,7 +82,6 @@ impl App {
                         Input::new(&self.pane().search)
                             .small()
                             .appearance(false)
-                            .cleanable(true)
                             .when(!compact, |input| input.suffix(self.search_options(cx))),
                     ),
                 )
@@ -105,16 +104,12 @@ impl App {
             .filter(|_| !matches!(self.current_location(), Some(Location::TrashFolder { .. })))
             .and_then(vfs::Entry::display_path)
             .map(Path::to_owned);
-        let path_actions = (!searching).then(|| {
-            let copy_path = selected_path
-                .clone()
-                .or_else(|| self.location().map(Path::to_owned));
-            self.copy_path_button(copy_path, compact, cx)
-        });
-        let (inline_actions, actions_below) = if tight {
-            (None, path_actions)
+        let copy_path = selected_path.or_else(|| self.location().map(Path::to_owned));
+        let copy_button = self.copy_path_button(copy_path, compact, cx);
+        let (inline_actions, actions_below) = if tight && !searching {
+            (None, Some(copy_button))
         } else {
-            (path_actions, None)
+            (Some(copy_button), None)
         };
         v_flex()
             .w_full()
@@ -158,24 +153,6 @@ impl App {
             .children(actions_below.map(|actions| h_flex().justify_end().child(actions)))
             .when(searching && compact, |bar| {
                 bar.child(h_flex().justify_end().child(self.search_options(cx)))
-            })
-            .when_some(selected_path.filter(|_| searching), |bar, path| {
-                let label = SharedString::from(path.to_string_lossy().into_owned());
-                bar.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_1()
-                        .px_1()
-                        .text_sm()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(truncated_text(label.clone(), label)),
-                        )
-                        .child(self.copy_path_button(Some(path), compact, cx)),
-                )
             })
     }
 

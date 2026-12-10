@@ -377,7 +377,7 @@ impl Browser {
         self.state = DirectoryState::Failed(error.to_string());
     }
 
-    fn restore_snapshot_position(&mut self) {
+    pub(super) fn restore_snapshot_position(&mut self) {
         if let Some(saved) = self.tab_restore.take() {
             self.selection = saved.position.selection;
             self.prune_selection(true);

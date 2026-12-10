@@ -23,16 +23,17 @@ use settings::config::file_columns::{FileColumn, FileColumnSetting, FileListColu
 use settings::config::view::FileDateFormat;
 use settings::config::workspace::Workspace;
 use uuid::Uuid;
-use vfs::{Entry, EntryKind, EntryOrigin};
+use vfs::{Entry, EntryKind};
 
 use super::App;
-use super::bookmarks::BookmarkDrag;
+use super::bookmarks::BrowserDrag;
 use super::browser::Browser;
 use super::file_area::{PENDING_CUT_OPACITY, entry_source, format_size};
 use super::file_icon::{entry_icon_fallback, file_icon};
 use super::file_operations::{FileClipboard, clipboard_marker};
 use super::io_queue::IoQueue;
 use super::menu::file_menu_trigger;
+use super::panes::folder_drop_feedback;
 use crate::components::{icon_button, truncated_text};
 use crate::model::entry_appearance;
 use crate::style::file_selection_color;
@@ -351,9 +352,11 @@ impl TableDelegate for FileTableDelegate {
         let selected = browser.is_selected(&entry.path);
         let theme = cx.theme();
         let selection = file_selection_color(theme.mode);
-        let folder = (entry.kind == EntryKind::Directory
-            && matches!(entry.origin, EntryOrigin::Local))
-        .then(|| BookmarkDrag::Folder(entry.path.clone()));
+        let drag = BrowserDrag::for_entry(entry);
+        let drop_folder = match &drag {
+            Some(BrowserDrag::Folder(path)) => Some(path.clone()),
+            _ => None,
+        };
         let click_owner = self.owner.clone();
         let middle_owner = self.owner.clone();
         let menu_owner = self.owner.clone();
@@ -370,7 +373,10 @@ impl TableDelegate for FileTableDelegate {
             .when(selected, |row| {
                 row.child(div().absolute().inset_0().bg(selection))
             })
-            .when_some(folder, |row, folder| row.on_drag(folder, BookmarkDrag::preview))
+            .when_some(drag, |row, drag| row.on_drag(drag, BrowserDrag::preview))
+            .when_some(drop_folder, |row, destination| {
+                folder_drop_feedback(row, destination, self.owner.clone())
+            })
             .cursor_pointer()
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
