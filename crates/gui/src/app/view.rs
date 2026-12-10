@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use daemon::files::TransferMode;
 #[cfg(not(target_os = "linux"))]
 use gpui_kit::AnyElement;
-use gpui_kit::component::{ActiveTheme, TitleBar, h_flex, v_flex};
+use gpui_kit::component::resizable::ResizableState;
+use gpui_kit::component::{ActiveTheme, TitleBar, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AppContext, Decorations, Entity, FocusHandle, Global, MouseButton, MouseDownEvent,
@@ -52,6 +53,8 @@ pub struct App {
     pub(super) pane_target: usize,
     pub(super) active_pane: usize,
     pub(super) pane_layout: PaneLayout,
+    pub(super) sidebar_width: gpui_kit::Pixels,
+    pub(super) sidebar_resizable_state: Entity<ResizableState>,
     pub(super) focus: FocusHandle,
     pub(super) file_jobs: Vec<RunningFileJob>,
     pub(super) file_name_editor: Option<FileNameEditor>,
@@ -231,6 +234,15 @@ impl App {
             }
         }
         let tag_state = cx.global::<SharedTags>().0.clone();
+        let sidebar_width = workspace
+            .sidebar_width
+            .filter(|width| width.is_finite())
+            .map_or(crate::style::SIDEBAR_WIDTH, |width| {
+                px(width).clamp(
+                    crate::style::SIDEBAR_MIN_WIDTH,
+                    crate::style::SIDEBAR_MAX_WIDTH,
+                )
+            });
         let (tabs, active_tab, bookmarks) = if let Some((path, bookmarks)) = target {
             (
                 vec![BrowserTab::new(
@@ -301,6 +313,8 @@ impl App {
             pane_target: 0,
             active_pane: 0,
             pane_layout: PaneLayout::default(),
+            sidebar_width,
+            sidebar_resizable_state: cx.new(|_| ResizableState::default()),
             bookmarks,
             bookmark_rename: None,
             bookmark_properties: None,
@@ -582,14 +596,7 @@ impl Render for App {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.title_bar(window, radius, cx))
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar(radius, cx))
-                    .child(self.browser_panes(border, window, cx)),
-            )
+            .child(self.sidebar_and_panes(radius, border, window, cx))
             .when(
                 !square
                     && window.is_resizable()

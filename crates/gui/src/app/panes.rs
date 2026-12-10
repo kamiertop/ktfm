@@ -25,7 +25,7 @@ use super::path_editor::PathEditor;
 use super::preferences::ActivePreferences;
 use super::tabs::{BrowserTab, restore_tab_items};
 use super::tags::TagChange;
-use crate::style::{SIDEBAR_WIDTH, TITLE_BAR_HEIGHT};
+use crate::style::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TITLE_BAR_HEIGHT};
 
 const MAX_COLUMNS: usize = 3;
 const MAX_PANES: usize = 6;
@@ -454,13 +454,13 @@ impl App {
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn browser_panes(
         &mut self,
+        available: Size<Pixels>,
         border_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let viewport = window.viewport_size();
-        let width = (viewport.width - SIDEBAR_WIDTH - border_width * 2.).max(px(0.));
-        let height = (viewport.height - TITLE_BAR_HEIGHT - border_width * 2.).max(px(0.));
+        let width = available.width.max(px(0.));
+        let height = (available.height - TITLE_BAR_HEIGHT - border_width * 2.).max(px(0.));
         if self.panes.len() == 1 {
             return self
                 .browser_pane(size(width, height), false, true, window, cx)
@@ -543,6 +543,53 @@ impl App {
             .min_h_0()
             .child(area)
             .into_any_element()
+    }
+
+    pub(super) fn sidebar_and_panes(
+        &mut self,
+        radius: Pixels,
+        border_width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let viewport = window.viewport_size();
+        let sidebar_width = self
+            .sidebar_resizable_state
+            .read(cx)
+            .sizes()
+            .first()
+            .copied()
+            .unwrap_or(self.sidebar_width);
+        let available = size(
+            (viewport.width - sidebar_width - border_width * 2.).max(px(0.)),
+            viewport.height,
+        );
+        let owner = cx.weak_entity();
+        h_resizable("sidebar-layout")
+            .with_state(&self.sidebar_resizable_state)
+            .on_resize(move |state, _, cx| {
+                let Some(width) = state.read(cx).sizes().first().copied() else {
+                    return;
+                };
+                let _ = owner.update(cx, |app, cx| {
+                    if app.sidebar_width != width {
+                        app.sidebar_width = width;
+                        crate::app::window_geometry::GeometrySaver::schedule_sidebar_width(
+                            width.as_f32(),
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                resizable_panel()
+                    .size(sidebar_width)
+                    .size_range(SIDEBAR_MIN_WIDTH..SIDEBAR_MAX_WIDTH)
+                    .fixed()
+                    .child(self.sidebar(radius, cx)),
+            )
+            .child(resizable_panel().child(self.browser_panes(available, border_width, window, cx)))
     }
 
     fn resizable_group(

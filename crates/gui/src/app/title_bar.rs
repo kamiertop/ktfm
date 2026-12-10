@@ -17,7 +17,7 @@ use gpui_kit::{
 use super::browser::SearchOptions;
 use super::preferences::{ActivePreferences, save_theme_preference};
 use crate::app::App;
-use crate::components::{icon_button, title_bar, with_tooltip};
+use crate::components::{TitleBarLayout, icon_button, title_bar, with_tooltip};
 use crate::style::{SEARCH_MAX_WIDTH, TITLE_ICON_SIZE};
 
 impl App {
@@ -158,7 +158,16 @@ impl App {
                 .gap_2()
                 .child(split_controls)
                 .child(self.theme_menu(cx)),
-            radius,
+            TitleBarLayout {
+                radius,
+                sidebar_width: self
+                    .sidebar_resizable_state
+                    .read(cx)
+                    .sizes()
+                    .first()
+                    .copied()
+                    .unwrap_or(self.sidebar_width),
+            },
             cx.listener(|this, _, _, cx| this.open_preferences(cx)),
             window,
             [title_drag, toolbar_drag],

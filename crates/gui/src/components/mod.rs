@@ -6,5 +6,5 @@ mod window_controls;
 
 pub use icon_button::{icon_button, with_anchored_tooltip, with_tooltip};
 pub use popup_surface::popup_surface;
-pub use title_bar::{preferences_title_bar, title_bar};
+pub use title_bar::{TitleBarLayout, preferences_title_bar, title_bar};
 pub use truncated_text::truncated_text;

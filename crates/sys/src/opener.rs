@@ -1,7 +1,15 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
 
 #[cfg(target_os = "linux")]
 mod applications;
@@ -13,6 +21,16 @@ pub use applications::{
 
 /// 使用系统默认应用打开文件。调用方应在后台执行。
 pub fn open(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if is_executable_file(path) {
+        Command::new(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        return Ok(());
+    }
+
     #[cfg(target_os = "linux")]
     if let Some(application) = default_file_application(path)? {
         return open_with(path, &application.id);
@@ -246,5 +264,29 @@ mod tests {
         );
         assert!(resolve_executable("/definitely/not/here").is_none());
         assert!(resolve_executable("ktfm-no-such-tool").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_launches_executable_files_directly() -> io::Result<()> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let directory = tempfile::tempdir()?;
+        let executable = directory.path().join("run-me");
+        fs::write(&executable, "#!/bin/sh\ntouch \"$0.marker\"\n")?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+
+        open(&executable)?;
+
+        let marker = executable.with_file_name("run-me.marker");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !marker.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.exists());
+        Ok(())
     }
 }

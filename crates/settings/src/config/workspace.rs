@@ -22,6 +22,8 @@ pub struct Workspace {
     pub file_list_columns: FileListColumns,
     /// 上次记住的窗口大小，下次启动时恢复
     pub window_size: Option<WindowSize>,
+    /// 上次记住的侧边栏宽度，逻辑像素
+    pub sidebar_width: Option<f32>,
     /// 是否已把 XDG 常用目录（不含主目录，主目录固定在侧栏顶部）播种
     /// 为书签。只播种一次，之后用户的删除不会被下次启动重新加回。
     pub default_directories_seeded: bool,
@@ -359,6 +361,19 @@ mod tests {
         })();
         fs::remove_dir_all(dir)?;
         result
+    }
+
+    #[test]
+    fn sidebar_width_roundtrips_and_defaults_to_none() -> Result<()> {
+        let mut workspace = Workspace::default();
+        assert_eq!(workspace.sidebar_width, None);
+        workspace.sidebar_width = Some(240.);
+        let text = toml::to_string_pretty(&workspace)?;
+        let restored: Workspace = toml::from_str(&text)?;
+        assert_eq!(restored.sidebar_width, Some(240.));
+        let legacy: Workspace = toml::from_str("window_size = { width = 900.0, height = 700.0 }")?;
+        assert_eq!(legacy.sidebar_width, None);
+        Ok(())
     }
 
     #[test]
