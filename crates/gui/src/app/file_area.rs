@@ -328,7 +328,8 @@ impl App {
         let status_hover = cx.theme().list_hover;
         let selection_color = cx.theme().primary;
         let selection_bounds = self.pane().browser.selection_drag_bounds();
-        let drop_target = FileDropTarget::new(pane_id, layout);
+        let drop_target =
+            FileDropTarget::new(pane_id, layout, self.pane().folder_drop_hovered.clone());
         let drop_measure = drop_target.clone();
         let drop_internal = drop_target.clone();
         let drop_external = drop_target.clone();
@@ -343,18 +344,10 @@ impl App {
                     .id("file-area-entries")
                     .on_prepaint(move |bounds, window, _| drop_measure.measure(bounds, window))
                     .on_drop(cx.listener(move |app, drag: &BrowserDrag, window, cx| {
-                        if let Some(path) = drag.path() {
-                            drop_internal.transfer(
-                                app,
-                                std::slice::from_ref(path),
-                                false,
-                                window,
-                                cx,
-                            );
-                        }
+                        drop_internal.drop_internal(app, drag, window, cx);
                     }))
                     .on_drop(cx.listener(move |app, drag: &ExternalPaths, window, cx| {
-                        drop_external.transfer(app, drag.paths(), true, window, cx);
+                        drop_external.drop_external(app, drag.paths(), window, cx);
                     }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if this.pane().id == pane_id

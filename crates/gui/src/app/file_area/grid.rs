@@ -683,7 +683,7 @@ impl Render for GridCard {
         card
             .when_some(drag, |entry, drag| entry.on_drag(drag, BrowserDrag::preview))
             .when_some(drop_folder, |entry, destination| {
-                folder_drop_feedback(entry, destination, owner.clone())
+                folder_drop_feedback(entry, destination, owner.clone(), pane_id, snapshot_revision)
             })
             .when(!selected, |entry| entry.hover(|style| style.bg(hover)))
             .cursor_pointer()

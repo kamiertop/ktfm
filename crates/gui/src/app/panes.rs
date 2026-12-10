@@ -99,6 +99,8 @@ const MIN_ROW_HEIGHT: Pixels = px(140.);
 
 pub(super) struct BrowserPane {
     pub(super) id: Uuid,
+    pub(super) folder_drop_hovered: Rc<Cell<bool>>,
+    split_drop_hover: [Rc<Cell<Option<std::time::Instant>>>; 4],
     measured_size: Option<Size<Pixels>>,
     pub(super) tabs: Vec<BrowserTab>,
     pub(super) active_tab: usize,
@@ -170,6 +172,8 @@ impl BrowserPane {
         Self {
             id,
             measured_size: None,
+            folder_drop_hovered: Rc::default(),
+            split_drop_hover: Default::default(),
             tabs,
             active_tab,
             navigation_revision: 0,
