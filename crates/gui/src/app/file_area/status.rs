@@ -11,26 +11,16 @@ use gpui_kit::{Anchor, ClipboardItem, Pixels, div, px};
 use settings::config::terminal::TerminalMode;
 use settings::config::view::ViewMode;
 
-use super::{App, STATUS_COMPACT_WIDTH, STATUS_TIGHT_WIDTH};
+use super::{App, STATUS_TIGHT_WIDTH};
 use crate::app::file_operations::FileAction;
 use crate::app::file_table::file_columns_controls;
 use crate::app::preferences::ActivePreferences;
 use crate::components::{icon_button, with_anchored_tooltip};
 
-fn next_view_mode(mode: ViewMode) -> (ViewMode, IconName, &'static str) {
-    match mode {
-        ViewMode::List => (ViewMode::Grid, IconName::Rows3, "切换到网格视图"),
-        ViewMode::Grid => (ViewMode::List, IconName::LayoutGrid, "切换到列表视图"),
-    }
-}
-
-fn hidden_files_control(show_hidden: bool) -> (IconName, &'static str) {
-    if show_hidden {
-        (IconName::Eye, "隐藏隐藏文件")
-    } else {
-        (IconName::EyeOff, "显示隐藏文件")
-    }
-}
+const VIEW_MODES: [(ViewMode, IconName, &str); 2] = [
+    (ViewMode::List, IconName::Rows3, "列表视图"),
+    (ViewMode::Grid, IconName::LayoutGrid, "网格视图"),
+];
 
 impl App {
     pub(in crate::app) fn copy_path_button(
@@ -68,10 +58,8 @@ impl App {
     ) -> impl IntoElement + use<> {
         let pane = self.pane();
         let pane_id = pane.id;
-        let list = pane.view_mode == ViewMode::List;
         let in_trash = self.in_trash();
         let at_trash_root = self.at_trash_root();
-        let compact = width < STATUS_COMPACT_WIDTH;
         let tight = width < STATUS_TIGHT_WIDTH;
         let external = cx.global::<ActivePreferences>().0.terminal.mode == TerminalMode::External;
         let terminal_visible = !external && self.embedded_terminal_visible();
@@ -82,7 +70,6 @@ impl App {
         } else {
             "打开内嵌终端"
         };
-        let owner = cx.weak_entity();
         h_flex()
             .flex_shrink_0()
             .gap_1()
@@ -105,13 +92,6 @@ impl App {
                     })),
                     terminal_label,
                 ))
-            })
-            .when(!compact, |tools| {
-                tools
-                    .child(self.view_switch_button(cx))
-                    .when(!at_trash_root, |tools| {
-                        tools.child(self.hidden_files_button(cx))
-                    })
             })
             .when(at_trash_root, |tools| {
                 tools.children(
@@ -163,64 +143,93 @@ impl App {
                     "属性",
                 ))
             })
-            .when(compact || list, |tools| {
+    }
+
+    pub(in crate::app) fn browser_view_tools(
+        &self,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let pane = self.pane();
+        let pane_id = pane.id;
+        let mode = pane.view_mode;
+        let compact = width < px(260.);
+        let tight = width < px(190.);
+        let owner = cx.weak_entity();
+        h_flex()
+            .flex_shrink_0()
+            .gap_1()
+            .when(!compact, |tools| {
                 tools.child(
-                    Popover::new("file-status-more")
-                        .anchor(Anchor::BottomRight)
-                        .trigger(
-                            icon_button(
-                                "file-status-more-trigger",
-                                IconName::Ellipsis,
-                                if compact {
-                                    "更多文件浏览操作"
-                                } else {
-                                    "列表列设置"
-                                },
+                    h_flex()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .p(px(1.))
+                        .children(VIEW_MODES.map(|(view, icon, label)| {
+                            with_anchored_tooltip(
+                                label,
+                                icon_button(label, icon, label)
+                                    .small()
+                                    .selected(mode == view)
+                                    .toggled(mode == view)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.with_pane(pane_id, |this| {
+                                            this.set_view_mode(view, cx)
+                                        });
+                                    })),
+                                label,
                             )
-                            .small()
-                            .when(tight, |button| button.with_size(px(16.))),
+                        })),
+                )
+            })
+            .when(compact || mode == ViewMode::List, |tools| {
+                let icon = if compact {
+                    if mode == ViewMode::List {
+                        IconName::Rows3
+                    } else {
+                        IconName::LayoutGrid
+                    }
+                } else {
+                    IconName::Ellipsis
+                };
+                tools.child(
+                    Popover::new("browser-view-menu")
+                        .anchor(Anchor::TopRight)
+                        .trigger(
+                            icon_button("browser-view-trigger", icon, "显示选项")
+                                .small()
+                                .when(tight, |button| button.with_size(px(20.))),
                         )
                         .content(move |_, _, cx| {
-                            let app = owner.upgrade();
-                            let status_actions = app.and_then(|app| {
-                                let app = app.read(cx);
-                                let pane = app.panes.iter().find(|pane| pane.id == pane_id)?;
-                                Some((pane.view_mode, pane.browser.show_hidden))
-                            });
-                            let mut panel = v_flex().gap_2().min_w(px(174.));
-                            if let Some((mode, show_hidden)) = status_actions.filter(|_| compact) {
-                                let pane_owner = owner.clone();
-                                let (next, _, label) = next_view_mode(mode);
-                                panel = panel.child(
-                                    Button::new("switch-view").small().label(label).on_click(
-                                        move |_, _, cx| {
-                                            let _ = pane_owner.update(cx, |app, cx| {
-                                                app.with_pane(pane_id, |app| {
-                                                    app.set_view_mode(next, cx)
-                                                });
-                                            });
-                                        },
-                                    ),
-                                );
-                                if !at_trash_root {
-                                    let pane_owner = owner.clone();
-                                    panel = panel.child(
-                                        Button::new("toggle-hidden")
+                            let Some(mode) = owner.upgrade().and_then(|app| {
+                                let pane =
+                                    app.read(cx).panes.iter().find(|pane| pane.id == pane_id)?;
+                                Some(pane.view_mode)
+                            }) else {
+                                return v_flex();
+                            };
+                            v_flex()
+                                .gap_2()
+                                .min_w(px(174.))
+                                .when(compact, |panel| {
+                                    panel.children(VIEW_MODES.map(|(view, _, label)| {
+                                        let owner = owner.clone();
+                                        Button::new(label)
                                             .small()
-                                            .label(hidden_files_control(show_hidden).1)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = pane_owner.update(cx, |app, cx| {
+                                            .label(label)
+                                            .selected(mode == view)
+                                            .on_click(cx.listener(move |popup, _, window, cx| {
+                                                popup.dismiss(window, cx);
+                                                let _ = owner.update(cx, |app, cx| {
                                                     app.with_pane(pane_id, |app| {
-                                                        app.set_show_hidden_files(!show_hidden, cx)
+                                                        app.set_view_mode(view, cx)
                                                     });
                                                 });
-                                            }),
-                                    );
-                                }
-                            }
-                            panel.when(
-                                status_actions.map_or(list, |(mode, _)| mode == ViewMode::List),
-                                |panel| {
+                                            }))
+                                    }))
+                                })
+                                .when(mode == ViewMode::List, |panel| {
                                     panel
                                         .child(
                                             div()
@@ -234,41 +243,9 @@ impl App {
                                                 .child(file_columns_controls(cx))
                                                 .overflow_y_scrollbar(),
                                         )
-                                },
-                            )
+                                })
                         }),
                 )
             })
-    }
-
-    pub(super) fn hidden_files_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let show_hidden = self.panes[self.pane_target].browser.show_hidden;
-        let (icon, label) = hidden_files_control(show_hidden);
-        with_anchored_tooltip(
-            "hidden-files",
-            icon_button("toggle-hidden-files", icon, label)
-                .small()
-                .selected(show_hidden)
-                .toggled(show_hidden)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_show_hidden_files(
-                        !this.panes[this.pane_target].browser.show_hidden,
-                        cx,
-                    );
-                })),
-            label,
-        )
-    }
-
-    pub(super) fn view_switch_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (mode, icon, label) = next_view_mode(self.pane().view_mode);
-
-        with_anchored_tooltip(
-            "file-view-mode",
-            icon_button("switch-file-view", icon, label)
-                .small()
-                .on_click(cx.listener(move |this, _, _, cx| this.set_view_mode(mode, cx))),
-            label,
-        )
     }
 }

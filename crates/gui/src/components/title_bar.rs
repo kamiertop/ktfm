@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, StyledExt};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -8,20 +9,23 @@ use gpui_kit::{
 };
 
 use super::window_controls::window_controls;
-use super::{icon_button, with_tooltip};
+use super::with_tooltip;
 use crate::style::{
-    TITLE_BAR_HEIGHT, TITLE_ICON_SIZE, WINDOW_RADIUS, icon_color, preferences_palette,
+    NAVIGATION_LEFT_INSET, TITLE_BAR_HEIGHT, TITLE_ICON_SIZE, WINDOW_RADIUS, icon_color,
+    preferences_palette,
 };
 
-pub struct TitleBarLayout {
-    pub radius: Pixels,
-    pub sidebar_width: Pixels,
+pub fn title_icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .icon(icon)
+        .accessibility_label(label)
 }
 
 pub fn title_bar(
     navigation: impl IntoElement,
     toolbar_controls: impl IntoElement,
-    layout: TitleBarLayout,
+    sidebar_width: Pixels,
     toggle_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &Window,
     [title_drag, toolbar_drag]: [Entity<bool>; 2],
@@ -30,10 +34,6 @@ pub fn title_bar(
     let client = matches!(window.window_decorations(), Decorations::Client { .. });
 
     let theme = cx.theme();
-    let TitleBarLayout {
-        radius,
-        sidebar_width,
-    } = layout;
     h_flex()
         .h(TITLE_BAR_HEIGHT)
         .flex_shrink_0()
@@ -44,8 +44,6 @@ pub fn title_bar(
                 .flex_shrink_0()
                 .px(WINDOW_RADIUS)
                 .gap_2()
-                .rounded_tl(radius)
-                .bg(theme.sidebar)
                 .border_r_1()
                 .border_color(theme.sidebar_border)
                 .text_base()
@@ -65,7 +63,8 @@ pub fn title_bar(
                 .h_full()
                 .flex_1()
                 .min_w_0()
-                .pl_1()
+                .bg(theme.background)
+                .pl(NAVIGATION_LEFT_INSET)
                 .pr_2()
                 .gap_2()
                 .child(navigation)
@@ -77,7 +76,8 @@ pub fn title_bar(
                 ))
                 .child(toolbar_controls)
                 .child(with_tooltip(
-                    icon_button("settings", IconName::Settings, "设置").on_click(toggle_settings),
+                    title_icon_button("settings", IconName::Settings, "设置")
+                        .on_click(toggle_settings),
                     "设置 (Ctrl+P)",
                 ))
                 .when(client, |bar| bar.child(window_controls(window, cx))),

@@ -20,7 +20,7 @@ use super::browser::{BrowsePosition, Browser, TabBrowseState};
 use super::embed_terminal::TabTerminal;
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
-use crate::components::{icon_button, truncated_text, with_tooltip};
+use crate::components::{title_icon_button, truncated_text, with_tooltip};
 
 /// 历史条目记录离开位置时的选区与滚动锚点。
 struct HistoryEntry {
@@ -537,6 +537,7 @@ impl App {
     fn activate_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
         let pane = &mut self.panes[self.pane_target];
+        pane.search_open = false;
         let tab = &mut pane.tabs[pane.active_tab];
         if tab
             .resident
@@ -589,17 +590,19 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.close_path_editor(window, cx);
-        self.panes[self.pane_target].navigation_revision += 1;
+        let pane = &mut self.panes[self.pane_target];
+        pane.navigation_revision += 1;
+        pane.search_open = false;
         let search = saved.as_ref().map_or("", |state| state.search.as_str());
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut pane.browser;
         let options = saved
             .as_ref()
             .map_or(browser.search_options, |state| state.search_options);
         browser.set_search_pattern(search, options);
-        self.panes[self.pane_target].search.update(cx, |input, cx| {
+        pane.search.update(cx, |input, cx| {
             input.set_value(search, window, cx);
         });
-        self.panes[self.pane_target].browser.tab_restore = saved;
+        browser.tab_restore = saved;
         self.load_directory(window, cx);
         self.save_workspace(cx);
     }
@@ -661,7 +664,7 @@ impl App {
             .as_slice();
         let label = super::keymap::shortcut_tooltip("新建标签页", keys);
         with_tooltip(
-            icon_button("new-tab", IconName::Plus, "新建标签页")
+            title_icon_button("new-tab", IconName::Plus, "新建标签页")
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),
             label,
         )

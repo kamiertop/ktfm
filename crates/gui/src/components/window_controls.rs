@@ -1,5 +1,4 @@
 use crate::assets::window_restore;
-use crate::style::WINDOW_CONTROL_ICON_SIZE;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
@@ -55,7 +54,6 @@ fn control(
 ) -> Button {
     Button::new(id)
         .custom(variant)
-        .size_8()
-        .child(icon.size(WINDOW_CONTROL_ICON_SIZE))
+        .icon(icon)
         .accessibility_label(label)
 }
