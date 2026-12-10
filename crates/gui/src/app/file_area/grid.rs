@@ -21,18 +21,16 @@ use uuid::Uuid;
 use vfs::{Entry, EntryKind};
 
 use super::{
-    FileLayout, GRID_CARD_PADDING, GRID_CARD_RADIUS, GRID_GAP, GRID_LABEL_GAP, PENDING_CUT_OPACITY,
-    entry_source, grid_row_height,
+    FileLayout, GRID_CARD_PADDING, GRID_CARD_RADIUS, GRID_LABEL_GAP, PENDING_CUT_OPACITY,
+    entry_source,
 };
-use crate::app::{
-    App,
-    bookmarks::BookmarkDrag,
-    browser::DirectoryState,
-    file_icon::file_icon,
-    file_operations::{FileClipboard, clipboard_marker},
-    menu::file_menu_trigger,
-    thumbnails::{FAILED_RETRY, ThumbnailKey, ThumbnailPriority, Thumbnails},
-};
+use crate::app::App;
+use crate::app::bookmarks::BookmarkDrag;
+use crate::app::browser::DirectoryState;
+use crate::app::file_icon::file_icon;
+use crate::app::file_operations::{FileClipboard, clipboard_marker};
+use crate::app::menu::file_menu_trigger;
+use crate::app::thumbnails::{FAILED_RETRY, ThumbnailKey, ThumbnailPriority, Thumbnails};
 use crate::components::truncated_text;
 use crate::model::entry_appearance;
 use crate::style::file_selection_color;
@@ -379,7 +377,6 @@ impl App {
     pub(super) fn grid_viewport_observer(
         &self,
         layout: FileLayout,
-        row_height: Pixels,
         scale: f32,
         cx: &Context<Self>,
     ) -> Rc<impl Fn(&mut gpui_kit::App) + use<>> {
@@ -396,7 +393,7 @@ impl App {
                         && pane.browser.snapshot_revision == revision
                         && pane.view_mode == ViewMode::Grid
                     {
-                        app.schedule_grid_viewport(layout, row_height, scale, cx);
+                        app.schedule_grid_viewport(layout, scale, cx);
                     }
                 });
             });
@@ -406,7 +403,6 @@ impl App {
     pub(super) fn schedule_grid_viewport(
         &mut self,
         layout: FileLayout,
-        row_height: Pixels,
         scale: f32,
         cx: &mut Context<Self>,
     ) {
@@ -436,7 +432,7 @@ impl App {
                     let viewport = grid_thumbnail_ranges(
                         scroll.logical_scroll_top(),
                         scroll.viewport_bounds().size.height,
-                        row_height,
+                        layout.row_height,
                         layout.columns,
                         pane.browser.visible.len(),
                     );
@@ -450,21 +446,20 @@ impl App {
         &mut self,
         row: usize,
         layout: FileLayout,
-        row_height: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        self.schedule_grid_viewport(layout, row_height, window.scale_factor(), cx);
+        self.schedule_grid_viewport(layout, window.scale_factor(), cx);
         let start = row * layout.columns;
         let browser = &mut self.panes[self.pane_target].browser;
         let end = (start + layout.columns).min(browser.visible.len());
         h_flex()
             .id(("file-row", row))
             .w_full()
-            .h(row_height)
+            .h(layout.row_height)
             .items_start()
-            .gap(GRID_GAP)
-            .pb(GRID_GAP)
+            .gap(layout.grid_gap)
+            .pb(layout.grid_gap)
             .children((start..end).filter_map(|position| {
                 let index = self.panes[self.pane_target].browser.visible[position];
                 let entry = self.file_entry(position, index, layout, window, cx)?;
@@ -531,7 +526,7 @@ impl App {
                 cx.notify();
             });
         }
-        let height = grid_row_height(icon_size, show_source) - GRID_GAP;
+        let height = layout.grid_card_height;
         Some(
             div()
                 .w(tile_width)
