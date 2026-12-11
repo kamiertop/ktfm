@@ -6,7 +6,8 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Div, MouseButton, Pixels, SharedString, Stateful, Window, div, px, rgb,
+    AppContext, Bounds, ClickEvent, Div, Entity, MouseButton, MouseUpEvent, Pixels, Point, Render,
+    SharedString, Stateful, Window, WindowId, anchored, div, point, px, rgb,
 };
 use settings::command::AppCommand;
 use settings::config::tab::{GridSession, Location, PaneSession, Session, TabItem};
@@ -21,6 +22,122 @@ use super::embed_terminal::TabTerminal;
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
 use crate::components::{title_icon_button, truncated_text, with_tooltip};
+
+#[derive(Clone, Copy)]
+pub(super) struct PageDrag {
+    pub(super) pane: Uuid,
+    pub(super) tab: Option<Uuid>,
+}
+
+pub(super) struct PageDragPreview {
+    label: SharedString,
+    source: WindowId,
+}
+
+fn outside_window(position: Point<Pixels>, window: &Window) -> bool {
+    !(Bounds {
+        origin: Point::default(),
+        size: window.viewport_size(),
+    })
+    .contains(&position)
+}
+
+impl Render for PageDragPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cursor = window.mouse_position();
+        let outside = outside_window(cursor, window);
+        if window.window_handle().window_id() != self.source {
+            return div().into_any_element();
+        }
+        let position = if outside {
+            cursor
+        } else {
+            cursor + point(px(12.), px(12.))
+        };
+        let theme = cx.theme();
+        // 用窗口坐标定位预览，拖出时把提示留在靠近鼠标的窗口边缘。
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(12.))
+            .child(
+                div()
+                    .max_w(px(240.))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if outside { theme.primary } else { theme.border })
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .shadow_md()
+                    .text_sm()
+                    .child(div().truncate().child(self.label.clone()))
+                    .when(outside, |preview| {
+                        preview.child(div().mt_1().font_semibold().child("松开以打开新窗口"))
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl App {
+    pub(super) fn page_drag_preview(
+        label: SharedString,
+        cx: &Context<Self>,
+    ) -> impl Fn(
+        &PageDrag,
+        Point<Pixels>,
+        &mut Window,
+        &mut gpui_kit::App,
+    ) -> Entity<PageDragPreview>
+    + use<> {
+        let owner = cx.weak_entity();
+        move |drag, _, window, cx| {
+            let _ = owner.update(cx, |app, _| app.page_drag = Some(*drag));
+            let source = window.window_handle().window_id();
+            cx.new(|_| PageDragPreview {
+                label: label.clone(),
+                source,
+            })
+        }
+    }
+
+    pub(super) fn finish_page_drag(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(drag) = self.page_drag.take() else {
+            return;
+        };
+        if !cx.has_active_drag()
+            || !self.pane_changes_allowed()
+            || !outside_window(event.position, window)
+        {
+            return;
+        }
+        let Some(index) = self.pane_index(drag.pane) else {
+            return;
+        };
+        let pane = &self.panes[index];
+        let (tabs, active_tab) = if let Some(id) = drag.tab {
+            let Some(tab) = pane.tabs.iter().find(|tab| tab.id == id) else {
+                return;
+            };
+            (vec![tab.copy_for_window()], 0)
+        } else {
+            (
+                pane.tabs.iter().map(BrowserTab::copy_for_window).collect(),
+                pane.active_tab,
+            )
+        };
+        self.open_tab_window(tabs, active_tab, Some((pane.view_mode, pane.zoom_step)), cx);
+    }
+}
 
 /// 历史条目记录离开位置时的选区与滚动锚点。
 struct HistoryEntry {
@@ -63,6 +180,17 @@ impl BrowserTab {
             history: location.into_iter().map(HistoryEntry::new).collect(),
             index: 0,
         }
+    }
+
+    fn copy_for_window(&self) -> Self {
+        let mut tab = Self::new(Uuid::new_v4(), None);
+        tab.history = self
+            .history
+            .iter()
+            .map(|entry| HistoryEntry::new(entry.location.clone()))
+            .collect();
+        tab.index = self.index;
+        tab
     }
 
     fn location(&self) -> Option<&Location> {
@@ -767,6 +895,13 @@ impl App {
                             .px(if show_close { px(38.) } else { px(7.) })
                             .gap_1p5()
                             .cursor_pointer()
+                            .on_drag(
+                                PageDrag {
+                                    pane: pane_id,
+                                    tab: Some(id),
+                                },
+                                Self::page_drag_preview(name.clone().into(), cx),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
@@ -828,6 +963,23 @@ impl App {
 mod tests {
     use super::{BrowserTab, Location, TabItem, Tag, Uuid, Workspace, restore_tabs};
     use std::path::Path;
+
+    #[test]
+    fn copying_a_tab_to_another_window_keeps_navigation_history() {
+        let first = Location::directory("/home".into());
+        let second = Location::Tag { id: Uuid::new_v4() };
+        let mut tab = BrowserTab::new(Uuid::new_v4(), Some(first.clone()));
+        tab.visit(second.clone());
+        tab.index = 0;
+
+        let mut copy = tab.copy_for_window();
+        assert_ne!(copy.id, tab.id);
+        assert_eq!(copy.location(), Some(&first));
+        assert_eq!(copy.history[1].location, second);
+        copy.visit(Location::directory("/tmp".into()));
+        assert_eq!(tab.location(), Some(&first));
+        assert_eq!(tab.history[1].location, second);
+    }
 
     #[test]
     fn an_unmounted_directory_is_replaced_without_losing_other_history() {

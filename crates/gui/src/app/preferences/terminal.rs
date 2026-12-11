@@ -16,7 +16,7 @@ impl Preferences {
         if self.busy() || self.draft.terminal.mode != TerminalMode::External {
             return;
         }
-        self.choosing_program = true;
+        self.choosing_path = true;
         self.error = None;
         cx.notify();
         let selection = cx.prompt_for_paths(PathPromptOptions {
@@ -28,7 +28,7 @@ impl Preferences {
         cx.spawn_in(window, async move |this, cx| {
             let result = selection.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.choosing_program = false;
+                this.choosing_path = false;
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.first() {

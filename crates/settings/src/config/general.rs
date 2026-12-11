@@ -29,10 +29,10 @@ pub enum ActivationPolicy {
     Single,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupBehavior {
-    /// 启动时打开上次的目录
+    /// 启动时恢复主窗口的标签页和分栏
     #[default]
     RestoreLastDir,
     /// 启动时打开指定的目录

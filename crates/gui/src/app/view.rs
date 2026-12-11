@@ -47,6 +47,7 @@ use settings::config::view::ViewMode;
 
 /// 文件管理器主视图，持有导航历史、搜索输入和显示设置。
 pub struct App {
+    pub(super) page_drag: Option<super::tabs::PageDrag>,
     pub(super) panes: Vec<BrowserPane>,
     pub(super) thumbnails: Thumbnails,
     pub(super) recent_directories: RecentDirectories,
@@ -86,6 +87,13 @@ pub struct App {
 struct SharedTags(Entity<TagState>);
 
 impl Global for SharedTags {}
+
+struct WindowTarget {
+    tabs: Vec<BrowserTab>,
+    active_tab: usize,
+    view: Option<(ViewMode, i8)>,
+    bookmarks: Entity<Bookmarks>,
+}
 
 impl App {
     pub fn open_main_window(cx: &mut gpui_kit::App) {
@@ -128,9 +136,9 @@ impl App {
         .detach();
     }
 
-    pub(super) fn open_window_at(
+    fn open_window_at(
         cx: &mut gpui_kit::App,
-        target: Option<(PathBuf, Entity<Bookmarks>)>,
+        target: Option<WindowTarget>,
     ) -> Task<Result<WindowHandle<Self>>> {
         let workspace = Workspace::load();
         let saved_size = workspace
@@ -152,7 +160,33 @@ impl App {
     }
 
     pub(super) fn open_new_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let request = Self::open_window_at(cx, Some((path, self.bookmarks.clone())));
+        self.open_tab_window(
+            vec![BrowserTab::new(
+                uuid::Uuid::new_v4(),
+                Some(Location::directory(path)),
+            )],
+            0,
+            None,
+            cx,
+        );
+    }
+
+    pub(super) fn open_tab_window(
+        &self,
+        tabs: Vec<BrowserTab>,
+        active_tab: usize,
+        view: Option<(ViewMode, i8)>,
+        cx: &mut Context<Self>,
+    ) {
+        let request = Self::open_window_at(
+            cx,
+            Some(WindowTarget {
+                tabs,
+                active_tab,
+                view,
+                bookmarks: self.bookmarks.clone(),
+            }),
+        );
         cx.spawn(async move |owner, cx| {
             if let Err(error) = request.await {
                 let _ = owner.update(cx, |this, cx| {
@@ -166,7 +200,7 @@ impl App {
 
     fn new(
         window: &mut Window,
-        target: Option<(PathBuf, Entity<Bookmarks>)>,
+        target: Option<WindowTarget>,
         workspace: settings::Result<Workspace>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -243,15 +277,9 @@ impl App {
                     crate::style::SIDEBAR_MAX_WIDTH,
                 )
             });
-        let (tabs, active_tab, bookmarks) = if let Some((path, bookmarks)) = target {
-            (
-                vec![BrowserTab::new(
-                    uuid::Uuid::new_v4(),
-                    Some(Location::directory(path)),
-                )],
-                0,
-                bookmarks,
-            )
+        let view = target.as_ref().and_then(|target| target.view);
+        let (tabs, active_tab, bookmarks) = if let Some(target) = target {
+            (target.tabs, target.active_tab, target.bookmarks)
         } else {
             let (tabs, active_tab) =
                 match &cx.global::<ActivePreferences>().0.general.startup_behavior {
@@ -284,12 +312,17 @@ impl App {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pane = BrowserPane::new(tabs, active_tab, window, cx);
-        pane.restore_view(
-            workspace.session.view_mode,
-            workspace.session.zoom_step,
-            workspace.session.fine_zoom_steps,
+        let (mode, zoom, fine_zoom_steps) = view.map_or(
+            (
+                workspace.session.view_mode,
+                workspace.session.zoom_step,
+                workspace.session.fine_zoom_steps,
+            ),
+            |(mode, zoom)| (Some(mode), zoom, true),
         );
+        pane.restore_view(mode, zoom, fine_zoom_steps);
         let mut app = Self {
+            page_drag: None,
             focus,
             file_jobs: Vec::new(),
             file_name_editor: None,
@@ -407,6 +440,13 @@ impl Render for App {
         let clipboard_mode = cx.global::<FileClipboard>().cancellable_mode();
         v_flex()
             .id("file-manager")
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.page_drag = None;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(Self::finish_page_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_page_drag))
             .font_family(cx.theme().font_family.clone())
             .key_context(match (clipboard_mode, self.recursive_search()) {
                 (Some(TransferMode::Move), true) => "FileManager PendingFileCut SearchingDirectory",
