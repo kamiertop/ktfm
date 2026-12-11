@@ -324,6 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn startup_behavior_round_trips_through_toml() {
+        use general::StartupBehavior;
+
+        for behavior in [
+            StartupBehavior::RestoreLastDir,
+            StartupBehavior::HomeDir,
+            StartupBehavior::OpenSpecifiedDir(PathBuf::from("/home/user/项目资料")),
+        ] {
+            let mut config = AppConfig::default();
+            config.general.startup_behavior = behavior.clone();
+            let serialized = toml::to_string(&config).unwrap();
+            let loaded: AppConfig = toml::from_str(&serialized).unwrap();
+            assert_eq!(loaded.general.startup_behavior, behavior);
+        }
+    }
+
+    #[test]
     fn load_accepts_legacy_zoom_action() {
         use action::CtrlWheelAction;
 

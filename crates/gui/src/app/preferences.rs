@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, Selectable as _};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -10,15 +12,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, Global, KeyDownEvent, Pixels, Result, Role, TitlebarOptions, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, px, rgb, size,
+    FontWeight, Global, KeyDownEvent, Pixels, Result, Role, Task, TitlebarOptions, WeakEntity,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, px,
+    rgb, size,
 };
 use settings::config::action::{
     BlankDoubleClickAction, FolderMiddleClickAction, TabMiddleClickAction,
 };
 use settings::config::context_menu::ContextMenuConfig;
 use settings::config::font::FontConfig;
-use settings::config::general::ThemePreference;
+use settings::config::general::{StartupBehavior, ThemePreference};
 use settings::config::shortcuts::ShortcutConfig;
 use settings::config::terminal::TerminalConfig;
 use settings::config::view::{FileDateFormat, ViewMode};
@@ -29,7 +32,7 @@ use super::embed_terminal::parse_background;
 use super::io_queue::IoQueue;
 use super::keymap::{SHORTCUTS, bind_all, unbind_all, validate};
 use super::{App, window_resize};
-use crate::components::preferences_title_bar;
+use crate::components::{popup_surface, preferences_title_bar};
 use crate::style::{APP_ID, WINDOW_RADIUS, apply_fonts, apply_theme, preferences_palette};
 
 mod appearance;
@@ -37,6 +40,7 @@ mod appearance;
 mod cache;
 mod context_menu;
 mod shortcuts;
+mod startup;
 mod terminal;
 
 #[cfg(target_os = "linux")]
@@ -47,6 +51,7 @@ pub(super) struct ActivePreferences(pub AppConfig);
 impl Global for ActivePreferences {}
 
 const PREFERENCES_SIDEBAR_WIDTH: Pixels = px(176.);
+const SAVE_ERROR_DURATION: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -92,6 +97,7 @@ impl Page {
 #[derive(Clone, PartialEq)]
 struct PreferenceValues {
     theme: ThemePreference,
+    startup_behavior: StartupBehavior,
     fonts: FontConfig,
     shortcuts: ShortcutConfig,
     context_menus: ContextMenuConfig,
@@ -108,6 +114,7 @@ impl From<&AppConfig> for PreferenceValues {
     fn from(config: &AppConfig) -> Self {
         Self {
             theme: config.general.theme,
+            startup_behavior: config.general.startup_behavior.clone(),
             fonts: config.fonts.clone(),
             shortcuts: config.shortcuts.clone(),
             context_menus: config.context_menus.clone(),
@@ -131,6 +138,9 @@ impl PreferenceValues {
     // 草稿与基线都是从同一份配置读出的精确值，这里就是按位比较判断字段是否改过。
     #[allow(clippy::float_cmp)]
     fn merge_into(self, baseline: Self, config: &mut AppConfig) {
+        if self.startup_behavior != baseline.startup_behavior {
+            config.general.startup_behavior = self.startup_behavior;
+        }
         if self.theme != baseline.theme {
             config.general.theme = self.theme;
         }
@@ -225,11 +235,13 @@ pub(super) struct Preferences {
     search_capture: bool,
     /// 录制/按键查找时当前按住的修饰键，用于录制槽里的实时预览。
     held_modifiers: Vec<&'static str>,
-    choosing_program: bool,
+    choosing_path: bool,
     terminal_background: Entity<InputState>,
     #[cfg(target_os = "linux")]
     cache_status: CacheStatus,
     error: Option<String>,
+    save_error: Option<String>,
+    save_error_timeout: Option<Task<()>>,
 }
 
 impl App {
@@ -341,6 +353,7 @@ impl App {
                 )
                 .detach();
 
+                Preferences::load_font_choices(cx);
                 Preferences {
                     font_controls: appearance::FontControls::new(&baseline.fonts, window, cx),
                     owner: owner.downgrade(),
@@ -348,18 +361,20 @@ impl App {
                     baseline,
                     saving: false,
                     focus,
-                    page: Page::View,
+                    page: Page::Appearance,
                     menu_scope: MenuScope::default(),
                     shortcut_search,
                     shortcut_focus,
                     search_capture: false,
                     recording: None,
                     held_modifiers: Vec::new(),
-                    choosing_program: false,
+                    choosing_path: false,
                     terminal_background,
                     #[cfg(target_os = "linux")]
                     cache_status: CacheStatus::Idle,
                     error: None,
+                    save_error: None,
+                    save_error_timeout: None,
                 }
             })
         });
@@ -429,8 +444,32 @@ fn install_preferences(config: AppConfig, cx: &mut gpui_kit::App) -> Result<(), 
 }
 
 impl Preferences {
+    fn dismiss_notice(&mut self) -> bool {
+        if self.error.take().is_some() {
+            return true;
+        }
+        self.clear_save_error()
+    }
+
+    fn clear_save_error(&mut self) -> bool {
+        self.save_error_timeout = None;
+        self.save_error.take().is_some()
+    }
+
+    fn show_save_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.save_error = Some(error);
+        let timer = cx.background_executor().timer(SAVE_ERROR_DURATION);
+        self.save_error_timeout = Some(cx.spawn(async move |preferences, cx| {
+            timer.await;
+            let _ = preferences.update(cx, |this, cx| {
+                this.clear_save_error();
+                cx.notify();
+            });
+        }));
+    }
+
     fn busy(&self) -> bool {
-        self.saving || self.choosing_program
+        self.saving || self.choosing_path
     }
 
     fn change(
@@ -502,11 +541,12 @@ impl Preferences {
                         let submitted_background = this.draft.terminal.background.clone();
                         let saved = match result {
                             Ok(saved) => {
+                                this.clear_save_error();
                                 this.baseline = saved;
                                 Some(&this.baseline.context_menus)
                             }
                             Err(error) => {
-                                this.error = Some(error);
+                                this.show_save_error(error, cx);
                                 None
                             }
                         };
@@ -573,9 +613,6 @@ impl Preferences {
                     .when(!active, |row| row.hover(|style| style.bg(palette.hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.page = page;
-                        if page == Page::Appearance {
-                            this.load_font_choices(cx);
-                        }
                         #[cfg(target_os = "linux")]
                         if page == Page::Cache {
                             this.update_thumbnail_cache(false, cx);
@@ -684,6 +721,7 @@ impl Preferences {
     fn behavior_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .gap_3()
+            .child(self.startup_preferences(cx))
             .when(cfg!(target_os = "linux"), |page| {
                 let label = "点击打开压缩包时";
                 page.child(preference_row(
@@ -859,6 +897,16 @@ impl Render for Preferences {
         let palette = preferences_palette(theme.mode);
         let font_family = theme.font_family.clone();
         let (foreground, danger) = (theme.foreground, theme.danger);
+        let notice = self
+            .error
+            .as_ref()
+            .map(|error| ("设置提示", error))
+            .or_else(|| {
+                self.save_error
+                    .as_ref()
+                    .map(|error| ("无法保存设置", error))
+            })
+            .map(|(title, error)| (title, error.clone()));
         let (title, _) = self.page.appearance();
         let content = match self.page {
             Page::Appearance => self.appearance_page(cx).into_any_element(),
@@ -905,7 +953,7 @@ impl Render for Preferences {
                 if event.keystroke.key != "escape" {
                     return;
                 }
-                // Esc 逐层退让：录制、按键查找、保存进行中绝不关闭窗口。
+                // Esc 退出当前交互，不关闭设置窗口。
                 if this.recording.is_some() || this.search_capture || this.saving {
                     cx.stop_propagation();
                     return;
@@ -924,21 +972,16 @@ impl Render for Preferences {
                     cx.stop_propagation();
                     return;
                 }
-                // 有搜索词时 Esc 先清空搜索，再次按下才关闭窗口。
+                // 焦点离开搜索框后，Esc 仍可清空搜索词。
                 if !this.shortcut_search.read(cx).value().trim().is_empty() {
                     this.shortcut_search
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     cx.stop_propagation();
                     return;
                 }
-                // 有错误提示时先关掉提示，再按才关闭窗口。
-                if this.error.is_some() {
-                    this.error = None;
+                if this.dismiss_notice() {
                     cx.notify();
-                    cx.stop_propagation();
-                    return;
                 }
-                window.remove_window();
                 cx.stop_propagation();
             }))
             .child(
@@ -959,28 +1002,46 @@ impl Render for Preferences {
                     .min_h_0()
                     .items_stretch()
                     .child(self.sidebar(radius, cx))
-                    .child(v_flex().flex_1().min_w_0().min_h_0().child(panel).when(
-                        self.error.is_some() || (self.saving && self.page != Page::ContextMenus),
-                        |panel| {
-                            let message = self.error.clone().unwrap_or_else(|| "正在保存…".into());
-                            panel.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_6()
-                                    .py_3()
-                                    .border_t_1()
-                                    .border_color(palette.border)
-                                    .text_sm()
-                                    .text_color(if self.error.is_some() {
-                                        danger
-                                    } else {
-                                        foreground
-                                    })
-                                    .child(message),
-                            )
-                        },
-                    )),
+                    .child(v_flex().flex_1().min_w_0().min_h_0().child(panel)),
             )
+            .when_some(notice, |frame, (title, message)| {
+                frame.child(
+                    popup_surface("preferences-error", cx)
+                        .absolute()
+                        .bottom_4()
+                        .right_4()
+                        .w(px(336.))
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(danger)
+                                        .child(title),
+                                )
+                                .child(div().text_sm().whitespace_normal().child(message)),
+                        )
+                        .child(
+                            Button::new("dismiss-preferences-error")
+                                .ghost()
+                                .small()
+                                .label("关闭")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_notice();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when(
                 !square
                     && window.is_resizable()
@@ -1047,7 +1108,10 @@ fn preference_row(label: &'static str, control: impl IntoElement) -> impl IntoEl
 mod tests {
     use settings::config::shortcuts::ShortcutBindings;
 
-    use super::{AppConfig, BlankDoubleClickAction, PreferenceValues, ThemePreference, ViewMode};
+    use super::{
+        AppConfig, BlankDoubleClickAction, PreferenceValues, StartupBehavior, ThemePreference,
+        ViewMode,
+    };
 
     #[test]
     fn preference_draft_does_not_overwrite_unedited_fields() {
@@ -1057,6 +1121,7 @@ mod tests {
         draft.view.show_hidden_files = true;
         let mut latest = AppConfig::default();
         latest.general.theme = ThemePreference::Dark;
+        latest.general.startup_behavior = StartupBehavior::OpenSpecifiedDir("/tmp".into());
         latest.shortcuts.new_tab =
             ShortcutBindings::Multiple(vec!["ctrl-shift-t".into(), "f11".into()]);
         latest.view.view_mode = ViewMode::Grid;
@@ -1067,6 +1132,10 @@ mod tests {
 
         assert_eq!(latest.shortcuts.new_tab.as_slice(), ["ctrl-shift-t", "f11"]);
         assert_eq!(latest.general.theme, ThemePreference::Dark);
+        assert_eq!(
+            latest.general.startup_behavior,
+            StartupBehavior::OpenSpecifiedDir("/tmp".into())
+        );
         assert_eq!(latest.view.view_mode, ViewMode::Grid);
         assert!(latest.view.show_hidden_files);
         assert!(!latest.operations.duplicate_on_same_directory_paste);

@@ -44,12 +44,10 @@ impl Preferences {
             return;
         }
 
-        // 焦点在捕获层：录制/查找期间所有按键在此终结，
-        // 绝不冒泡给根节点的“Esc 关闭窗口”。
+        // 焦点在捕获层：录制或查找期间所有按键在此终结。
         if trap_focused {
             if !self.search_capture && self.recording.is_none() {
-                // 空闲的捕获层：Esc 先退回主焦点（再次按 Esc 才可能关窗），
-                // 其余按键放行。
+                // 空闲的捕获层按 Esc 退回主焦点，其余按键放行。
                 if key.key == "escape" && !key.modifiers.modified() {
                     cx.stop_propagation();
                     window.focus(&self.focus, cx);

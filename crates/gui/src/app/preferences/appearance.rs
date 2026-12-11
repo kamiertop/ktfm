@@ -1,8 +1,8 @@
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme, IndexPath, v_flex};
+use gpui_kit::component::{IndexPath, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Entity, SharedString, TextSystem, Window, div, px, rems};
+use gpui_kit::{Entity, SharedString, TextSystem, Window, div, px};
 use settings::config::font::{DEFAULT_TEXT_SIZE, FontConfig, TEXT_SIZES};
 use settings::config::general::ThemePreference;
 
@@ -151,7 +151,6 @@ pub(super) struct FontControls {
     installed: InstalledFonts,
     default_interface: SharedString,
     default_monospace: SharedString,
-    requested: bool,
 }
 
 impl FontControls {
@@ -198,7 +197,6 @@ impl FontControls {
                 |fonts, value| fonts.text_size = value,
             ),
             installed: InstalledFonts::default(),
-            requested: false,
             default_interface,
             default_monospace,
         }
@@ -255,11 +253,7 @@ impl FontControls {
 }
 
 impl Preferences {
-    pub(super) fn load_font_choices(&mut self, cx: &mut Context<Self>) {
-        if self.font_controls.requested {
-            return;
-        }
-        self.font_controls.requested = true;
+    pub(super) fn load_font_choices(cx: &mut Context<Self>) {
         let text = cx.text_system().clone();
         let load = cx.background_spawn(async move { InstalledFonts::read(&text) });
         cx.spawn(async move |view, cx| {
@@ -275,10 +269,11 @@ impl Preferences {
     }
 
     pub(super) fn appearance_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let control_width = px(228.);
         let font_row = |label, picker| {
             preference_row(
                 label,
-                div().w(px(228.)).min_w_0().child(
+                div().w(control_width).min_w_0().child(
                     Select::new(picker)
                         .accessibility_label(label)
                         .search_placeholder("搜索字体")
@@ -307,28 +302,16 @@ impl Preferences {
                     }),
                 ),
             ))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().popover)
-                    .px_4()
-                    .py_3()
-                    .child(div().font_semibold().child("字体"))
-                    .child(font_row("界面字体", &self.font_controls.interface))
-                    .child(font_row("等宽字体", &self.font_controls.monospace))
-                    .child(preference_row(
-                        "界面字号",
-                        div().w(rems(9.)).child(
-                            Select::new(&self.font_controls.text_size)
-                                .accessibility_label("界面字号")
-                                .menu_width(rems(9.))
-                                .disabled(self.busy()),
-                        ),
-                    )),
-            )
+            .child(font_row("界面字体", &self.font_controls.interface))
+            .child(font_row("等宽字体", &self.font_controls.monospace))
+            .child(preference_row(
+                "界面字号",
+                div().w(control_width).min_w_0().child(
+                    Select::new(&self.font_controls.text_size)
+                        .accessibility_label("界面字号")
+                        .disabled(self.busy()),
+                ),
+            ))
     }
 }
 

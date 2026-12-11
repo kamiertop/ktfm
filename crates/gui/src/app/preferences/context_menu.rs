@@ -79,7 +79,7 @@ impl Preferences {
                             .justify_end()
                             .gap_2()
                             .when(
-                                self.error.is_some()
+                                !self.saving
                                     && self.draft.context_menus != self.baseline.context_menus,
                                 |footer| {
                                     footer.child(
@@ -99,7 +99,7 @@ impl Preferences {
                                     .small()
                                     .outline()
                                     .label("恢复默认")
-                                    .disabled(self.choosing_program)
+                                    .disabled(self.choosing_path)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.change_context_menus(window, cx, |menus| {
                                             menus.remove(scope.key());
@@ -203,7 +203,7 @@ impl Preferences {
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut ContextMenuConfig),
     ) {
-        if self.choosing_program {
+        if self.choosing_path {
             return;
         }
         update(&mut self.draft.context_menus);
@@ -223,7 +223,7 @@ impl Preferences {
     ) -> impl IntoElement + use<> {
         let (key, label, icon) = item.appearance();
         let visible = item.is_visible(self.draft.context_menus.get(scope.key()));
-        let busy = self.choosing_program;
+        let busy = self.choosing_path;
         let (muted, primary) = (cx.theme().muted_foreground, cx.theme().primary);
         let switch_color = rgb(if cx.theme().mode.is_dark() {
             0x767676

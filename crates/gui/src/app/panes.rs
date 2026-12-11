@@ -10,8 +10,8 @@ use gpui_kit::component::resizable::{
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Bounds, Div, Entity, MouseButton, MouseDownEvent, Pixels, SharedString,
-    Size, Stateful, Window, div, px, size,
+    AnyElement, AppContext, Bounds, CursorStyle, Div, Entity, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Size, Stateful, Window, div, px, size,
 };
 use settings::config::tab::{GridSession, Location, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
@@ -24,7 +24,7 @@ use super::embed_terminal::TerminalResize;
 use super::file_table::FileTable;
 use super::path_editor::PathEditor;
 use super::preferences::ActivePreferences;
-use super::tabs::{BrowserTab, restore_tab_items};
+use super::tabs::{BrowserTab, PageDrag, restore_tab_items};
 use super::tags::TagChange;
 use crate::style::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TITLE_BAR_HEIGHT};
 
@@ -722,7 +722,24 @@ impl App {
                             });
                         });
                     })
-                    .child(div().h(px(2.)).flex_shrink_0().bg(top_border))
+                    .child(
+                        div()
+                            .id("pane-drag-handle")
+                            .h(px(8.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .cursor(CursorStyle::OpenHand)
+                            .on_drag(
+                                PageDrag {
+                                    pane: id,
+                                    tab: None,
+                                },
+                                Self::page_drag_preview("分栏".into(), cx),
+                            )
+                            .child(div().w(px(32.)).h(px(3.)).rounded_full().bg(top_border)),
+                    )
                     .capture_any_mouse_down(cx.listener(
                         move |app, event: &MouseDownEvent, window, cx| {
                             if let MouseButton::Navigate(button) = event.button
