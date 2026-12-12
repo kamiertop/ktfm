@@ -1,0 +1,477 @@
+//! 应用内剪贴板与系统剪贴板，按任务启动时的版本结算剪切与粘贴。
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use daemon::files::TransferMode;
+use daemon::job::{FileJob, JobKind, JobResult, TrashItem};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon, h_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{Div, Global, Role, Stateful, Window, px};
+use vfs::EntryKind;
+
+use super::{App, FileAction, FileJobs};
+use crate::app::browser::DirectoryState;
+use crate::app::preferences::ActivePreferences;
+
+#[derive(Default)]
+pub(in crate::app) struct FileClipboard {
+    paths: Arc<[PathBuf]>,
+    trash_sources: Option<Arc<[TrashItem]>>,
+    transfer_mode: TransferMode,
+    pub(super) revision: u64,
+    pub(super) pasting: bool,
+}
+
+impl Global for FileClipboard {}
+
+impl FileClipboard {
+    pub(in crate::app) fn cancellable_mode(&self) -> Option<TransferMode> {
+        (!self.pasting && !self.paths.is_empty()).then_some(self.transfer_mode)
+    }
+
+    pub(in crate::app) fn cancel(&mut self) {
+        if self.cancellable_mode().is_some() {
+            self.paths = Arc::default();
+            self.trash_sources = None;
+            self.transfer_mode = TransferMode::Copy;
+            self.revision += 1;
+        }
+    }
+
+    pub(in crate::app) fn mode_for_path(&self, path: &Path) -> Option<TransferMode> {
+        self.paths
+            .iter()
+            .any(|source| source == path)
+            .then_some(self.transfer_mode)
+    }
+
+    pub(super) fn finish_job(&mut self, outcome: &JobResult, revision: u64, pasted: bool) {
+        if pasted {
+            self.pasting = false;
+        }
+        if self.revision != revision || self.paths.is_empty() {
+            return;
+        }
+        let sources = outcome
+            .items
+            .iter()
+            .filter(|item| item.result.is_ok())
+            .filter_map(|item| item.source.as_deref());
+        match outcome.kind {
+            JobKind::Rename | JobKind::Undo if self.trash_sources.is_none() => {
+                // 先按原路径索引整个批次，避免逐项撤销时反复复制剪贴板。
+                let changes: HashMap<_, _> = outcome
+                    .changed_items()
+                    .filter_map(|item| Some((item.source.as_deref()?, item.target.as_deref())))
+                    .collect();
+                self.paths = self
+                    .paths
+                    .iter()
+                    .filter_map(|path| {
+                        let Some((parent, target)) = path
+                            .ancestors()
+                            .find_map(|parent| Some((parent, *changes.get(parent)?)))
+                        else {
+                            return Some(path.clone());
+                        };
+                        let target = target?;
+                        if path == parent {
+                            Some(target.to_owned())
+                        } else {
+                            Some(target.join(path.strip_prefix(parent).ok()?))
+                        }
+                    })
+                    .collect();
+            }
+            JobKind::Trash
+            | JobKind::DeletePermanently
+            | JobKind::RestoreTrash
+            | JobKind::DeleteFromTrash
+            | JobKind::EmptyTrash
+            | JobKind::Undo => {
+                self.remove_sources(sources);
+            }
+            JobKind::Transfer {
+                mode: TransferMode::Move,
+            } => {
+                let moved: HashSet<_> = sources.collect();
+                self.paths = self
+                    .paths
+                    .iter()
+                    .filter(|path| !moved.contains(path.as_path()))
+                    .cloned()
+                    .collect();
+            }
+            JobKind::TransferFromTrash {
+                mode: TransferMode::Move,
+            } => {
+                // 移出成功后即使清理记录失败也不能重复粘贴。
+                self.remove_sources(
+                    outcome
+                        .items
+                        .iter()
+                        .filter(|item| item.target.is_some())
+                        .filter_map(|item| item.source.as_deref()),
+                );
+            }
+            JobKind::Rename
+            | JobKind::Create
+            | JobKind::ExtractArchive
+            | JobKind::Compress
+            | JobKind::Transfer {
+                mode: TransferMode::Copy,
+            }
+            | JobKind::TransferFromTrash {
+                mode: TransferMode::Copy,
+            } => return,
+        }
+        if let Some(sources) = &mut self.trash_sources {
+            let retained: HashSet<_> = self.paths.iter().map(PathBuf::as_path).collect();
+            *sources = sources
+                .iter()
+                .filter(|source| retained.contains(source.path.as_path()))
+                .cloned()
+                .collect();
+        }
+    }
+
+    fn remove_sources<'a>(&mut self, sources: impl Iterator<Item = &'a Path>) {
+        let removed: HashSet<_> = sources.collect();
+        self.paths = self
+            .paths
+            .iter()
+            .filter(|path| !path.ancestors().any(|parent| removed.contains(parent)))
+            .cloned()
+            .collect();
+    }
+}
+
+pub(in crate::app) fn clipboard_marker(mode: TransferMode, cx: &gpui_kit::App) -> Stateful<Div> {
+    let (icon, label) = match mode {
+        TransferMode::Move => (IconName::Scissors, "已剪切，等待粘贴"),
+        TransferMode::Copy => (IconName::Copy, "已复制到剪贴板"),
+    };
+    let theme = cx.theme();
+    h_flex()
+        .id("clipboard-marker")
+        .role(Role::Image)
+        .aria_label(label)
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .size(px(20.))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded_md()
+        .bg(theme.accent)
+        .text_color(theme.accent_foreground)
+        .child(Icon::new(icon).size(px(12.)))
+}
+
+impl App {
+    pub(in crate::app) fn can_paste(&self, cx: &gpui_kit::App) -> bool {
+        self.can_paste_into(None, cx)
+    }
+
+    pub(in crate::app) fn can_paste_into(&self, entry: Option<usize>, cx: &gpui_kit::App) -> bool {
+        self.paste_directory(entry).is_some() && self.paste_available(cx)
+    }
+
+    fn paste_available(&self, cx: &gpui_kit::App) -> bool {
+        let clipboard = cx.global::<FileClipboard>();
+        !clipboard.paths.is_empty()
+            && !clipboard.pasting
+            && !cx.global::<FileJobs>().undo_running
+            && !self.has_regular_file_job()
+            && matches!(
+                self.panes[self.pane_target].browser.state,
+                DirectoryState::Ready(_)
+            )
+    }
+
+    fn paste_directory(&self, entry: Option<usize>) -> Option<PathBuf> {
+        if self.in_trash() {
+            return None;
+        }
+        match entry {
+            Some(index) => {
+                let (path, EntryKind::Directory) = self.entry_target(index)? else {
+                    return None;
+                };
+                Some(path)
+            }
+            None => self.location().map(Path::to_owned),
+        }
+    }
+
+    pub(super) fn copy_to_clipboard(
+        &mut self,
+        action: FileAction,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let trash_sources = self
+            .in_trash()
+            .then(|| self.selected_trash_sources().into());
+        // 回收站条目的复制由专用任务保留原始文件名。
+        #[cfg(target_os = "linux")]
+        let action_error = if action == FileAction::Copy && trash_sources.is_none() {
+            sys::clipboard::copy_files(&paths)
+                .err()
+                .map(|error| format!("无法复制到系统剪贴板：{error}"))
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let action_error = None;
+        let clipboard = cx.global_mut::<FileClipboard>();
+        clipboard.revision += 1;
+        clipboard.paths = paths.into();
+        clipboard.trash_sources = trash_sources;
+        clipboard.transfer_mode = if action == FileAction::Cut {
+            TransferMode::Move
+        } else {
+            TransferMode::Copy
+        };
+        self.panes[self.pane_target].browser.action_error = action_error;
+        cx.notify();
+    }
+
+    pub(super) fn paste_files(
+        &mut self,
+        menu_entry: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = menu_entry.filter(|&index| {
+            self.entry_target(index)
+                .is_some_and(|(_, kind)| kind == EntryKind::Directory)
+        });
+        if self.paste_available(cx)
+            && let Some(directory) = self.paste_directory(entry)
+        {
+            let duplicate_on_same_directory_paste = cx
+                .global::<ActivePreferences>()
+                .0
+                .operations
+                .duplicate_on_same_directory_paste;
+            let clipboard = cx.global_mut::<FileClipboard>();
+            clipboard.pasting = true;
+            let mode = clipboard.transfer_mode;
+            let job = match &clipboard.trash_sources {
+                Some(sources) => FileJob::TransferFromTrash {
+                    sources: sources.clone(),
+                    directory,
+                    mode,
+                },
+                None => FileJob::Transfer {
+                    sources: clipboard.paths.clone(),
+                    directory,
+                    mode,
+                    duplicate_on_same_directory_paste,
+                },
+            };
+            self.run_file_job_inner(job, true, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileClipboard, JobKind, JobResult, Path, PathBuf};
+    use daemon::files::TransferMode;
+    use daemon::job::{ItemResult, TrashItem};
+
+    #[test]
+    fn cancels_cut_or_copy_only_when_not_pasting() {
+        for mode in [TransferMode::Copy, TransferMode::Move] {
+            let paths: std::sync::Arc<[PathBuf]> = [PathBuf::from("/source")].into();
+            let mut state = FileClipboard {
+                paths: paths.clone(),
+                transfer_mode: mode,
+                pasting: true,
+                ..Default::default()
+            };
+            state.cancel();
+            assert_eq!(state.paths, paths);
+            assert_eq!(state.cancellable_mode(), None);
+
+            state.pasting = false;
+            assert_eq!(state.cancellable_mode(), Some(mode));
+            state.cancel();
+            assert!(state.paths.is_empty());
+            assert_eq!(state.mode_for_path(Path::new("/source")), None);
+            assert_eq!(state.revision, 1);
+        }
+    }
+
+    #[test]
+    fn clipboard_follows_successful_renames_and_removes_trashed_paths() {
+        for mode in [TransferMode::Copy, TransferMode::Move] {
+            let mut state = FileClipboard {
+                paths: ["/source", "/source/file", "/source-other"]
+                    .map(PathBuf::from)
+                    .into(),
+                transfer_mode: mode,
+                ..Default::default()
+            };
+            assert_eq!(state.mode_for_path(Path::new("/source")), Some(mode));
+            state.finish_job(
+                &JobResult {
+                    undo: Vec::new(),
+                    kind: JobKind::Rename,
+                    items: vec![ItemResult {
+                        source: Some("/source".into()),
+                        target: Some("/renamed".into()),
+                        result: Ok(()),
+                    }],
+                },
+                0,
+                false,
+            );
+            assert_eq!(
+                state.paths.as_ref(),
+                ["/renamed", "/renamed/file", "/source-other"].map(PathBuf::from)
+            );
+            assert_eq!(state.mode_for_path(Path::new("/source")), None);
+            assert_eq!(state.mode_for_path(Path::new("/renamed")), Some(mode));
+            state.finish_job(
+                &JobResult {
+                    undo: Vec::new(),
+                    kind: JobKind::Trash,
+                    items: vec![ItemResult {
+                        source: Some("/renamed".into()),
+                        target: None,
+                        result: Ok(()),
+                    }],
+                },
+                0,
+                false,
+            );
+            assert_eq!(state.paths.as_ref(), [PathBuf::from("/source-other")]);
+            assert_eq!(state.mode_for_path(Path::new("/renamed")), None);
+        }
+    }
+
+    #[test]
+    fn batch_undo_updates_nested_clipboard_paths_and_removes_copies() {
+        let mut clipboard = FileClipboard {
+            paths: ["/moved/a", "/copy/b", "/kept"].map(PathBuf::from).into(),
+            ..Default::default()
+        };
+        let outcome = JobResult {
+            kind: JobKind::Undo,
+            undo: Vec::new(),
+            items: vec![
+                ItemResult {
+                    source: Some("/moved".into()),
+                    target: Some("/original".into()),
+                    result: Ok(()),
+                },
+                ItemResult {
+                    source: Some("/copy".into()),
+                    target: None,
+                    result: Ok(()),
+                },
+            ],
+        };
+        clipboard.finish_job(&outcome, 0, false);
+        assert_eq!(
+            clipboard.paths.as_ref(),
+            ["/original/a", "/kept"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn cut_paste_removes_only_successful_sources_from_the_same_clipboard() {
+        let mut state = FileClipboard {
+            paths: ["/moved", "/failed", "/other"].map(PathBuf::from).into(),
+            transfer_mode: TransferMode::Move,
+            revision: 2,
+            pasting: true,
+            ..Default::default()
+        };
+        let result = JobResult {
+            undo: Vec::new(),
+            kind: JobKind::Transfer {
+                mode: TransferMode::Move,
+            },
+            items: vec![
+                ItemResult {
+                    source: Some("/moved".into()),
+                    target: Some("/target/moved".into()),
+                    result: Ok(()),
+                },
+                ItemResult {
+                    source: Some("/failed".into()),
+                    target: Some("/target/failed".into()),
+                    result: Err(std::io::ErrorKind::AlreadyExists.into()),
+                },
+            ],
+        };
+        state.finish_job(&result, 1, true);
+        assert_eq!(state.paths.len(), 3);
+        state.finish_job(&result, 2, true);
+        assert_eq!(
+            state.paths.as_ref(),
+            ["/failed", "/other"].map(PathBuf::from)
+        );
+        assert!(!state.pasting);
+    }
+
+    #[test]
+    fn trash_move_consumes_published_items_and_keeps_failed_cut_entries() {
+        let paths = [
+            PathBuf::from("/trash/moved"),
+            PathBuf::from("/trash/blocked"),
+        ];
+        let mut state = FileClipboard {
+            paths: paths.clone().into(),
+            trash_sources: Some(
+                paths
+                    .map(|path| TrashItem {
+                        original_path: None,
+                        path,
+                        identity: None,
+                    })
+                    .into(),
+            ),
+            transfer_mode: TransferMode::Move,
+            pasting: true,
+            ..Default::default()
+        };
+        state.finish_job(
+            &JobResult {
+                undo: Vec::new(),
+                kind: JobKind::TransferFromTrash {
+                    mode: TransferMode::Move,
+                },
+                items: vec![
+                    ItemResult {
+                        source: Some("/trash/moved".into()),
+                        target: Some("/target/moved".into()),
+                        result: Err(std::io::Error::other("回收站记录未清理")),
+                    },
+                    ItemResult {
+                        source: Some("/trash/blocked".into()),
+                        target: None,
+                        result: Err(std::io::ErrorKind::AlreadyExists.into()),
+                    },
+                ],
+            },
+            0,
+            false,
+        );
+        assert!(state.pasting);
+        assert_eq!(state.paths.as_ref(), [PathBuf::from("/trash/blocked")]);
+        assert_eq!(
+            state.trash_sources.as_ref().unwrap()[0].path,
+            Path::new("/trash/blocked")
+        );
+        state.pasting = false;
+        state.cancel();
+        assert!(state.paths.is_empty() && state.trash_sources.is_none());
+    }
+}

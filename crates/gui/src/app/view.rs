@@ -20,7 +20,8 @@ use settings::config::workspace::Workspace;
 use super::bookmarks::{BookmarkProperties, BookmarkRename};
 use super::browser::{FileSelectionDirection, RecentDirectories};
 use super::file_operations::{
-    FileAction, FileClipboard, FileJobs, FileNameEditor, FileProperties, RunningFileJob,
+    FileAction, FileClipboard, FileJobs, FileNameEditor, FileOperationNotice, FileProperties,
+    RunningFileJob,
 };
 use super::io_queue::IoQueue;
 use super::keymap;
@@ -30,6 +31,8 @@ use super::keymap::{
 };
 use super::panes::{BrowserPane, PaneLayout};
 use super::preferences::{ActivePreferences, Preferences};
+#[cfg(target_os = "linux")]
+use super::quick_preview::QuickPreview;
 use super::tabs::{BrowserTab, restore_tabs};
 use super::tags::{TagEditor, TagState};
 use super::thumbnails::Thumbnails;
@@ -58,6 +61,7 @@ pub struct App {
     pub(super) sidebar_resizable_state: Entity<ResizableState>,
     pub(super) focus: FocusHandle,
     pub(super) file_jobs: Vec<RunningFileJob>,
+    pub(super) file_operation_notice: Option<FileOperationNotice>,
     pub(super) file_name_editor: Option<FileNameEditor>,
     pub(super) file_properties: Option<FileProperties>,
     pub(super) trash_confirmation: Option<TrashConfirmation>,
@@ -65,9 +69,7 @@ pub struct App {
     #[cfg(target_os = "linux")]
     pub(super) open_with: Option<super::open_with::OpenWith>,
     #[cfg(target_os = "linux")]
-    pub(super) preview_pending: bool,
-    #[cfg(target_os = "linux")]
-    pub(super) preview_parent_handle: Option<ashpd::WindowIdentifier>,
+    pub(super) preview: QuickPreview,
     pub(super) bookmarks: Entity<Bookmarks>,
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
@@ -325,6 +327,7 @@ impl App {
             page_drag: None,
             focus,
             file_jobs: Vec::new(),
+            file_operation_notice: None,
             file_name_editor: None,
             file_properties: None,
             trash_confirmation: None,
@@ -332,9 +335,7 @@ impl App {
             #[cfg(target_os = "linux")]
             open_with: None,
             #[cfg(target_os = "linux")]
-            preview_pending: false,
-            #[cfg(target_os = "linux")]
-            preview_parent_handle: None,
+            preview: QuickPreview::default(),
             panes: vec![pane],
             thumbnails: Thumbnails::new(
                 cx.global::<ActivePreferences>()
@@ -647,5 +648,6 @@ impl Render for App {
             .children(self.tag_editor_dialog(cx))
             .children(self.volume_unlock_dialog(cx))
             .children(self.trash_failure_dialog(cx))
+            .children(self.copy_conflict_dialog(cx))
     }
 }

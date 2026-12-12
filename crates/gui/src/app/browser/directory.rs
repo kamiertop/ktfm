@@ -370,7 +370,6 @@ impl App {
 
     pub(in crate::app) fn refresh_after_file_operation(
         &mut self,
-        reveal: Option<PathBuf>,
         changes: Option<HashSet<PathBuf>>,
         cx: &mut Context<Self>,
     ) {
@@ -380,7 +379,6 @@ impl App {
         if let Some(watch) = watch {
             watch.status.revision.set(watch.status.revision.get() + 1);
         }
-        browser.reveal_path = reveal;
         if let (Some(path), Some(mut changes), Some((_, through)), Some(watch)) =
             (path, changes, browser.validated_watch_revision, watch)
             && browser.query.is_empty()
@@ -631,11 +629,9 @@ impl App {
         browser.coverage = SnapshotCoverage::Partial;
         // 完整快照提交后再定位历史锚点和待选中的文件。
         let restore = browser.tab_restore.take();
-        let reveal = browser.reveal_path.take();
         self.replace_snapshot(snapshot, visible, None);
         let browser = &mut self.panes[self.pane_target].browser;
         browser.tab_restore = restore;
-        browser.reveal_path = reveal;
         cx.notify();
     }
 
@@ -755,7 +751,7 @@ impl App {
                     browser.replace_snapshot(Arc::new(snapshot), visible, counts);
                     browser.coverage = SnapshotCoverage::Complete;
                 }
-                Ok(None) => browser.restore_deletion_selection(),
+                Ok(None) => browser.apply_pending_selection(),
                 Err(error) => {
                     browser.fail_snapshot(error);
                     if let Some(path) = directory_path {

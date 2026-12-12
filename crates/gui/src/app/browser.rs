@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -27,8 +27,8 @@ pub(super) use search::{is_navigation_path, search_term};
 mod selection;
 
 pub(super) use search::SearchOptions;
-use selection::{DeletionSelection, Selection, SelectionDrag};
-pub(super) use selection::{FileSelectionDirection, SelectionHitboxes};
+pub(super) use selection::{FileSelectionDirection, PendingSelection, SelectionHitboxes};
+use selection::{Selection, SelectionDrag};
 
 const RECENT_DIRECTORY_LIMIT: usize = 8;
 const RECENT_ENTRY_LIMIT: usize = 20_000;
@@ -299,12 +299,11 @@ pub(super) struct Browser {
     child_count_scope: Option<ChildCountScope>,
     child_count_task: Option<ReadTask>,
     selection: Selection,
-    // 目录刷新可裁剪选区，只有用户改动选区或筛选条件时才让删除后的定位失效。
-    selection_revision: u64,
-    pub(super) deletion_selection: Option<DeletionSelection>,
+    // 目录刷新可裁剪选区，只有用户改动选区或筛选条件时才让待处理的定位失效。
+    pub(super) selection_revision: u64,
+    pub(super) pending_selection: Option<PendingSelection>,
     pub(super) selection_hitboxes: SelectionHitboxes,
     selection_drag: Option<SelectionDrag>,
-    pub(super) reveal_path: Option<PathBuf>,
     pub(super) reveal_row: Option<usize>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) scroll_layout: Option<(usize, Pixels)>,
@@ -385,16 +384,7 @@ impl Browser {
                 self.restore_scroll(&anchor);
             }
         }
-        if let Some(path) = self.reveal_path.take()
-            && let Some(position) = self.visible_position(&path)
-        {
-            self.selection.paths = BTreeSet::from([path.clone()]);
-            self.selection.anchor = Some(path);
-            self.selection.range_end = None;
-            self.restore_row = None;
-            self.reveal_row = Some(position);
-        }
-        self.restore_deletion_selection();
+        self.apply_pending_selection();
     }
 
     fn validate_watch(&mut self, revision: Option<(u64, u64)>) {
@@ -662,10 +652,9 @@ impl Browser {
             child_count_task: None,
             selection: Selection::default(),
             selection_revision: 0,
-            deletion_selection: None,
+            pending_selection: None,
             selection_hitboxes: SelectionHitboxes::default(),
             selection_drag: None,
-            reveal_path: None,
             reveal_row: None,
             scroll: UniformListScrollHandle::new(),
             scroll_layout: None,

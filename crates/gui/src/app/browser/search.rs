@@ -516,7 +516,7 @@ mod tests {
         ));
         for path in ["~", "~/documents", "./notes", "../notes"] {
             assert!(is_navigation_path(path));
-            assert!(search_term(path).is_empty());
+            assert_eq!(search_term(path), "");
         }
         for term in ["", ".", "report.pdf", "annual report", "report.*"] {
             assert!(!is_navigation_path(term));

@@ -21,13 +21,19 @@ use crate::app::bookmarks::BrowserDrag;
 use crate::app::file_area::FileLayout;
 use crate::app::preferences::ActivePreferences;
 
+#[derive(Clone, Copy)]
+struct SplitDropZone {
+    edge: SplitEdge,
+    bounds: Bounds<Pixels>,
+}
+
 #[derive(Clone)]
 pub(in crate::app) struct FileDropTarget {
     pane_id: Uuid,
     layout: FileLayout,
     viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
     folder_hovered: Rc<Cell<bool>>,
-    visible_split: Rc<Cell<Option<(SplitEdge, Bounds<Pixels>)>>>,
+    visible_split: Rc<Cell<Option<SplitDropZone>>>,
 }
 
 impl FileDropTarget {
@@ -94,7 +100,7 @@ impl FileDropTarget {
 
     fn take_split_edge(&self, window: &Window) -> Option<SplitEdge> {
         self.hovered_viewport(window)?;
-        let (edge, bounds) = self.visible_split.take()?;
+        let SplitDropZone { edge, bounds } = self.visible_split.take()?;
         bounds.contains(&window.mouse_position()).then_some(edge)
     }
 
@@ -345,7 +351,9 @@ impl App {
                     if started.elapsed() >= SPLIT_DROP_DELAY
                         && let Some(bounds) = bounds.get()
                     {
-                        visual_target.visible_split.set(Some((edge, bounds)));
+                        visual_target
+                            .visible_split
+                            .set(Some(SplitDropZone { edge, bounds }));
                         return highlight(style);
                     }
                     return style;

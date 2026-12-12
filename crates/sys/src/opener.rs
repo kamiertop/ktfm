@@ -5,10 +5,38 @@ use std::process::{Command, Stdio};
 
 #[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
+    use std::fs::File;
+    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
 
-    path.metadata()
+    if !path
+        .metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    {
+        return false;
+    }
+    // NTFS 等挂载可能给所有文件都加上执行位，只有可识别的程序才直接启动。
+    let mut header = [0; 4];
+    if File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_err()
+    {
+        return false;
+    }
+    header.starts_with(b"#!")
+        || header == *b"\x7fELF"
+        || (cfg!(target_os = "macos")
+            && matches!(
+                u32::from_be_bytes(header),
+                0xfeed_face
+                    | 0xcefa_edfe
+                    | 0xfeed_facf
+                    | 0xcffa_edfe
+                    | 0xcafe_babe
+                    | 0xbeba_feca
+                    | 0xcafe_babf
+                    | 0xbfba_feca
+            ))
 }
 
 #[cfg(target_os = "linux")]
@@ -264,6 +292,26 @@ mod tests {
         );
         assert!(resolve_executable("/definitely/not/here").is_none());
         assert!(resolve_executable("ktfm-no-such-tool").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_permission_does_not_make_documents_programs() -> io::Result<()> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir()?;
+        for (name, bytes) in [
+            ("photo.jpg", b"\xff\xd8\xff\xe0".as_slice()),
+            ("report.docx", b"PK\x03\x04".as_slice()),
+            ("notes.txt", b"plain text".as_slice()),
+        ] {
+            let path = directory.path().join(name);
+            fs::write(&path, bytes)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o777))?;
+            assert!(!is_executable_file(&path));
+        }
+        Ok(())
     }
 
     #[cfg(unix)]

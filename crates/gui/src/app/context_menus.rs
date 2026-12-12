@@ -32,6 +32,7 @@ menu_items! {
     Cut => ("cut", "剪切", Scissors),
     Copy => ("copy", "复制", Copy),
     Paste => ("paste", "粘贴", ClipboardPaste),
+    Undo => ("undo", "撤销文件操作", Undo2),
     Rename => ("rename", "重命名", PenLine),
     Compress => ("compress_zip", "压缩…", Archive),
     Extract => ("extract", "解压…", FolderOutput),
@@ -116,7 +117,7 @@ impl MenuScope {
         use MenuItem::{
             Bookmark, Compress, Copy, CopyTo, Cut, Delete, DeleteTag, EditTag, EmptyTrash, Extract,
             MoveTo, NewDocument, NewFolder, NewTab, NewWindow, Open, OpenWith, Paste, Properties,
-            RemoveBookmark, Rename, Restore, SelectAll, Tags, Terminal, Trash, Unmount,
+            RemoveBookmark, Rename, Restore, SelectAll, Tags, Terminal, Trash, Undo, Unmount,
         };
         match self {
             Self::File => &[
@@ -134,7 +135,7 @@ impl MenuScope {
                 &[Properties],
             ],
             Self::Background => &[
-                &[NewFolder, NewDocument, SelectAll, Paste],
+                &[NewFolder, NewDocument, SelectAll, Paste, Undo],
                 &[Terminal],
                 &[Properties],
             ],
@@ -144,7 +145,7 @@ impl MenuScope {
                 &[Restore, Delete],
                 &[Properties],
             ],
-            Self::TrashBackground => &[&[EmptyTrash, SelectAll, Paste]],
+            Self::TrashBackground => &[&[EmptyTrash, SelectAll, Paste, Undo]],
             Self::SidebarBookmark => &[
                 &[Open, NewTab, NewWindow],
                 &[RemoveBookmark, Rename, Properties],

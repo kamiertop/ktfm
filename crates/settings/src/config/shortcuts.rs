@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
 pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
+pub const DEFAULT_UNDO: &str = "ctrl-z";
 pub const DEFAULT_PERMANENT_DELETE: &str = "ctrl-delete";
 #[cfg(target_os = "linux")]
 pub const DEFAULT_PROPERTIES: &str = "alt-enter";
@@ -81,6 +82,8 @@ pub struct ShortcutConfig {
     pub copy: ShortcutBindings,
     pub cut: ShortcutBindings,
     pub paste: ShortcutBindings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<ShortcutBindings>,
     pub rename: ShortcutBindings,
     pub trash: ShortcutBindings,
     /// 永久删除所选项目，默认 Ctrl+Delete。
@@ -136,6 +139,7 @@ impl Default for ShortcutConfig {
             copy: "ctrl-c".into(),
             cut: "ctrl-x".into(),
             paste: "ctrl-v".into(),
+            undo: Some(DEFAULT_UNDO.into()),
             rename: "f2".into(),
             trash: "delete".into(),
             permanent_delete: Some(DEFAULT_PERMANENT_DELETE.into()),
@@ -157,6 +161,7 @@ impl ShortcutConfig {
             navigate_back: None,
             navigate_forward: None,
             properties: None,
+            undo: None,
             quick_preview: None,
             ..Self::default()
         }

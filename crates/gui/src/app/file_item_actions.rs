@@ -320,6 +320,18 @@ impl App {
                 file_menu_item("全选", FileAction::SelectAll, target.clone(), false, owner),
             );
         }
+        if self.can_undo_file_operation(cx) {
+            entries = entries.item(
+                MenuItem::Undo,
+                file_menu_item(
+                    "撤销文件操作",
+                    FileAction::Undo,
+                    target.clone(),
+                    false,
+                    owner,
+                ),
+            );
+        }
         if self.can_paste(cx) {
             entries = entries.item(
                 MenuItem::Paste,

@@ -17,8 +17,8 @@ use settings::config::AppConfig;
 use settings::config::action::MouseNavigationAction;
 use settings::config::shortcuts::{
     DEFAULT_FOCUS_SEARCH, DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD,
-    DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES, MOUSE_BACK, MOUSE_FORWARD, ShortcutBindings,
-    ShortcutConfig,
+    DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES, DEFAULT_UNDO, MOUSE_BACK, MOUSE_FORWARD,
+    ShortcutBindings, ShortcutConfig,
 };
 #[cfg(target_os = "linux")]
 use settings::config::shortcuts::{DEFAULT_OPEN_WITH, DEFAULT_QUICK_PREVIEW};
@@ -64,6 +64,8 @@ actions!(
         ExtendFileSelectionRight,
         OpenSelectedEntry,
         SwitchTrashConfirmationButton,
+        FocusTrashCancel,
+        FocusTrashDelete,
     ]
 );
 // 内嵌终端聚焦时由终端视图处理的剪贴板动作。
@@ -97,11 +99,19 @@ fn open_with_keys() -> [KeyBinding; 3] {
     ]
 }
 
+fn trash_confirmation_keys() -> [KeyBinding; 4] {
+    let dialog = Some("TrashConfirmation > Dialog");
+    [
+        KeyBinding::new("tab", SwitchTrashConfirmationButton, dialog),
+        KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, dialog),
+        KeyBinding::new("left", FocusTrashCancel, dialog),
+        KeyBinding::new("right", FocusTrashDelete, dialog),
+    ]
+}
+
 pub(super) fn bind_fixed_keys(cx: &mut App) {
     let file_selection = Some("FileManager && !EmbeddedTerminal && !Input && !OpenWith");
     cx.bind_keys([
-        KeyBinding::new("tab", SwitchTrashConfirmationButton, Some("TrashConfirmation > Dialog")),
-        KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, Some("TrashConfirmation > Dialog")),
         KeyBinding::new(
             CANCEL_CLIPBOARD_KEY,
             CancelFileClipboard,
@@ -130,6 +140,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new("shift-right", ExtendFileSelectionRight, file_selection),
         KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
+    cx.bind_keys(trash_confirmation_keys());
     #[cfg(target_os = "linux")]
     cx.bind_keys(open_with_keys());
 }
@@ -258,6 +269,7 @@ shortcut_entries! {
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
     (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
     (FileAction::Paste, paste, ShortcutGroup::Files, "粘贴", ShortcutScope::FileArea),
+    (FileAction::Undo, undo, ShortcutGroup::Files, "撤销文件操作", ShortcutScope::FileArea, optional),
     (FileAction::Rename, rename, ShortcutGroup::Files, "重命名", ShortcutScope::FileArea),
     (FileAction::Trash, trash, ShortcutGroup::Files, "移到回收站", ShortcutScope::FileArea),
     (FileAction::DeletePermanently, permanent_delete, ShortcutGroup::Files, "永久删除", ShortcutScope::FileArea, optional),
@@ -352,6 +364,13 @@ fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
             shortcuts,
             DEFAULT_OPEN_WITH,
             "打开方式",
+        )));
+    }
+    if shortcuts.undo.is_none() {
+        shortcuts.undo = Some(ShortcutBindings::Single(available_default(
+            shortcuts,
+            DEFAULT_UNDO,
+            "撤销文件操作",
         )));
     }
     if shortcuts.permanent_delete.is_none() {
@@ -685,6 +704,27 @@ mod tests {
     }
 
     #[test]
+    fn undo_default_preserves_existing_and_explicitly_cleared_bindings() {
+        let mut shortcuts = ShortcutConfig {
+            rename: "ctrl-z".into(),
+            undo: None,
+            ..ShortcutConfig::default()
+        };
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.undo, Some("".into()));
+        assert!(validate(&shortcuts).is_ok());
+
+        shortcuts.rename = "f2".into();
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.undo, Some("".into()));
+
+        shortcuts.undo = None;
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.undo, Some("ctrl-z".into()));
+        assert!(validate(&shortcuts).is_ok());
+    }
+
+    #[test]
     fn missing_search_shortcut_respects_existing_bindings_and_explicit_unbind() {
         let mut occupied = ShortcutConfig {
             focus_search: None,
@@ -810,6 +850,36 @@ mod tests {
         shortcuts.rename = "f2".into();
         resolve_optional_shortcuts(&mut shortcuts);
         assert_eq!(shortcuts.open_with, Some("".into()));
+    }
+
+    #[test]
+    fn trash_confirmation_arrows_only_override_file_navigation_in_the_dialog() {
+        use super::{
+            FocusTrashCancel, FocusTrashDelete, SelectFileLeft, SelectFileRight,
+            SwitchTrashConfirmationButton, trash_confirmation_keys,
+        };
+        use gpui_kit::{Action as _, KeyBinding, KeyContext, Keymap};
+
+        let mut keys = Keymap::new(vec![
+            KeyBinding::new("left", SelectFileLeft, Some("FileManager")),
+            KeyBinding::new("right", SelectFileRight, Some("FileManager")),
+        ]);
+        keys.add_bindings(trash_confirmation_keys());
+        let context = ["FileManager", "TrashConfirmation", "Dialog"]
+            .map(|name| KeyContext::parse(name).unwrap());
+        let action = |key, context: &[KeyContext]| {
+            let key = parse_shortcut(key, "测试").unwrap();
+            keys.bindings_for_input(&[key], context).0[0]
+                .action()
+                .name()
+        };
+        assert_eq!(action("left", &context[..1]), SelectFileLeft.name());
+        assert_eq!(action("right", &context[..1]), SelectFileRight.name());
+        assert_eq!(action("left", &context), FocusTrashCancel.name());
+        assert_eq!(action("right", &context), FocusTrashDelete.name());
+        for key in ["tab", "shift-tab"] {
+            assert_eq!(action(key, &context), SwitchTrashConfirmationButton.name());
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -15,6 +15,11 @@ use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with};
 
 use super::TrashInfo;
 
+struct Mount {
+    path: PathBuf,
+    fuseblk: bool,
+}
+
 struct Bin {
     root: PathBuf,
     base: PathBuf,
@@ -34,19 +39,19 @@ impl Trash {
             .to_owned();
         Ok(Self::discover(
             data,
-            mountpoints()?,
+            mounts()?,
             rustix::process::geteuid().as_raw(),
         ))
     }
 
-    fn discover(data: PathBuf, mountpoints: Vec<PathBuf>, uid: u32) -> Self {
+    fn discover(data: PathBuf, mounts: Vec<Mount>, uid: u32) -> Self {
         let mut bins = Vec::new();
         let mut seen = HashSet::new();
-        let mut add = |root: PathBuf, base: &Path| {
-            let Some(metadata) = owned_directory(&root, uid) else {
+        let mut add = |root: PathBuf, base: &Path, inherited_mode: Option<(u64, u32)>| {
+            let Some(metadata) = owned_directory(&root, uid, inherited_mode) else {
                 return;
             };
-            if owned_directory(&root.join("files"), uid).is_some()
+            if owned_directory(&root.join("files"), uid, inherited_mode).is_some()
                 && seen.insert((metadata.dev(), metadata.ino()))
             {
                 bins.push(Bin {
@@ -55,18 +60,28 @@ impl Trash {
                 });
             }
         };
-        add(data.join("Trash"), &data);
+        add(data.join("Trash"), &data, None);
         let shared_name = uid.to_string();
         let private_name = format!(".Trash-{uid}");
-        for mountpoint in &mountpoints {
+        for mount in &mounts {
+            let mountpoint = &mount.path;
             let shared = mountpoint.join(".Trash");
             if fs::symlink_metadata(&shared)
                 .is_ok_and(|metadata| metadata.is_dir() && metadata.mode() & 0o1000 != 0)
             {
-                add(shared.join(&shared_name), mountpoint);
+                add(shared.join(&shared_name), mountpoint, None);
             }
-            add(mountpoint.join(&private_name), mountpoint);
+            // NTFS 等块设备的 FUSE 驱动可为整个卷合成相同的权限位。
+            // 只对当前用户拥有的卷及其私有回收站接受这种挂载权限。
+            let inherited_mode = mount
+                .fuseblk
+                .then(|| fs::symlink_metadata(mountpoint).ok())
+                .flatten()
+                .filter(|metadata| metadata.is_dir() && metadata.uid() == uid)
+                .map(|metadata| (metadata.dev(), metadata.mode() & 0o777));
+            add(mountpoint.join(&private_name), mountpoint, inherited_mode);
         }
+        let mountpoints = mounts.into_iter().map(|mount| mount.path).collect();
         Self { bins, mountpoints }
     }
 
@@ -190,11 +205,25 @@ impl Trash {
     }
 
     pub fn restore(&self, path: &Path) -> io::Result<PathBuf> {
+        self.restore_checked(path, None)
+    }
+
+    pub fn restore_expected(&self, path: &Path, original: &Path) -> io::Result<PathBuf> {
+        self.restore_checked(path, Some(original))
+    }
+
+    fn restore_checked(&self, path: &Path, expected: Option<&Path>) -> io::Result<PathBuf> {
         let bin = self.bin_for(path)?;
         let original = self
             .info(path)?
             .original_path
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "回收站项目的原位置无效"))?;
+        if expected.is_some_and(|expected| expected != original) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "回收站项目的原路径已变化",
+            ));
+        }
         let parent = original.parent().ok_or(io::ErrorKind::InvalidData)?;
         if self.bins.iter().any(|bin| original.starts_with(&bin.root)) {
             return Err(io::Error::new(
@@ -256,10 +285,25 @@ fn resolve_payload_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn mountpoints() -> io::Result<Vec<PathBuf>> {
+    Ok(mounts()?.into_iter().map(|mount| mount.path).collect())
+}
+
+fn mounts() -> io::Result<Vec<Mount>> {
     Ok(fs::read("/proc/self/mountinfo")?
         .split(|&byte| byte == b'\n')
-        .filter_map(mount_path)
+        .filter_map(parse_mount)
         .collect())
+}
+
+fn parse_mount(line: &[u8]) -> Option<Mount> {
+    let mut fields = line.split(|&byte| byte == b' ');
+    let fs_type = fields
+        .find(|&field| field == b"-")
+        .and_then(|_| fields.next());
+    Some(Mount {
+        path: mount_path(line)?,
+        fuseblk: fs_type == Some(b"fuseblk"),
+    })
 }
 
 fn ensure_no_mounts(path: &Path, mountpoints: &[PathBuf]) -> io::Result<()> {
@@ -305,9 +349,13 @@ fn move_with_gio(path: &Path, original: &Path) -> io::Result<()> {
         })
 }
 
-fn owned_directory(path: &Path, uid: u32) -> Option<Metadata> {
+fn owned_directory(path: &Path, uid: u32, inherited_mode: Option<(u64, u32)>) -> Option<Metadata> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    (metadata.is_dir() && metadata.uid() == uid && metadata.mode() & 0o022 == 0).then_some(metadata)
+    (metadata.is_dir()
+        && metadata.uid() == uid
+        && (metadata.mode() & 0o022 == 0
+            || inherited_mode == Some((metadata.dev(), metadata.mode() & 0o777))))
+    .then_some(metadata)
 }
 
 fn info_path(bin: &Bin, path: &Path) -> io::Result<PathBuf> {
@@ -469,6 +517,50 @@ mod tests {
     }
 
     #[test]
+    fn discovers_fuseblk_private_trash_with_synthetic_mount_permissions() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let uid = rustix::process::geteuid().as_raw();
+        let private = root.path().join(format!(".Trash-{uid}"));
+        let files = private.join("files");
+        let info = private.join("info");
+        fs::create_dir_all(&files)?;
+        fs::create_dir_all(&info)?;
+        for path in [root.path(), &private, &files, &info] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o777))?;
+        }
+        let stored = files.join("example");
+        fs::write(&stored, "保留的内容")?;
+        fs::write(
+            info.join("example.trashinfo"),
+            "[Trash Info]\nPath=example\n",
+        )?;
+
+        let discover = |fuseblk| {
+            Trash::discover(
+                root.path().join("data"),
+                vec![Mount {
+                    path: root.path().to_owned(),
+                    fuseblk,
+                }],
+                uid,
+            )
+        };
+        assert!(discover(false).paths(|| false).is_empty());
+        let trash = discover(true);
+        assert_eq!(
+            trash
+                .paths(|| false)
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?,
+            std::slice::from_ref(&stored)
+        );
+        let original = root.path().join("example");
+        assert_eq!(trash.restore_expected(&stored, &original)?, original);
+        assert_eq!(fs::read_to_string(original)?, "保留的内容");
+        Ok(())
+    }
+
+    #[test]
     fn discovers_private_and_shared_volume_trash_and_deletes_only_trash_items() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let uid = rustix::process::geteuid().as_raw();
@@ -493,7 +585,14 @@ mod tests {
         )?;
         let stored = private.join("files/hidden");
         fs::write(&stored, "")?;
-        let trash = Trash::discover(root.path().join("data"), vec![root.path().to_owned()], uid);
+        let trash = Trash::discover(
+            root.path().join("data"),
+            vec![Mount {
+                path: root.path().to_owned(),
+                fuseblk: false,
+            }],
+            uid,
+        );
         assert_eq!(
             trash.directory(&folder, Path::new("nested"))?,
             folder.join("nested")

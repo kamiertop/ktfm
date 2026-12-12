@@ -1,20 +1,75 @@
 //! 文件区内的任务卡片，显示任务状态并提供取消入口。
 
 use daemon::files::TransferMode;
-use daemon::job::JobKind;
-use gpui_kit::base::Disableable as _;
-use gpui_kit::component::button::Button;
+use daemon::job::{CopyDecision, CopyResponse, JobKind};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Dialog, Disableable as _};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{FontWeight, Pixels, div, px, relative};
+use gpui_kit::{FontWeight, Pixels, Window, black, div, px, relative};
 
 use super::App;
-use crate::app::file_operations::RunningFileJob;
+use crate::app::file_operations::{PendingCopyConflict, RunningFileJob};
 use crate::components::popup_surface;
 
 impl App {
+    pub(in crate::app) fn copy_conflict_dialog(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (id, pending) = self.file_jobs.iter().find_map(|task| {
+            task.copy_conflict
+                .as_ref()
+                .map(|pending| (task.id, pending))
+        })?;
+        let owner = cx.weak_entity();
+        Some(
+            Dialog::new(cx)
+                .focus_handle(pending.focus.clone())
+                .accessibility_label("复制冲突")
+                .close_on_backdrop_press(false)
+                .on_ok(|_, _, _| false)
+                .on_open_change(move |open, _, window, cx| {
+                    if !open {
+                        let _ = owner.update(cx, |app, cx| {
+                            app.answer_copy_conflict(id, CopyDecision::Cancel, window, cx);
+                        });
+                    }
+                })
+                .backdrop(div().size_full().bg(black().opacity(0.32)).occlude())
+                .popup(
+                    popup_surface("copy-conflict-dialog", cx)
+                        .w(px(480.))
+                        .max_w(relative(0.9))
+                        .occlude()
+                        .child(copy_conflict_content(id, pending, cx)),
+                ),
+        )
+    }
+
+    fn answer_copy_conflict(
+        &mut self,
+        id: u64,
+        decision: CopyDecision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(task) = self.file_jobs.iter_mut().find(|task| task.id == id)
+            && let Some(pending) = task.copy_conflict.take()
+        {
+            window.focus(pending.previous_focus.as_ref().unwrap_or(&self.focus), cx);
+            let _ = pending.reply.try_send(CopyResponse {
+                decision,
+                apply_to_all: pending.apply_to_all,
+            });
+            cx.notify();
+        }
+    }
+
     pub(super) fn file_task_widget(
         &self,
         width: Pixels,
@@ -26,31 +81,72 @@ impl App {
             .file_jobs
             .iter()
             .filter(|task| {
+                task.show_progress
+                    && task.copy_conflict.is_none()
+                    && !(task.kind == JobKind::Trash && self.trash_failure_prompt.is_some())
+            })
+            .filter(|task| {
                 task.tab_id == tab
                     || (active_pane
                         && !self
                             .panes
                             .iter()
-                            .any(|pane| pane.tabs.iter().any(|tab| tab.id == task.tab_id)))
+                            .any(|pane| pane.active_tab_id() == task.tab_id))
             })
             .peekable();
-        tasks.peek()?;
+        let notice = self.file_operation_notice.as_ref().filter(|_| active_pane);
+        let show_tasks = tasks.peek().is_some();
+        if !show_tasks && notice.is_none() {
+            return None;
+        }
         Some(
-            popup_surface("file-task-widget", cx)
+            v_flex()
                 .absolute()
                 .right(px(12.))
                 .bottom(relative(1.))
                 .mb_2()
                 .w((width - px(24.)).clamp(px(0.), px(266.)))
-                .occlude()
-                .child(
-                    v_flex()
-                        .max_h(px(256.))
-                        .gap_3()
-                        .p_3()
-                        .children(tasks.map(|task| task_row(task, cx)))
-                        .overflow_y_scrollbar(),
-                ),
+                .items_end()
+                .gap_2()
+                .when(show_tasks, |stack| {
+                    stack.child(
+                        popup_surface("file-task-widget", cx)
+                            .w_full()
+                            .occlude()
+                            .child(
+                                v_flex()
+                                    .max_h(px(256.))
+                                    .gap_3()
+                                    .p_3()
+                                    .children(tasks.map(|task| task_row(task, cx)))
+                                    .overflow_y_scrollbar(),
+                            ),
+                    )
+                })
+                .when_some(notice, |stack, notice| {
+                    stack.child(
+                        popup_surface("file-operation-notice", cx)
+                            .max_w_full()
+                            .px_3()
+                            .py_2()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_sm()
+                                    .child(
+                                        Icon::new(if notice.is_error {
+                                            IconName::TriangleAlert
+                                        } else {
+                                            IconName::Check
+                                        })
+                                        .size(px(16.))
+                                        .flex_shrink_0(),
+                                    )
+                                    .child(div().min_w_0().child(notice.message.clone())),
+                            ),
+                    )
+                }),
         )
     }
 }
@@ -112,6 +208,111 @@ fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + 
         )
 }
 
+fn copy_conflict_content(
+    id: u64,
+    pending: &PendingCopyConflict,
+    cx: &mut Context<App>,
+) -> impl IntoElement + use<> {
+    let can_merge = pending.conflict.can_merge;
+    let name = pending
+        .conflict
+        .target
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let path = pending.conflict.target.display().to_string();
+    let button = |decision, key, label, cx: &mut Context<App>| {
+        Button::new(key)
+            .small()
+            .label(label)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                app.answer_copy_conflict(id, decision, window, cx);
+            }))
+    };
+    v_flex()
+        .id(("copy-conflict", id))
+        .p_5()
+        .gap_4()
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if can_merge {
+                            "目标中已有同名文件夹"
+                        } else {
+                            "目标中已有同名项目"
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .child(crate::components::truncated_text(
+                            name.into(),
+                            path.clone().into(),
+                        )),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::components::truncated_text(
+                            path.clone().into(),
+                            path.into(),
+                        )),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_sm()
+                .child(
+                    Switch::new("copy-conflict-all")
+                        .accessibility_label("应用到后续同类冲突")
+                        .checked(pending.apply_to_all)
+                        .on_change(cx.listener(move |app, checked: &bool, _, cx| {
+                            if let Some(task) = app.file_jobs.iter_mut().find(|task| task.id == id)
+                                && let Some(pending) = &mut task.copy_conflict
+                            {
+                                pending.apply_to_all = *checked;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child("应用到后续同类冲突"),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .flex_wrap()
+                .child(button(
+                    CopyDecision::Cancel,
+                    "copy-conflict-cancel",
+                    "取消复制",
+                    cx,
+                ))
+                .child(button(CopyDecision::Skip, "copy-conflict-skip", "跳过", cx))
+                .child(button(
+                    CopyDecision::KeepBoth,
+                    "copy-conflict-keep",
+                    "保留两份",
+                    cx,
+                ))
+                .when(can_merge, |row| {
+                    row.child(
+                        button(CopyDecision::Merge, "copy-conflict-merge", "合并", cx).primary(),
+                    )
+                }),
+        )
+}
+
 fn task_label(kind: JobKind) -> &'static str {
     match kind {
         JobKind::ExtractArchive => "正在解压",
@@ -134,5 +335,6 @@ fn task_label(kind: JobKind) -> &'static str {
         JobKind::RestoreTrash => "正在还原",
         JobKind::DeleteFromTrash | JobKind::DeletePermanently => "正在彻底删除",
         JobKind::EmptyTrash => "正在清空回收站",
+        JobKind::Undo => "正在撤销文件操作",
     }
 }
