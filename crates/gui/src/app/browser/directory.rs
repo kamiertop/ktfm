@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
-use daemon::browse::{ChildCount, DirectorySnapshot, FileSort, ReadSource};
+use daemon::browse::{ChildCount, DirectorySnapshot, FileSort, ReadSource, SearchMatcher};
 use gpui_kit::{AppContext, Context, Window};
 use settings::config::tab::Location;
 use uuid::Uuid;
@@ -30,6 +30,7 @@ struct DirectoryReadResult {
 }
 
 struct DirectoryReadView {
+    opening: bool,
     request: Arc<AtomicBool>,
     watch_revision: Option<(u64, u64)>,
     directory_path: Option<PathBuf>,
@@ -119,6 +120,7 @@ impl App {
         };
         if let ReadSource::Directory(path) = &source {
             if self.restore_cached_directory(path) {
+                Self::remember_recent(path.clone(), true, cx);
                 tracing::debug!(target: "ktfm_perf", cache = "hit", "恢复目录视图");
                 let browser = &self.pane().browser;
                 if browser.directory_watch.as_ref().is_some_and(|watch| {
@@ -471,7 +473,7 @@ impl App {
         let (send, batches) = async_channel::bounded(1);
         let query = browser.query.clone();
         let options = browser.search_options;
-        let matcher = browser.matcher.clone().ok();
+        let matcher = browser.matcher.as_ref().ok().map(SearchMatcher::name);
         let sort = browser.sort;
         let previous_counts = browser.child_counts_for_sort(sort);
         let previous_snapshot = match &browser.state {
@@ -557,6 +559,7 @@ impl App {
             }))
         });
         let view = DirectoryReadView {
+            opening: show_loading_later,
             request,
             watch_revision,
             directory_path,
@@ -642,6 +645,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let DirectoryReadView {
+            opening,
             request,
             watch_revision,
             directory_path,
@@ -651,6 +655,12 @@ impl App {
         } = view;
         if !self.pane().browser.is_current_read(&request) {
             return;
+        }
+        if opening
+            && result.is_ok()
+            && let Some(path) = &directory_path
+        {
+            Self::remember_recent(path.clone(), true, cx);
         }
         self.panes[self.pane_target].browser.read_task = None;
         let mut refresh_pending =

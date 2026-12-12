@@ -26,10 +26,12 @@ macro_rules! menu_items {
 menu_items! {
     Open => ("open", "打开", FolderOpen),
     NewTab => ("new_tab", "在新标签页打开", PanelsTopLeft),
+    NewSplit => ("new_split", "在分屏中打开", Columns2),
     NewWindow => ("new_window", "在新窗口打开", AppWindow),
     Terminal => ("terminal", "打开外部终端", SquareTerminal),
     OpenWith => ("open_with", "打开方式…", AppWindowMac),
     Cut => ("cut", "剪切", Scissors),
+    Duplicate => ("duplicate", "创建副本", Copy),
     Copy => ("copy", "复制", Copy),
     Paste => ("paste", "粘贴", ClipboardPaste),
     Undo => ("undo", "撤销文件操作", Undo2),
@@ -37,6 +39,7 @@ menu_items! {
     Compress => ("compress_zip", "压缩…", Archive),
     Extract => ("extract", "解压…", FolderOutput),
     Bookmark => ("bookmark", "切换侧栏书签", Bookmark),
+    Scripts => ("scripts", "自定义脚本", SquareTerminal),
     Tags => ("tags", "标签", Tags),
     Trash => ("trash", "移到回收站", Trash),
     Properties => ("properties", "属性", Info),
@@ -115,22 +118,23 @@ impl MenuScope {
 
     fn groups(self) -> &'static [&'static [MenuItem]] {
         use MenuItem::{
-            Bookmark, Compress, Copy, CopyTo, Cut, Delete, DeleteTag, EditTag, EmptyTrash, Extract,
-            MoveTo, NewDocument, NewFolder, NewTab, NewWindow, Open, OpenWith, Paste, Properties,
-            RemoveBookmark, Rename, Restore, SelectAll, Tags, Terminal, Trash, Undo, Unmount,
+            Bookmark, Compress, Copy, CopyTo, Cut, Delete, DeleteTag, Duplicate, EditTag,
+            EmptyTrash, Extract, MoveTo, NewDocument, NewFolder, NewSplit, NewTab, NewWindow, Open,
+            OpenWith, Paste, Properties, RemoveBookmark, Rename, Restore, Scripts, SelectAll, Tags,
+            Terminal, Trash, Undo, Unmount,
         };
         match self {
             Self::File => &[
                 &[Open, OpenWith],
-                &[Cut, Copy, Paste],
-                &[Rename, Compress, Extract, Bookmark, Tags],
+                &[Cut, Copy, Duplicate, Paste],
+                &[Rename, Compress, Extract, Bookmark, Tags, Scripts],
                 &[Trash],
                 &[Properties],
             ],
             Self::Folder => &[
-                &[Open, NewTab, NewWindow, Terminal, OpenWith],
-                &[Cut, Copy, Paste],
-                &[Rename, Compress, Bookmark, Tags],
+                &[Open, NewTab, NewWindow, NewSplit, Terminal, OpenWith],
+                &[Cut, Copy, Duplicate, Paste],
+                &[Rename, Compress, Bookmark, Tags, Scripts],
                 &[Trash],
                 &[Properties],
             ],
@@ -147,11 +151,11 @@ impl MenuScope {
             ],
             Self::TrashBackground => &[&[EmptyTrash, SelectAll, Paste, Undo]],
             Self::SidebarBookmark => &[
-                &[Open, NewTab, NewWindow],
+                &[Open, NewTab, NewWindow, NewSplit],
                 &[RemoveBookmark, Rename, Properties],
             ],
             Self::SidebarTag => &[&[NewTab, EditTag, DeleteTag]],
-            Self::SidebarDevice => &[&[NewTab, NewWindow], &[Unmount, Properties]],
+            Self::SidebarDevice => &[&[NewTab, NewWindow, NewSplit], &[Unmount, Properties]],
             Self::SidebarTrash => &[&[NewTab]],
         }
     }
@@ -204,7 +208,7 @@ impl MenuEntries {
         scope: MenuScope,
         config: &ContextMenuConfig,
     ) -> PopupMenu {
-        self.finish_with_submenu(menu, scope, config, |menu| menu)
+        self.finish_with_submenu(menu, scope, config, |menu, _| menu)
     }
 
     pub(super) fn finish_with_submenu(
@@ -212,10 +216,10 @@ impl MenuEntries {
         mut menu: PopupMenu,
         scope: MenuScope,
         config: &ContextMenuConfig,
-        submenu: impl FnOnce(PopupMenu) -> PopupMenu,
+        mut submenu: impl FnMut(PopupMenu, MenuItem) -> PopupMenu,
     ) -> PopupMenu {
         let layout = config.get(scope.key());
-        let mut submenu = Some(submenu);
+
         let mut previous_group = None;
         for (id, group) in scope.ordered(layout) {
             if !id.is_visible(layout) {
@@ -230,10 +234,7 @@ impl MenuEntries {
             previous_group = Some(group);
             menu = match self.0.swap_remove(index).1 {
                 Some(item) => menu.item(item),
-                None => match submenu.take() {
-                    Some(build) => build(menu),
-                    None => menu,
-                },
+                None => submenu(menu, id),
             };
         }
         menu

@@ -3,7 +3,7 @@
 use std::fmt;
 #[cfg(target_os = "linux")]
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -13,11 +13,22 @@ const PUBLISHING: u8 = 2;
 #[derive(Default)]
 pub struct JobControl {
     state: AtomicU8,
+    estimating: AtomicBool,
     completed: AtomicU64,
     total: AtomicU64,
 }
 
 impl JobControl {
+    pub fn is_estimating(&self) -> bool {
+        self.estimating.load(Relaxed)
+    }
+    pub fn estimating<T>(&self, scan: impl FnOnce() -> T) -> T {
+        self.estimating.store(true, Relaxed);
+        let result = scan();
+        self.estimating.store(false, Relaxed);
+        result
+    }
+
     /// 请求取消。已经开始发布结果的任务继续完成。
     pub fn cancel(&self) {
         let _ = self

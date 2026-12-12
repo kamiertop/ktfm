@@ -1,7 +1,7 @@
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 #[cfg(target_os = "linux")]
-use gpui_kit::{AppContext as _, IntoElement, Render, SharedString};
-use gpui_kit::{Context, WeakEntity, Window, px};
+use gpui_kit::{AppContext as _, IntoElement, Render};
+use gpui_kit::{Context, SharedString, WeakEntity, Window, px};
 use settings::command::AppCommand;
 use settings::config::bookmark::BookmarkKind;
 use settings::config::tab::Location;
@@ -149,6 +149,11 @@ impl App {
                     }),
                 )
                 .item(
+                    MenuItem::NewSplit,
+                    open_menu_item(owner, &target, "在分屏中打开", Self::open_in_split)
+                        .disabled(!entity.read(cx).can_open_in_split()),
+                )
+                .item(
                     MenuItem::Terminal,
                     open_menu_item(owner, &target, "打开外部终端", |app, path, _, cx| {
                         app.open_external_terminal(path, cx)
@@ -173,6 +178,14 @@ impl App {
         entries = entries
             .item(MenuItem::Cut, item("剪切", FileAction::Cut, missing))
             .item(MenuItem::Copy, item("复制", FileAction::Copy, missing))
+            .item(
+                MenuItem::Duplicate,
+                item(
+                    "创建副本",
+                    FileAction::Duplicate,
+                    unavailable || app.location().is_none() || app.recursive_search(),
+                ),
+            )
             .item(
                 MenuItem::Paste,
                 item(
@@ -227,6 +240,17 @@ impl App {
         } else {
             MenuScope::File
         };
+        let scripts: Vec<_> = cx
+            .global::<ActivePreferences>()
+            .0
+            .custom_actions
+            .iter()
+            .filter(|script| !multiple && super::scripts::matches_target(script, &path, kind))
+            .map(|item| (item.id, SharedString::from(item.name.clone())))
+            .collect();
+        if !scripts.is_empty() {
+            entries = entries.submenu(MenuItem::Scripts);
+        }
         let current_tag = match app.current_location() {
             Some(Location::Tag { id }) => Some(*id),
             _ => None,
@@ -245,7 +269,38 @@ impl App {
                 item("移到回收站", FileAction::Trash, unavailable),
             )
             .item(MenuItem::Properties, properties())
-            .finish_with_submenu(menu, scope, &config, |menu| {
+            .finish_with_submenu(menu, scope, &config, |menu, id| {
+                let path = path.clone();
+                if id == MenuItem::Scripts {
+                    let owner = owner.clone();
+                    let scripts = scripts.clone();
+                    let revision = target.navigation_revision;
+                    return menu.submenu_with_icon(
+                        Some(id.icon()),
+                        "自定义脚本",
+                        window,
+                        cx,
+                        move |mut menu, _, _| {
+                            for (id, label) in &scripts {
+                                let script_id = *id;
+                                let path = path.clone();
+                                menu = menu.item(app_menu_item(
+                                    &owner,
+                                    label.clone(),
+                                    move |app, _, cx| {
+                                        if app.pane().id == pane_id
+                                            && app.pane().navigation_revision == revision
+                                        {
+                                            app.run_script(script_id, &path, cx);
+                                        }
+                                    },
+                                ));
+                            }
+                            menu
+                        },
+                    );
+                }
+                let tags = tags.clone();
                 let tag_owner = owner.clone();
                 menu.submenu_with_icon(
                     Some(MenuItem::Tags.icon()),

@@ -22,6 +22,7 @@ use settings::config::action::{
 use settings::config::context_menu::ContextMenuConfig;
 use settings::config::font::FontConfig;
 use settings::config::general::{StartupBehavior, ThemePreference};
+use settings::config::scripts::CustomAction;
 use settings::config::shortcuts::ShortcutConfig;
 use settings::config::terminal::TerminalConfig;
 use settings::config::view::{FileDateFormat, ViewMode};
@@ -39,6 +40,7 @@ mod appearance;
 #[cfg(target_os = "linux")]
 mod cache;
 mod context_menu;
+mod scripts;
 mod shortcuts;
 mod startup;
 mod terminal;
@@ -60,6 +62,7 @@ enum Page {
     Behavior,
     Shortcuts,
     ContextMenus,
+    Scripts,
     Terminal,
     #[cfg(target_os = "linux")]
     Cache,
@@ -74,6 +77,7 @@ impl Page {
         Self::Terminal,
         Self::Shortcuts,
         Self::ContextMenus,
+        Self::Scripts,
         #[cfg(target_os = "linux")]
         Self::Cache,
         Self::About,
@@ -86,6 +90,7 @@ impl Page {
             Self::Behavior => ("操作行为", IconName::Mouse),
             Self::Terminal => ("终端", IconName::Terminal),
             Self::Shortcuts => ("快捷键", IconName::Keyboard),
+            Self::Scripts => ("自定义脚本", IconName::SquareTerminal),
             Self::ContextMenus => ("右键菜单", IconName::MousePointer2),
             #[cfg(target_os = "linux")]
             Self::Cache => ("缓存", IconName::Database),
@@ -101,6 +106,7 @@ struct PreferenceValues {
     fonts: FontConfig,
     shortcuts: ShortcutConfig,
     context_menus: ContextMenuConfig,
+    custom_actions: Vec<CustomAction>,
     terminal: TerminalConfig,
     view: ViewConfig,
     middle_click_tab: TabMiddleClickAction,
@@ -118,6 +124,7 @@ impl From<&AppConfig> for PreferenceValues {
             fonts: config.fonts.clone(),
             shortcuts: config.shortcuts.clone(),
             context_menus: config.context_menus.clone(),
+            custom_actions: config.custom_actions.clone(),
             terminal: config.terminal.clone(),
             view: config.view.clone(),
             middle_click_tab: config.actions.middle_click_tab,
@@ -162,6 +169,9 @@ impl PreferenceValues {
                 (entry.set)(&mut config.shortcuts, draft.to_owned());
             }
         }
+        if self.custom_actions != baseline.custom_actions {
+            config.custom_actions = self.custom_actions;
+        }
         context_menu::merge_layouts(
             &self.context_menus,
             &baseline.context_menus,
@@ -184,6 +194,12 @@ impl PreferenceValues {
         }
         if self.view.view_mode != baseline.view.view_mode {
             config.view.view_mode = self.view.view_mode;
+        }
+        if self.view.recent.limit != baseline.view.recent.limit {
+            config.view.recent.limit = self.view.recent.limit;
+        }
+        if self.view.recent.enabled != baseline.view.recent.enabled {
+            config.view.recent.enabled = self.view.recent.enabled;
         }
         if self.view.show_hidden_files != baseline.view.show_hidden_files {
             config.view.show_hidden_files = self.view.show_hidden_files;
@@ -224,6 +240,7 @@ pub(super) struct Preferences {
     focus: FocusHandle,
     page: Page,
     menu_scope: MenuScope,
+    script_editor: Option<scripts::Editor>,
     font_controls: appearance::FontControls,
     draft: PreferenceValues,
     /// 正在录制的动作下标和绑定下标。绑定下标等于现有数量时追加。
@@ -363,6 +380,7 @@ impl App {
                     focus,
                     page: Page::Appearance,
                     menu_scope: MenuScope::default(),
+                    script_editor: None,
                     shortcut_search,
                     shortcut_focus,
                     search_capture: false,
@@ -489,7 +507,7 @@ impl Preferences {
             return;
         }
         self.error = None;
-        let draft = self.draft.clone();
+        let mut draft = self.draft.clone();
         let baseline = self.baseline.clone();
         if draft == baseline {
             cx.notify();
@@ -497,6 +515,7 @@ impl Preferences {
         }
         let handle = window.window_handle().downcast::<Self>();
         let owner = self.owner.clone();
+        let scripts_changed = draft.custom_actions != baseline.custom_actions;
         let submitted_menus = draft.context_menus.clone();
         let update_mode = draft.view.view_mode != baseline.view.view_mode;
         let update_hidden = draft.view.show_hidden_files != baseline.view.show_hidden_files;
@@ -513,13 +532,39 @@ impl Preferences {
                 {
                     return Err(settings::Error::InvalidExternalTerminal(program.clone()));
                 }
+                if scripts_changed {
+                    for script in &draft.custom_actions {
+                        if script.enabled && !baseline.custom_actions.contains(script) {
+                            sys::scripts::resolve(&script.command)?;
+                        }
+                    }
+                }
                 AppConfig::update_file(|config| {
                     super::keymap::resolve_config_shortcuts(config);
+                    if scripts_changed {
+                        draft.custom_actions = settings::config::scripts::merge(
+                            &baseline.custom_actions,
+                            &draft.custom_actions,
+                            &config.custom_actions,
+                        )
+                        .ok_or_else(|| {
+                            settings::Error::ScriptsChanged(config.custom_actions.clone())
+                        })?;
+                    }
                     draft.merge_into(baseline, config);
                     validate(&config.shortcuts).map_err(settings::Error::InvalidShortcuts)
                 })
             },
             move |result, cx| {
+                let conflict = if let Err(settings::Error::ScriptsChanged(latest)) = &result {
+                    cx.global_mut::<ActivePreferences>()
+                        .0
+                        .custom_actions
+                        .clone_from(latest);
+                    Some(latest.clone())
+                } else {
+                    None
+                };
                 let result = result
                     .map_err(|error| error.to_string())
                     .and_then(|config| {
@@ -538,9 +583,18 @@ impl Preferences {
                 if let Some(handle) = handle {
                     let _ = handle.update(cx, |this, window, cx| {
                         this.saving = false;
+                        if let Some(latest) = conflict {
+                            if let Some(editor) = &mut this.script_editor {
+                                editor.rebase(&latest);
+                            }
+                            this.baseline.custom_actions = latest;
+                        }
                         let submitted_background = this.draft.terminal.background.clone();
                         let saved = match result {
                             Ok(saved) => {
+                                if scripts_changed {
+                                    this.script_editor = None;
+                                }
                                 this.clear_save_error();
                                 this.baseline = saved;
                                 Some(&this.baseline.context_menus)
@@ -650,6 +704,44 @@ impl Preferences {
                 |view, checked| view.show_hidden_files = checked,
                 cx,
             ))
+            .child(self.view_switch(
+                "remember-recent",
+                "记录最近访问的文件和目录（关闭后清空）",
+                self.draft.view.recent.enabled,
+                |view, checked| view.recent.enabled = checked,
+                cx,
+            ))
+            .when(self.draft.view.recent.enabled, |panel| {
+                let limit = self.draft.view.recent.capacity();
+                panel.child(preference_row(
+                    "最近访问条数",
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("recent-less")
+                                .small()
+                                .label("−")
+                                .disabled(self.busy() || limit <= 1)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.change(window, cx, |draft| {
+                                        draft.view.recent.limit = limit.saturating_sub(1).max(1)
+                                    })
+                                })),
+                        )
+                        .child(div().text_center().w(px(40.)).child(limit.to_string()))
+                        .child(
+                            Button::new("recent-more")
+                                .small()
+                                .label("+")
+                                .disabled(self.busy() || limit >= 100)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.change(window, cx, |draft| {
+                                        draft.view.recent.limit = (limit + 1).min(100)
+                                    })
+                                })),
+                        ),
+                ))
+            })
             .child(self.view_switch(
                 "remember-tab-state",
                 "切换标签页时保留浏览状态",
@@ -914,6 +1006,7 @@ impl Render for Preferences {
             Page::Behavior => self.behavior_page(cx).into_any_element(),
             Page::Terminal => self.terminal_page(cx).into_any_element(),
             Page::Shortcuts => self.shortcuts_page(cx).into_any_element(),
+            Page::Scripts => self.scripts_page(cx).into_any_element(),
             Page::ContextMenus => self.context_menu_page(cx).into_any_element(),
             #[cfg(target_os = "linux")]
             Page::Cache => self.cache_page(cx).into_any_element(),
@@ -956,6 +1049,13 @@ impl Render for Preferences {
                 // Esc 退出当前交互，不关闭设置窗口。
                 if this.recording.is_some() || this.search_capture || this.saving {
                     cx.stop_propagation();
+                    return;
+                }
+                if this.page == Page::Scripts && this.script_editor.take().is_some() {
+                    this.error = None;
+                    window.focus(&this.focus, cx);
+                    cx.stop_propagation();
+                    cx.notify();
                     return;
                 }
                 // 搜索框聚焦时 Esc 只清空搜索词，不关闭窗口。
@@ -1143,6 +1243,24 @@ mod tests {
             latest.actions.blank_double_click,
             BlankDoubleClickAction::Refresh
         );
+    }
+
+    #[test]
+    fn script_settings_preserve_external_changes_when_untouched() {
+        let mut config = AppConfig::default();
+        let baseline = PreferenceValues::from(&config);
+        config.custom_actions.push(super::CustomAction {
+            name: "编辑".into(),
+            command: "code".into(),
+            ..super::CustomAction::default()
+        });
+        baseline.clone().merge_into(baseline, &mut config);
+        assert_eq!(config.custom_actions.len(), 1);
+        let baseline = PreferenceValues::from(&config);
+        let mut draft = baseline.clone();
+        draft.custom_actions[0].enabled = false;
+        draft.merge_into(baseline, &mut config);
+        assert!(!config.custom_actions[0].enabled);
     }
 
     #[test]

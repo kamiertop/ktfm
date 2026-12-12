@@ -19,11 +19,13 @@ use settings::config::workspace::SavedPath;
 use uuid::Uuid;
 use vfs::{DirectoryChanges, Entry, EntryKind};
 
-use daemon::browse::{ChildCount, ChildCountMonitor, DirectorySnapshot, FileSort, NameMatcher};
+use daemon::browse::{
+    ChildCount, ChildCountMonitor, DirectorySnapshot, FileSort, NameMatcher, SearchMatcher,
+};
 
 mod directory;
 mod search;
-pub(super) use search::{is_navigation_path, search_term};
+pub(super) use search::is_navigation_path;
 mod selection;
 
 pub(super) use search::SearchOptions;
@@ -289,7 +291,7 @@ pub(super) struct Browser {
     pub(super) state: DirectoryState,
     pub(super) query: String,
     pub(super) search_options: SearchOptions,
-    matcher: Result<NameMatcher, String>,
+    matcher: Result<SearchMatcher, String>,
     pub(super) show_hidden: bool,
     pub(super) visible: Vec<usize>,
     sort: FileSort,
@@ -641,7 +643,7 @@ impl Browser {
             state: DirectoryState::Unavailable,
             query: String::new(),
             search_options: SearchOptions::default(),
-            matcher: Ok(NameMatcher::All),
+            matcher: Ok(SearchMatcher::FileName(NameMatcher::All)),
             show_hidden,
             visible: Vec::new(),
             sort: FileSort::default(),
@@ -903,7 +905,7 @@ impl App {
         let matcher = if recursive && browser.matcher.is_ok() {
             Some(NameMatcher::All)
         } else {
-            browser.matcher.clone().ok()
+            browser.matcher.as_ref().ok().map(SearchMatcher::name)
         };
         let show_hidden = browser.show_hidden;
         let sort = if recursive {
@@ -1111,6 +1113,46 @@ impl App {
         self.visit(location, window, cx);
     }
 
+    pub(super) fn open_recent(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.pane().id;
+        let revision = self.pane().navigation_revision;
+        self.recent_panel.request += 1;
+        let request = self.recent_panel.request;
+        let check = cx.background_spawn(async move {
+            let result = path.metadata();
+            (path, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (path, result) = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.pane().id != pane_id
+                    || this.pane().navigation_revision != revision
+                    || this.recent_panel.request != request
+                    || !this.pane_changes_allowed()
+                {
+                    return;
+                }
+                match result {
+                    Ok(meta) if meta.is_dir() => this.navigate(path, window, cx),
+                    Ok(meta) if meta.is_file() => {
+                        this.open_file_target(path, EntryKind::File, window, cx)
+                    }
+                    _ => {
+                        this.panes[this.pane_target].browser.action_error =
+                            Some(format!("无法访问：{}", path.display()));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn open_file_target(
         &mut self,
         path: PathBuf,
@@ -1132,6 +1174,7 @@ impl App {
         let pane_id = self.panes[self.pane_target].id;
         let navigation_revision = self.panes[self.pane_target].navigation_revision;
         let navigate_directory_link = !self.in_trash();
+        let recent_path = path.clone();
         self.panes[self.pane_target].browser.action_error = None;
         cx.notify();
         let open = cx.background_spawn(async move {
@@ -1157,7 +1200,11 @@ impl App {
                     }
                     match result {
                         Ok(Some(path)) => this.navigate(path, window, cx),
-                        Ok(None) => {}
+                        Ok(None) => {
+                            if navigate_directory_link {
+                                Self::remember_recent(recent_path, false, cx);
+                            }
+                        }
                         Err(error) => {
                             this.panes[this.pane_target].browser.action_error =
                                 Some(format!("无法打开：{error}"));

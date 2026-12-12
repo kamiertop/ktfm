@@ -74,6 +74,7 @@ pub(super) fn extract(
         .files
         .iter()
         .fold(0u64, |sum, entry| sum.saturating_add(entry.size));
+    vfs::check_space(root, total)?;
     control.set_total(total);
     reader
         .for_each_entries(|entry, data| {

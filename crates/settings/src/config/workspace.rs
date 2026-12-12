@@ -19,6 +19,7 @@ pub struct Workspace {
     #[serde(alias = "stars")]
     pub bookmarks: Bookmarks,
     pub session: Session,
+    pub recent: Vec<RecentEntry>,
     pub file_list_columns: FileListColumns,
     /// 上次记住的窗口大小，下次启动时恢复
     pub window_size: Option<WindowSize>,
@@ -27,6 +28,21 @@ pub struct Workspace {
     /// 是否已把 XDG 常用目录（不含主目录，主目录固定在侧栏顶部）播种
     /// 为书签。只播种一次，之后用户的删除不会被下次启动重新加回。
     pub default_directories_seeded: bool,
+}
+
+/// 旧版纯路径记录在下次访问时补齐类型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RecentEntry {
+    Known { path: SavedPath, directory: bool },
+    Legacy(SavedPath),
+}
+impl RecentEntry {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Known { path, .. } | Self::Legacy(path) => &path.0,
+        }
+    }
 }
 
 /// 记住的窗口大小（逻辑像素）。
@@ -131,6 +147,25 @@ mod tests {
 
     use uuid::Uuid;
 
+    #[test]
+    fn recent_paths_round_trip_with_legacy_entries() {
+        let mut workspace: Workspace = toml::from_str("recent=['/old']").unwrap();
+        workspace.recent.push(RecentEntry::Known {
+            path: SavedPath("/new".into()),
+            directory: true,
+        });
+        let encoded = toml::to_string_pretty(&workspace).unwrap();
+        assert_eq!(
+            toml::from_str::<Workspace>(&encoded).unwrap().recent,
+            workspace.recent
+        );
+        workspace.recent.reverse();
+        let encoded = toml::to_string_pretty(&workspace).unwrap();
+        assert_eq!(
+            toml::from_str::<Workspace>(&encoded).unwrap().recent,
+            workspace.recent
+        );
+    }
     #[test]
     fn workspace_without_seed_flag_reads_as_unseeded() {
         // 没有播种标记的工作区视为未播种；置位后随文件持久化。

@@ -23,6 +23,7 @@ pub(in crate::app) struct PendingSelection {
 
 enum SelectionTarget {
     Paths(HashSet<PathBuf>),
+    ReturnedDirectory(PathBuf),
     AfterDeletion(usize),
 }
 
@@ -98,6 +99,15 @@ impl Browser {
         })
     }
 
+    /// 缓存命中时立即定位，否则等目录读取完成。用户手动改变选区会取消请求。
+    pub(in crate::app) fn select_returned_folder(&mut self, path: PathBuf) {
+        self.pending_selection = Some(PendingSelection {
+            revision: self.selection_revision,
+            target: SelectionTarget::ReturnedDirectory(path),
+        });
+        self.apply_pending_selection();
+    }
+
     pub(super) fn apply_pending_selection(&mut self) {
         // 筛选任务也会恢复选区，定位要等目录读取完成。
         if self.read_task.is_some() || self.filtering != super::FilterPhase::Idle {
@@ -110,6 +120,21 @@ impl Browser {
             return;
         }
         match request.target {
+            SelectionTarget::ReturnedDirectory(path) => {
+                if self.is_selected(&path) && self.restore_row.is_some() {
+                    return;
+                }
+                if let Some(position) = self.visible_position(&path) {
+                    if !self.is_selected(&path) {
+                        self.selection = Selection {
+                            anchor: Some(path.clone()),
+                            paths: [path].into(),
+                            range_end: None,
+                        };
+                    }
+                    self.reveal_row = Some(position);
+                }
+            }
             SelectionTarget::Paths(paths) => self.reveal_paths(paths),
             SelectionTarget::AfterDeletion(position) => self.select_after_deletion(position),
         }
@@ -517,6 +542,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn returning_to_parent_reveals_child_after_loading_or_from_cache() {
+        for cached in [true, false] {
+            let mut browser = browser_with_entries();
+            browser.visible = vec![8, 2, 5];
+            if !cached {
+                browser.filtering = FilterPhase::Search;
+            }
+            browser.select_returned_folder("/5".into());
+            if !cached {
+                assert!(browser.pending_selection.is_some());
+                browser.filtering = FilterPhase::Idle;
+                browser.restore_snapshot_position();
+            }
+            assert_eq!(selected_names(&browser), ["5"]);
+            assert_eq!(browser.reveal_row, Some(2));
+        }
+    }
+
+    #[test]
+    fn returning_preserves_restored_position_and_missing_child_selection() {
+        let mut browser = browser_with_entries();
+        browser.select_entry(5, Modifiers::default());
+        browser.restore_row = Some(super::super::RowRestore {
+            position: 2,
+            offset_in_item: px(6.),
+        });
+        browser.select_returned_folder("/5".into());
+        browser.select_returned_folder("/missing".into());
+        assert_eq!(selected_names(&browser), ["5"]);
+        assert_eq!(browser.restore_row.map(|r| r.position), Some(2));
+        assert_eq!(browser.reveal_row, None);
+    }
     #[test]
     fn unrelated_and_stale_outputs_leave_selection_and_scroll_untouched() {
         let mut browser = browser_with_entries();

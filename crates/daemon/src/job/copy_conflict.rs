@@ -1,5 +1,7 @@
 //! 复制冲突按任务处理，合并仅向已有目录添加项目。
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,65 @@ pub fn copy_with_conflicts(
     copy_batch(sources, directory, duplicate, control, Some(&mut resolve))
 }
 
+fn needs_copy<'a>(
+    source: &'a Path,
+    destination: &Path,
+    duplicate: bool,
+    targets: &mut HashSet<&'a OsStr>,
+) -> bool {
+    let Some(name) = source.file_name() else {
+        return false;
+    };
+    let parent = source
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if parent.canonicalize().is_ok_and(|p| p == destination) {
+        return duplicate;
+    }
+    if source.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && source
+            .canonicalize()
+            .is_ok_and(|p| destination.starts_with(p))
+    {
+        return false;
+    }
+    let target = destination.join(name);
+    targets.insert(name)
+        && matches!(target.symlink_metadata(),Err(error) if error.kind()==io::ErrorKind::NotFound)
+}
+
+// 冲突项等用户选择后再检查；无冲突项目在首次写入前汇总。
+fn plan_copy(
+    sources: &[PathBuf],
+    directory: &Path,
+    duplicate: bool,
+    control: &JobControl,
+) -> io::Result<Vec<Option<files::TransferEstimate>>> {
+    let mut plan = Vec::with_capacity(sources.len());
+    let destination = directory.canonicalize()?;
+    let mut required = 0u64;
+    let mut targets = HashSet::new();
+    for source in sources {
+        if control.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let estimate = if needs_copy(source, &destination, duplicate, &mut targets) {
+            // 无法估算的项目交给原有逐项错误处理。
+            files::estimate_copy(source, control).ok()
+        } else {
+            None
+        };
+        if let Some(item) = estimate {
+            required = required.saturating_add(item.allocated_bytes);
+        }
+        plan.push(estimate);
+    }
+    #[cfg(target_os = "linux")]
+    vfs::check_space(&destination, required)?;
+    Ok(plan)
+}
+
 pub(super) fn copy_batch<'a>(
     sources: &[PathBuf],
     directory: &Path,
@@ -82,11 +143,25 @@ pub(super) fn copy_batch<'a>(
         resolve,
         policies: [None; 2],
     };
-    for (index, source) in sources.iter().enumerate() {
+    let plan = control.estimating(|| plan_copy(sources, directory, duplicate, control));
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(error) if error.kind() == io::ErrorKind::StorageFull => {
+            batch.items.push(ItemResult {
+                source: None,
+                target: Some(directory.to_owned()),
+                result: Err(error),
+            });
+            Vec::new()
+        }
+        Err(_) => vec![None; sources.len()],
+    };
+    for (index, (source, estimate)) in sources.iter().zip(plan).enumerate() {
         if control.is_cancelled() {
             break;
         }
         batch.progress = TransferProgress::new(control, index);
+        batch.progress.estimate = estimate;
         batch.copy(
             source,
             directory,
@@ -128,6 +203,7 @@ impl CopyBatch<'_> {
                         .ok();
             },
         );
+        self.progress.estimate = None;
         match result {
             Ok(Some(published)) => {
                 self.undo.extend(UndoStep::copy(&published, fingerprint));
@@ -277,6 +353,22 @@ impl CopyBatch<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn preflight_defers_conflicts_and_ignores_no_ops() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dest = root.path().join("dest");
+        fs::create_dir(&dest)?;
+        let sources = [root.path().join("a"), root.path().join("b"), dest.join("c")];
+        for source in &sources {
+            fs::write(source, "data")?;
+        }
+        fs::write(dest.join("b"), "conflict")?;
+        let control = JobControl::default();
+        let plan = plan_copy(&sources, &dest, false, &control)?;
+        assert!(plan[0].is_some() && plan[1].is_none() && plan[2].is_none());
+        assert!(plan_copy(&sources, &dest, true, &control)?[2].is_some());
+        Ok(())
+    }
     #[test]
     fn merge_copies_missing_children_and_reuses_nested_skip_policy() -> io::Result<()> {
         let root = tempfile::tempdir()?;

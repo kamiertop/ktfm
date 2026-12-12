@@ -4,7 +4,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, Selectable as _};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, ClipboardItem, Pixels, div, px};
@@ -235,12 +234,7 @@ impl App {
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child("列表列设置"),
                                         )
-                                        .child(
-                                            div()
-                                                .max_h(px(230.))
-                                                .child(file_columns_controls(cx))
-                                                .overflow_y_scrollbar(),
-                                        )
+                                        .child(file_columns_controls(cx))
                                 })
                         }),
                 )

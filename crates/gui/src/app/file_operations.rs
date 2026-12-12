@@ -37,6 +37,7 @@ pub(super) enum FileAction {
     Extract,
     Cut,
     Copy,
+    Duplicate,
     Paste,
     Undo,
     Trash,
@@ -73,6 +74,7 @@ impl Action for FileAction {
             Self::Extract => "file_manager::Extract",
             Self::Cut => "file_manager::Cut",
             Self::Copy => "file_manager::Copy",
+            Self::Duplicate => "file_manager::Duplicate",
             Self::Paste => "file_manager::Paste",
             Self::Undo => "file_manager::Undo",
             Self::Trash => "file_manager::Trash",
@@ -240,6 +242,36 @@ impl App {
                 }
             }
             FileAction::Compress => self.edit_compression(window, cx),
+            FileAction::Duplicate => {
+                let Some(directory) = self.location().map(Path::to_owned) else {
+                    return;
+                };
+                if self.recursive_search() {
+                    return;
+                }
+                let sources: Vec<_> = self
+                    .pane()
+                    .browser
+                    .selected_entries()
+                    .filter(|entry| {
+                        entry.kind != EntryKind::Missing
+                            && entry.path.parent() == Some(directory.as_path())
+                    })
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                if !sources.is_empty() {
+                    self.run_file_job(
+                        FileJob::Transfer {
+                            sources: sources.into(),
+                            directory,
+                            mode: TransferMode::Copy,
+                            duplicate_on_same_directory_paste: true,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
             FileAction::Rename => self.edit_rename(window, cx),
             FileAction::Cut | FileAction::Copy | FileAction::Trash => {
                 let paths: Vec<_> = self.panes[self.pane_target]

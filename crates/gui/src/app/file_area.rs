@@ -95,6 +95,22 @@ pub(super) struct FileLayout {
 }
 
 impl FileLayout {
+    pub(super) fn drag_content_height(self, count: usize) -> Pixels {
+        let height = self.content_height(count);
+        if self.grid || count == 0 {
+            height
+        } else {
+            height + super::file_table::LIST_BOTTOM_SPACE
+        }
+    }
+
+    fn content_height(self, count: usize) -> Pixels {
+        if count == 0 {
+            return Pixels::ZERO;
+        }
+        self.row_height * count.div_ceil(self.columns) + self.grid_margin * 2.
+    }
+
     pub(super) fn content_viewport(
         self,
         bounds: Bounds<Pixels>,
@@ -328,9 +344,17 @@ impl App {
         let status_hover = cx.theme().list_hover;
         let selection_color = cx.theme().primary;
         let selection_bounds = self.pane().browser.selection_drag_bounds();
-        let drop_target =
-            FileDropTarget::new(pane_id, layout, self.pane().folder_drop_hovered.clone());
+        let drop_target = FileDropTarget::new(
+            pane_id,
+            layout,
+            count,
+            self.pane().folder_drop_hovered.clone(),
+        );
         let drop_measure = drop_target.clone();
+        let scroll_internal = drop_target.clone();
+        let scroll_external = drop_target.clone();
+        let internal_owner = cx.weak_entity();
+        let external_owner = internal_owner.clone();
         let drop_internal = drop_target.clone();
         let drop_external = drop_target.clone();
 
@@ -343,6 +367,18 @@ impl App {
                 div()
                     .id("file-area-entries")
                     .on_prepaint(move |bounds, window, _| drop_measure.measure(bounds, window))
+                    .drag_over::<BrowserDrag>(move |style, drag, window, _| {
+                        if drag.path().is_some() {
+                            scroll_internal.scroll_on_hover(&internal_owner, window);
+                        }
+                        style
+                    })
+                    .drag_over::<ExternalPaths>(move |style, drag, window, _| {
+                        if !drag.paths().is_empty() {
+                            scroll_external.scroll_on_hover(&external_owner, window);
+                        }
+                        style
+                    })
                     .on_drop(cx.listener(move |app, drag: &BrowserDrag, window, cx| {
                         drop_internal.drop_internal(app, drag, window, cx);
                     }))

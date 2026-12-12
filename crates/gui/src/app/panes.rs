@@ -113,6 +113,7 @@ pub(super) struct BrowserPane {
     pub(super) file_table: Option<Entity<FileTable>>,
     pub(super) view_mode: ViewMode,
     pub(super) zoom_step: i8,
+    pub(super) last_drag_scroll: Option<std::time::Instant>,
     pub(super) zoom_scroll: Option<(std::time::Instant, f32)>,
 }
 
@@ -185,6 +186,7 @@ impl BrowserPane {
             file_table: None,
             view_mode,
             zoom_step: 0,
+            last_drag_scroll: None,
             zoom_scroll: None,
         }
     }
@@ -201,9 +203,16 @@ impl App {
     // 后台操作可以临时指定目标窗格，用户焦点独立保存。
     pub(super) fn with_pane<R>(&mut self, id: Uuid, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let index = self.pane_index(id)?;
-        let previous = std::mem::replace(&mut self.pane_target, index);
+        let previous = self.pane().id;
+        let active = self.panes[self.active_pane].id;
+        self.pane_target = index;
         let result = f(self);
-        self.pane_target = previous;
+        // 布局变更可能移动或删除旧窗格；回调主动切换焦点时保留新目标。
+        self.pane_target = if self.panes[self.active_pane].id == active {
+            self.pane_index(previous).unwrap_or(self.active_pane)
+        } else {
+            self.active_pane
+        };
         Some(result)
     }
 
@@ -258,6 +267,32 @@ impl App {
 
     pub(super) fn can_split(&self, layout: SplitLayout) -> bool {
         self.pane_layout.can_split(self.active_pane, layout)
+    }
+
+    pub(super) fn can_open_in_split(&self) -> bool {
+        self.pane_changes_allowed()
+            && self
+                .pane_layout
+                .open_split_layout(self.pane_target)
+                .is_some()
+    }
+
+    pub(super) fn open_in_split(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_changes_allowed() {
+            return;
+        }
+        let Some(layout) = self.pane_layout.open_split_layout(self.pane_target) else {
+            return;
+        };
+        let index = self
+            .pane_layout
+            .split_adjacent(self.pane_target, layout, true);
+        self.insert_split_pane(index, Some(Location::directory(path)), None, window, cx);
     }
 
     pub(super) fn can_merge_vertical(&self) -> bool {

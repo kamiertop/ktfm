@@ -36,7 +36,10 @@ impl App {
     ) {
         let pane = self.pane();
         let value = pane.search.read(cx).value();
-        if !pane.search_visible() || !is_navigation_path(&value) {
+        if pane.browser.search_options.content()
+            || !pane.search_visible()
+            || !is_navigation_path(&value)
+        {
             self.reset_path_suggestions();
             cx.notify();
             return;
@@ -142,6 +145,18 @@ impl App {
         v_flex()
             .id("navigation-input")
             .key_context("SearchField")
+            .on_action(
+                cx.listener(|this, _: &super::keymap::ToggleRipgrep, window, cx| {
+                    if this.location().is_none() {
+                        cx.propagate();
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let mut options = this.pane().browser.search_options;
+                    options = options.toggled();
+                    this.change_search_options(options, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &NextPathSuggestion, _, cx| {
                 this.move_path_suggestion(true, cx);
             }))

@@ -23,6 +23,9 @@ pub enum Error {
     #[error("快捷键配置无效：{0}")]
     InvalidShortcuts(String),
 
+    #[error("脚本列表已在外部修改，已重新加载最新版本，请核对后再保存")]
+    ScriptsChanged(Vec<crate::config::scripts::CustomAction>),
+
     #[error("无效的外部终端程序：{0}")]
     InvalidExternalTerminal(String),
 

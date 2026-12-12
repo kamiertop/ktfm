@@ -1,7 +1,11 @@
 //! 本地条目枚举、元数据和目录监听。
 
 mod access;
+#[cfg(target_os = "linux")]
+mod space;
 pub use access::EntryAccess;
+#[cfg(target_os = "linux")]
+pub use space::check_space;
 
 mod local;
 

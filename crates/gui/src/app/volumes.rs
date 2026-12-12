@@ -25,6 +25,7 @@ enum OpenVolumeTarget {
     CurrentTab,
     NewTab,
     NewWindow,
+    NewSplit,
 }
 
 impl App {
@@ -65,6 +66,11 @@ impl App {
                 "在新窗口中打开",
                 OpenVolumeTarget::NewWindow,
             ),
+            (
+                MenuItem::NewSplit,
+                "在分屏中打开",
+                OpenVolumeTarget::NewSplit,
+            ),
         ] {
             let source = source.clone();
             entries = entries.item(
@@ -72,7 +78,12 @@ impl App {
                 app_menu_item(owner, label, move |app, window, cx| {
                     app.open_volume_at(&source, target, window, cx);
                 })
-                .disabled(operating_on_volume || (busy && volume.mountpoint.is_none())),
+                .disabled(
+                    operating_on_volume
+                        || (busy && volume.mountpoint.is_none())
+                        || (matches!(target, OpenVolumeTarget::NewSplit)
+                            && !self.can_open_in_split()),
+                ),
             );
         }
         let unmount = source.clone();
@@ -215,6 +226,7 @@ impl App {
         match target {
             OpenVolumeTarget::CurrentTab => self.navigate(path, window, cx),
             OpenVolumeTarget::NewTab => self.new_tab(Some(Location::directory(path)), window, cx),
+            OpenVolumeTarget::NewSplit => self.open_in_split(path, window, cx),
             OpenVolumeTarget::NewWindow => self.open_new_window(path, cx),
         }
     }

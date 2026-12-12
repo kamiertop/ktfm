@@ -155,6 +155,8 @@ fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + 
     let cancelling = task.control.is_cancelled();
     let label = if cancelling {
         "正在取消…"
+    } else if task.control.is_estimating() {
+        "正在计算所需空间…"
     } else {
         task_label(task.kind)
     };
