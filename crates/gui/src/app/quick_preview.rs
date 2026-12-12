@@ -4,6 +4,12 @@ use vfs::EntryKind;
 
 use super::App;
 
+#[derive(Default)]
+pub(super) struct QuickPreview {
+    pending: bool,
+    parent_handle: Option<ashpd::WindowIdentifier>,
+}
+
 impl App {
     pub(super) fn quick_preview_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.pane();
@@ -15,15 +21,14 @@ impl App {
             cx.propagate();
             return;
         }
-        if self.preview_pending {
+        if self.preview.pending {
             return;
         }
-        if self.pane().browser.selection_len() == 1
-            && self
-                .pane()
-                .browser
-                .single_selected_entry()
-                .is_some_and(|entry| entry.kind == EntryKind::Directory)
+        if self
+            .pane()
+            .browser
+            .single_selected_entry()
+            .is_some_and(|entry| entry.kind == EntryKind::Directory)
         {
             self.open_status_properties(window, cx);
             return;
@@ -44,13 +49,13 @@ impl App {
         };
         let pane = self.pane().id;
         let revision = self.pane().navigation_revision;
-        let retained_parent = self.preview_parent_handle.as_ref().map(ToString::to_string);
+        let retained_parent = self.preview.parent_handle.as_ref().map(ToString::to_string);
         let parent = if retained_parent.is_none() {
             preview_parent(window)
         } else {
             None
         };
-        self.preview_pending = true;
+        self.preview.pending = true;
         self.panes[self.pane_target].browser.action_error = None;
         cx.notify();
 
@@ -66,17 +71,16 @@ impl App {
                 };
                 let parent = identifier
                     .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "x11:0".to_owned());
+                    .map_or_else(|| "x11:0".to_owned(), ToString::to_string);
                 (identifier, parent)
             };
             let result = cx
                 .background_spawn(async move { sys::preview::show(&path, &parent) })
                 .await;
             let _ = owner.update(cx, |this, cx| {
-                this.preview_pending = false;
+                this.preview.pending = false;
                 if let Some(identifier) = identifier {
-                    this.preview_parent_handle = Some(identifier);
+                    this.preview.parent_handle = Some(identifier);
                 }
                 if let Err(error) = result {
                     this.with_pane(pane, |this| {

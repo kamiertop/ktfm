@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::App;
 use super::breadcrumb::BreadcrumbScroll;
-use super::browser::Browser;
+use super::browser::{Browser, PendingSelection};
 use super::embed_terminal::TerminalResize;
 use super::file_table::FileTable;
 use super::path_editor::PathEditor;
@@ -249,6 +249,7 @@ impl App {
             && self.file_properties.is_none()
             && self.trash_confirmation.is_none()
             && self.trash_failure_prompt.is_none()
+            && !self.file_jobs.iter().any(|job| job.copy_conflict.is_some())
             && self.tag_editor.is_none()
             && self.bookmark_rename.is_none()
             && self.bookmark_properties.is_none()
@@ -297,13 +298,15 @@ impl App {
         self.select_pane(index);
         self.load_directory(window, cx);
         let browser = &mut self.panes[index].browser;
-        browser.reveal_path = reveal;
-        if browser
-            .reveal_path
-            .as_ref()
-            .is_some_and(|path| browser.visible_entry_index(path).is_some())
-        {
-            browser.restore_snapshot_position();
+        if let Some(path) = reveal {
+            let visible = browser.visible_entry_index(&path).is_some();
+            browser.pending_selection = Some(PendingSelection::reveal(
+                browser.selection_revision,
+                [path].into(),
+            ));
+            if visible {
+                browser.restore_snapshot_position();
+            }
         }
         window.focus(&self.focus, cx);
         self.save_workspace(cx);

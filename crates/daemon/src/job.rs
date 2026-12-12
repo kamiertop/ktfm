@@ -1,24 +1,65 @@
 //! 文件任务和逐项执行结果。
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::files;
-use crate::files::{CreateKind, MoveProgress, TransferMode};
+use crate::files::{CreateKind, TransferAction, TransferMode, TransferProgress};
 use sys::trash::Trash;
-use vfs::FileIdentity;
+use vfs::{Entry, EntryKind, EntryOrigin, FileIdentity};
 use zeroize::Zeroizing;
+
+mod copy_conflict;
+mod undo;
+pub use copy_conflict::{CopyConflict, CopyDecision, CopyResponse, copy_with_conflicts};
+pub use undo::{TrashUndoBatch, UndoStep};
 
 // 回收站的载荷和元数据分开保存，避免本进程的并发任务操作同一个条目。
 static TRASH_JOBS: Mutex<()> = Mutex::new(());
 
+/// 从界面快照保留回收站项目的身份与原位置，避免操作等待期间被替换的项目。
 #[derive(Clone)]
-pub struct TrashTransferSource {
+pub struct TrashItem {
     pub path: PathBuf,
-    pub name: OsString,
+    pub original_path: Option<PathBuf>,
     pub identity: Option<FileIdentity>,
+}
+
+impl TrashItem {
+    #[must_use]
+    pub fn from_entry(entry: &Entry) -> Option<Self> {
+        let EntryOrigin::Trash {
+            identity,
+            original_path,
+            ..
+        } = &entry.origin
+        else {
+            return None;
+        };
+        (entry.kind != EntryKind::Missing).then(|| Self {
+            path: entry.path.clone(),
+            original_path: original_path.clone(),
+            identity: *identity,
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &OsStr {
+        self.original_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .or_else(|| self.path.file_name())
+            .unwrap_or(self.path.as_os_str())
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if Some(FileIdentity::read(&self.path)?) != self.identity {
+            return Err(io::Error::other("回收站项目已变化，请重新选中后再试"));
+        }
+        Ok(())
+    }
 }
 
 /// 放入回收站失败的项目，保存操作前的身份以便确认后删除。
@@ -30,10 +71,14 @@ pub struct TrashFailure {
 
 impl TrashFailure {
     /// 尝试移到回收站，失败时保留原始错误和项目身份。
-    pub fn attempt(path: PathBuf) -> Result<PathBuf, Self> {
+    pub fn attempt(
+        path: PathBuf,
+        batch: &mut TrashUndoBatch,
+        control: &archive::JobControl,
+    ) -> Result<PathBuf, Self> {
         let _guard = TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
         let identity = FileIdentity::read(&path).ok();
-        match sys::trash::put(&path) {
+        match batch.put(&path, control) {
             Ok(()) => Ok(path),
             Err(error) => Err(Self {
                 path,
@@ -44,9 +89,9 @@ impl TrashFailure {
     }
 
     /// 只在用户确认后执行，拒绝删除等待确认期间被替换的项目。
-    pub fn delete(self) -> ItemResult {
+    pub fn delete(self, control: &archive::JobControl) -> Option<ItemResult> {
         let _guard = TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
-        delete_local_item(self.path, self.identity)
+        (!control.is_cancelled()).then(|| delete_local_item(self.path, self.identity))
     }
 }
 
@@ -108,13 +153,14 @@ pub enum FileJob {
     Trash(Vec<PathBuf>),
     DeletePermanently(Vec<PermanentDeleteTarget>),
     TransferFromTrash {
-        sources: Arc<[TrashTransferSource]>,
+        sources: Arc<[TrashItem]>,
         directory: PathBuf,
         mode: TransferMode,
     },
-    RestoreTrash(Vec<PathBuf>),
-    DeleteFromTrash(Vec<PathBuf>),
-    EmptyTrash,
+    RestoreTrash(Vec<TrashItem>),
+    DeleteFromTrash(Vec<TrashItem>),
+    EmptyTrash(Vec<TrashItem>),
+    Undo(Vec<UndoStep>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,24 +177,24 @@ pub enum JobKind {
     RestoreTrash,
     DeleteFromTrash,
     EmptyTrash,
+    Undo,
 }
 
 impl JobKind {
     #[must_use]
     pub fn can_cancel(self) -> bool {
-        self.is_archive() || self.is_move()
-    }
-
-    #[must_use]
-    pub fn is_move(self) -> bool {
-        matches!(
-            self,
-            Self::Transfer {
-                mode: TransferMode::Move
-            } | Self::TransferFromTrash {
-                mode: TransferMode::Move
-            }
-        )
+        self.is_archive()
+            || matches!(
+                self,
+                Self::Transfer { .. }
+                    | Self::TransferFromTrash { .. }
+                    | Self::Trash
+                    | Self::DeletePermanently
+                    | Self::RestoreTrash
+                    | Self::DeleteFromTrash
+                    | Self::EmptyTrash
+                    | Self::Undo
+            )
     }
 
     #[must_use]
@@ -168,6 +214,25 @@ pub struct ItemResult {
 pub struct JobResult {
     pub kind: JobKind,
     pub items: Vec<ItemResult>,
+    /// 成功项目的撤销记录，撤销任务则返回可重试的剩余项目。
+    pub undo: Vec<UndoStep>,
+}
+
+impl JobResult {
+    /// 仅包含实际完成的更改，排除失败、跳过、原地移动和同名重命名。
+    pub fn changed_items(&self) -> impl Iterator<Item = &ItemResult> {
+        self.items.iter().filter(|item| {
+            item.result.is_ok()
+                && match self.kind {
+                    JobKind::Rename
+                    | JobKind::Transfer { .. }
+                    | JobKind::TransferFromTrash { .. } => {
+                        item.target.is_some() && item.target != item.source
+                    }
+                    _ => true,
+                }
+        })
+    }
 }
 
 impl FileJob {
@@ -185,7 +250,8 @@ impl FileJob {
             Self::TransferFromTrash { mode, .. } => JobKind::TransferFromTrash { mode: *mode },
             Self::RestoreTrash(_) => JobKind::RestoreTrash,
             Self::DeleteFromTrash(_) => JobKind::DeleteFromTrash,
-            Self::EmptyTrash => JobKind::EmptyTrash,
+            Self::EmptyTrash(_) => JobKind::EmptyTrash,
+            Self::Undo(_) => JobKind::Undo,
         }
     }
 
@@ -206,25 +272,53 @@ impl FileJob {
                 | JobKind::DeleteFromTrash
                 | JobKind::EmptyTrash
                 | JobKind::TransferFromTrash { .. }
+                | JobKind::Undo
         )
         .then(|| TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut undo = Vec::new();
         let items = match self {
             Self::Create { path, kind } => vec![ItemResult {
                 result: files::create(&path, kind),
                 source: None,
                 target: Some(path),
             }],
-            Self::Rename { source, target } => vec![ItemResult {
-                result: files::rename(&source, &target),
-                source: Some(source),
-                target: Some(target),
-            }],
+            Self::Rename { source, target } => {
+                let original = undo::destination(&source).ok();
+                let fingerprint = undo::fingerprint(&source, false).ok();
+                let result = files::rename(&source, &target);
+                if result.is_ok()
+                    && let Some(original) = original
+                {
+                    undo.extend(UndoStep::rename(original, &target, fingerprint));
+                }
+                vec![ItemResult {
+                    result,
+                    source: Some(source),
+                    target: Some(target),
+                }]
+            }
             Self::Transfer {
                 sources,
                 directory,
-                mode,
+                mode: TransferMode::Copy,
                 duplicate_on_same_directory_paste,
-            } => transfer_items(&sources, mode, control, |source, progress| {
+            } => {
+                return copy_conflict::copy_batch(
+                    &sources,
+                    &directory,
+                    duplicate_on_same_directory_paste,
+                    control,
+                    None,
+                );
+            }
+            Self::Transfer {
+                sources,
+                directory,
+                mode: TransferMode::Move,
+                ..
+            } => transfer_items(&sources, control, |source, progress| {
+                let original = undo::destination(source).ok();
+                let mut fingerprint = None;
                 let result = source
                     .file_name()
                     .ok_or(io::ErrorKind::InvalidInput.into())
@@ -233,13 +327,23 @@ impl FileJob {
                             source,
                             &directory,
                             name,
-                            mode,
-                            duplicate_on_same_directory_paste,
+                            TransferAction::Move,
                             progress,
+                            |staged| {
+                                fingerprint = undo::fingerprint_with_cancel(staged, false, || {
+                                    control.is_cancelled()
+                                })
+                                .ok();
+                            },
                         )
                     });
                 let (result, target) = match result {
-                    Ok(target) => (Ok(()), target),
+                    Ok(target) => {
+                        if let (Some(original), Some(path)) = (original, &target) {
+                            undo.extend(UndoStep::moved(original, path, fingerprint));
+                        }
+                        (Ok(()), target)
+                    }
                     Err(error) => (
                         Err(error),
                         source.file_name().map(|name| directory.join(name)),
@@ -294,31 +398,49 @@ impl FileJob {
                     result: Err(error),
                 }],
             },
-            Self::Trash(paths) => paths
-                .into_iter()
-                .map(|path| ItemResult {
-                    result: sys::trash::put(&path),
+            Self::Trash(paths) => {
+                let mut batch = TrashUndoBatch::default();
+                let items = run_item_batch(paths, control, |path| ItemResult {
+                    result: batch.put(&path, control),
                     source: Some(path),
                     target: None,
-                })
-                .collect(),
-            Self::DeletePermanently(targets) => targets
-                .into_iter()
-                .map(|target| delete_local_item(target.path, target.identity))
-                .collect(),
+                });
+                undo = batch.finish();
+                items
+            }
+            Self::DeletePermanently(targets) => run_item_batch(targets, control, |target| {
+                delete_local_item(target.path, target.identity)
+            }),
             Self::TransferFromTrash {
                 sources,
                 directory,
                 mode,
             } => {
                 let trash = Trash::open().and_then(|trash| Ok((trash, directory.canonicalize()?)));
-                transfer_items(&sources, mode, control, |source, progress| {
+                transfer_items(&sources, control, |source, progress| {
+                    let mut fingerprint = None;
                     let (target, result) = match &trash {
-                        Ok((trash, directory)) => {
-                            transfer_from_trash(trash, source, directory, mode, progress)
+                        Ok((trash, resolved)) => {
+                            transfer_from_trash(trash, source, resolved, mode, progress, |staged| {
+                                fingerprint = undo::fingerprint_with_cancel(staged, true, || {
+                                    control.is_cancelled()
+                                })
+                                .ok();
+                            })
                         }
                         Err(error) => (None, Err(io::Error::new(error.kind(), error.to_string()))),
                     };
+                    if mode == TransferMode::Copy
+                        && result.is_ok()
+                        && let Some(target) = &target
+                    {
+                        undo.extend(UndoStep::copy(target, fingerprint));
+                    }
+                    // 文件系统校验使用解析后的目录，界面仍按用户打开的路径匹配条目。
+                    let target = target.map(|path| match path.file_name() {
+                        Some(name) => directory.join(name),
+                        None => path,
+                    });
                     ItemResult {
                         source: Some(source.path.clone()),
                         target,
@@ -326,39 +448,41 @@ impl FileJob {
                     }
                 })
             }
-            Self::RestoreTrash(paths) => {
-                run_trash_job(Some(paths), |trash, path| trash.restore(path).map(Some))
+            Self::RestoreTrash(items) => run_trash_job(items, control, |trash, item| {
+                let original = item.original_path.as_deref().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "回收站项目的原位置无效")
+                })?;
+                trash.restore_expected(&item.path, original).map(Some)
+            }),
+            Self::DeleteFromTrash(items) | Self::EmptyTrash(items) => {
+                run_trash_job(items, control, |trash, item| {
+                    trash.remove(&item.path).map(|()| None)
+                })
             }
-            Self::DeleteFromTrash(paths) => {
-                run_trash_job(Some(paths), |trash, path| trash.remove(path).map(|()| None))
-            }
-            Self::EmptyTrash => {
-                run_trash_job(None, |trash, path| trash.remove(path).map(|()| None))
+            Self::Undo(steps) => {
+                let (items, remaining) = undo::run(steps, control);
+                undo = remaining;
+                items
             }
         };
-        JobResult { kind, items }
+        JobResult { kind, items, undo }
     }
 }
 
 fn transfer_items<T>(
     sources: &[T],
-    mode: TransferMode,
     control: &archive::JobControl,
-    mut transfer: impl FnMut(&T, Option<MoveProgress<'_>>) -> ItemResult,
+    mut transfer: impl FnMut(&T, TransferProgress<'_>) -> ItemResult,
 ) -> Vec<ItemResult> {
-    let moving = mode == TransferMode::Move;
-    if moving {
-        MoveProgress::prepare(control, sources.len());
-    }
+    TransferProgress::prepare(control, sources.len());
     let mut items = Vec::with_capacity(sources.len());
     for (index, source) in sources.iter().enumerate() {
-        if moving && control.is_cancelled() {
+        if control.is_cancelled() {
             break;
         }
-        let progress = moving.then(|| MoveProgress::new(control, index));
+        let progress = TransferProgress::new(control, index);
         let result = transfer(source, progress);
-        if moving
-            && control.is_cancelled()
+        if control.is_cancelled()
             && result
                 .result
                 .as_ref()
@@ -366,9 +490,7 @@ fn transfer_items<T>(
         {
             break;
         }
-        if let Some(progress) = progress {
-            progress.finish();
-        }
+        progress.finish();
         items.push(result);
     }
     items
@@ -376,23 +498,26 @@ fn transfer_items<T>(
 
 fn transfer_from_trash(
     trash: &Trash,
-    source: &TrashTransferSource,
+    source: &TrashItem,
     directory: &Path,
     mode: TransferMode,
-    progress: Option<MoveProgress<'_>>,
+    progress: TransferProgress<'_>,
+    mut before_publish: impl FnMut(&Path),
 ) -> (Option<PathBuf>, io::Result<()>) {
-    let transfer = || {
+    let mut transfer = || -> io::Result<_> {
         let top_level = trash.validate_export(&source.path, directory)?;
-        if Some(FileIdentity::read(&source.path)?) != source.identity {
-            return Err(io::Error::other("回收站项目已变化，请重新选中后再试"));
-        }
+        source.validate()?;
         let target = files::transfer_with_progress(
             &source.path,
             directory,
-            &source.name,
-            mode,
-            false,
+            source.name(),
+            TransferAction::new(mode, false),
             progress,
+            |path| {
+                if mode == TransferMode::Copy {
+                    before_publish(path);
+                }
+            },
         )?;
         let result = if target.is_some() && top_level && mode == TransferMode::Move {
             trash.finish_export(&source.path).map_err(|error| {
@@ -411,7 +536,7 @@ fn transfer_from_trash(
                     error.kind(),
                     format!(
                         "目标已存在同名项目：{}",
-                        directory.join(&source.name).display()
+                        directory.join(source.name()).display()
                     ),
                 )
             } else {
@@ -423,39 +548,58 @@ fn transfer_from_trash(
 }
 
 fn run_trash_job(
-    paths: Option<Vec<PathBuf>>,
-    operation: impl Fn(&Trash, &Path) -> io::Result<Option<PathBuf>>,
+    items: Vec<TrashItem>,
+    control: &archive::JobControl,
+    operation: impl Fn(&Trash, &TrashItem) -> io::Result<Option<PathBuf>>,
 ) -> Vec<ItemResult> {
-    let failed = |error| ItemResult {
-        source: None,
-        target: None,
-        result: Err(error),
-    };
     let trash = match Trash::open() {
         Ok(trash) => trash,
-        Err(error) => return vec![failed(error)],
+        Err(error) => {
+            return vec![ItemResult {
+                source: None,
+                target: None,
+                result: Err(error),
+            }];
+        }
     };
-    let paths = paths.map_or_else(
-        || trash.paths(|| false),
-        |paths| paths.into_iter().map(Ok).collect(),
-    );
-    paths
-        .into_iter()
-        .map(|path| match path {
-            Ok(path) => {
-                let (target, result) = match operation(&trash, &path) {
-                    Ok(target) => (target, Ok(())),
-                    Err(error) => (None, Err(error)),
-                };
-                ItemResult {
-                    source: Some(path),
-                    target,
-                    result,
-                }
-            }
-            Err(error) => failed(error),
-        })
-        .collect()
+    run_item_batch(items, control, |item| {
+        let (target, result) = match item.validate().and_then(|()| operation(&trash, &item)) {
+            Ok(target) => (target, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        ItemResult {
+            source: Some(item.path),
+            target,
+            result,
+        }
+    })
+}
+
+/// 删除和还原只在项目之间响应取消，已完成的操作始终保留结果。
+fn run_item_batch<T>(
+    items: Vec<T>,
+    control: &archive::JobControl,
+    mut operation: impl FnMut(T) -> ItemResult,
+) -> Vec<ItemResult> {
+    control.set_total(items.len() as u64);
+    let mut results = Vec::with_capacity(items.len());
+    for item in items {
+        if control.is_cancelled() {
+            break;
+        }
+        let result = operation(item);
+        if control.is_cancelled()
+            && result
+                .result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+        {
+            break;
+        }
+        results.push(result);
+        control.set_completed(results.len() as u64);
+    }
+    results
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -468,7 +612,7 @@ mod tests {
     fn cancelling_a_move_stops_before_the_next_item_and_records_completed_items() {
         let control = archive::JobControl::default();
         let entries = ["first", "second"];
-        let items = transfer_items(&entries, TransferMode::Move, &control, |source, _| {
+        let items = transfer_items(&entries, &control, |source, _| {
             control.cancel();
             ItemResult {
                 source: Some(PathBuf::from(source)),
@@ -479,6 +623,39 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].source.as_deref(), Some(Path::new("first")));
         assert_eq!(control.progress(), Some((1_000, 2_000)));
+    }
+
+    #[test]
+    fn item_batch_records_current_result_and_stops_before_next_item() {
+        let control = archive::JobControl::default();
+        let results = run_item_batch(vec!["first", "second"], &control, |path| {
+            control.cancel();
+            ItemResult {
+                source: Some(path.into()),
+                target: None,
+                result: Ok(()),
+            }
+        });
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].source.as_deref(), Some(Path::new("first")));
+        assert_eq!(control.progress(), Some((1, 2)));
+    }
+
+    #[test]
+    fn cancelled_fallback_does_not_delete_the_confirmed_file() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("keep");
+        std::fs::write(&path, "保留")?;
+        let failure = TrashFailure {
+            path: path.clone(),
+            error: io::ErrorKind::Unsupported.into(),
+            identity: Some(FileIdentity::read(&path)?),
+        };
+        let control = archive::JobControl::default();
+        control.cancel();
+        assert!(failure.delete(&control).is_none());
+        assert_eq!(std::fs::read_to_string(path)?, "保留");
+        Ok(())
     }
 
     #[test]
@@ -495,7 +672,10 @@ mod tests {
             path: folder.clone(),
             error: io::ErrorKind::Unsupported.into(),
         };
-        attempt.delete().result?;
+        attempt
+            .delete(&archive::JobControl::default())
+            .unwrap()
+            .result?;
         assert!(!folder.exists());
         assert_eq!(std::fs::read_to_string(outside)?, "保留");
         Ok(())
@@ -513,7 +693,13 @@ mod tests {
         };
         std::fs::rename(&path, root.path().join("original"))?;
         std::fs::write(&path, "替换文件")?;
-        assert!(attempt.delete().result.is_err());
+        assert!(
+            attempt
+                .delete(&archive::JobControl::default())
+                .unwrap()
+                .result
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(path)?, "替换文件");
         Ok(())
     }
@@ -581,15 +767,15 @@ mod tests {
         let second_info = info.join("stored-folder.trashinfo");
         fs::write(&first_info, "[Trash Info]\nPath=first.txt\n")?;
         fs::write(&second_info, "[Trash Info]\nPath=folder\n")?;
-        let source = |path: &Path, name: &str| -> io::Result<TrashTransferSource> {
-            Ok(TrashTransferSource {
+        let source = |path: &Path, name: &str| -> io::Result<TrashItem> {
+            Ok(TrashItem {
                 path: path.to_owned(),
-                name: name.into(),
+                original_path: Some(root.join(name)),
                 identity: Some(FileIdentity::read(path)?),
             })
         };
         let first_source = source(&first, "first.txt")?;
-        let run = |sources: Vec<TrashTransferSource>, mode| {
+        let run = |sources: Vec<TrashItem>, mode| {
             FileJob::TransferFromTrash {
                 sources: sources.into(),
                 directory: directory.clone(),
@@ -622,9 +808,33 @@ mod tests {
         assert!(moved[0].result.is_ok());
         assert!(!first.exists() && !first_info.exists());
         fs::write(&first, "replacement")?;
-        let stale = run(vec![first_source], TransferMode::Move);
+        let stale = run(vec![first_source.clone()], TransferMode::Move);
         assert!(stale[0].result.is_err());
-        assert_eq!(fs::read_to_string(first)?, "replacement");
+        fs::write(&first_info, "[Trash Info]\nPath=first.txt\n")?;
+        for job in [
+            FileJob::RestoreTrash(vec![first_source.clone()]),
+            FileJob::DeleteFromTrash(vec![first_source.clone()]),
+            FileJob::EmptyTrash(vec![first_source]),
+        ] {
+            let result = job.run();
+            assert!(result.items[0].result.is_err());
+            assert_eq!(fs::read_to_string(&first)?, "replacement");
+            assert!(first_info.exists());
+        }
+
+        let confirmed = source(&first, "first.txt")?;
+        fs::write(&first_info, "[Trash Info]\nPath=changed.txt\n")?;
+        let restore = FileJob::RestoreTrash(vec![confirmed.clone()]).run();
+        assert!(restore.items[0].result.is_err());
+        assert!(!root.join("changed.txt").exists());
+        assert!(first.exists());
+
+        let later = files.join("later");
+        fs::write(&later, "later")?;
+        let removed = FileJob::EmptyTrash(vec![confirmed]).run();
+        assert!(removed.items[0].result.is_ok());
+        assert!(!first.exists() && !first_info.exists());
+        assert_eq!(fs::read_to_string(later)?, "later");
         Ok(())
     }
 

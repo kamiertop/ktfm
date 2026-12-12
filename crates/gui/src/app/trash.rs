@@ -1,6 +1,10 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use daemon::job::{FileJob, ItemResult, JobKind, JobResult, PermanentDeleteTarget, TrashFailure};
+use daemon::job::{
+    FileJob, ItemResult, JobKind, JobResult, PermanentDeleteTarget, TrashFailure, TrashItem,
+    TrashUndoBatch,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Dialog;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -16,7 +20,7 @@ use vfs::{EntryKind, EntryOrigin};
 use super::App;
 use super::browser::DirectoryState;
 use super::file_operations::FileAction;
-use super::keymap::SwitchTrashConfirmationButton;
+use super::keymap::{FocusTrashCancel, FocusTrashDelete, SwitchTrashConfirmationButton};
 use super::preferences::ActivePreferences;
 use crate::components::popup_surface;
 
@@ -220,6 +224,14 @@ impl App {
 }
 
 impl App {
+    pub(super) fn selected_trash_sources(&self) -> Vec<TrashItem> {
+        self.pane()
+            .browser
+            .selected_entries()
+            .filter_map(TrashItem::from_entry)
+            .collect()
+    }
+
     pub(super) fn can_empty_trash(&self) -> bool {
         self.at_trash_root()
             && !self.has_regular_file_job()
@@ -250,34 +262,40 @@ impl App {
         }
         let settings = &cx.global::<ActivePreferences>().0.operations;
         let (job, confirm, names) = match action {
-            FileAction::EmptyTrash if self.can_empty_trash() => (
-                FileJob::EmptyTrash,
-                settings.confirm_empty_trash,
-                Vec::new(),
-            ),
+            FileAction::EmptyTrash if self.can_empty_trash() => {
+                let DirectoryState::Ready(snapshot) = &self.pane().browser.state else {
+                    return;
+                };
+                // 包含筛选隐藏的条目，但不删除确认框打开之后新放入回收站的文件。
+                let items = snapshot
+                    .directory
+                    .entries
+                    .iter()
+                    .filter_map(TrashItem::from_entry)
+                    .collect();
+                (
+                    FileJob::EmptyTrash(items),
+                    settings.confirm_empty_trash,
+                    Vec::new(),
+                )
+            }
             FileAction::RestoreTrash
             | FileAction::Trash
             | FileAction::DeleteFromTrash
             | FileAction::DeletePermanently => {
-                let (paths, names): (Vec<_>, Vec<_>) = self
-                    .pane()
-                    .browser
-                    .selected_entries()
-                    .map(|entry| {
-                        (
-                            entry.path.clone(),
-                            entry.name.to_string_lossy().into_owned().into(),
-                        )
-                    })
-                    .unzip();
-                if paths.is_empty() {
+                let items = self.selected_trash_sources();
+                if items.is_empty() {
                     return;
                 }
                 if action == FileAction::RestoreTrash {
-                    (FileJob::RestoreTrash(paths), false, Vec::new())
+                    (FileJob::RestoreTrash(items), false, Vec::new())
                 } else {
+                    let names = items
+                        .iter()
+                        .map(|item| item.name().to_string_lossy().into_owned().into())
+                        .collect();
                     (
-                        FileJob::DeleteFromTrash(paths),
+                        FileJob::DeleteFromTrash(items),
                         settings.confirm_permanent_delete,
                         names,
                     )
@@ -358,6 +376,9 @@ impl App {
     }
 
     fn submit_trash_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<super::FileJobs>().undo_running {
+            return;
+        }
         let Some(confirmation) = self.trash_confirmation.take() else {
             return;
         };
@@ -379,10 +400,10 @@ impl App {
     ) -> Option<Div> {
         let confirmation = self.trash_confirmation.as_ref()?;
         let (title, button_label, message) = match &confirmation.job {
-            FileJob::EmptyTrash => (
+            FileJob::EmptyTrash(items) => (
                 "清空回收站",
                 "清空",
-                "回收站中的所有项目将被永久删除，无法撤销。".to_owned(),
+                format!("回收站中的 {} 个项目将被永久删除，无法撤销。", items.len()),
             ),
             FileJob::DeleteFromTrash(_) | FileJob::DeletePermanently(_) => (
                 "永久删除",
@@ -399,6 +420,7 @@ impl App {
         let list_background = theme.muted;
         let border = theme.border;
         let button_border = theme.popover_foreground.opacity(0.35);
+        let button_text = theme.foreground;
         let cancel_fill = black();
         let cancel_style = ButtonCustomVariant::new(cx)
             .foreground(white())
@@ -445,6 +467,7 @@ impl App {
                 Button::new("confirm-trash")
                     .label(button_label)
                     .outline()
+                    .custom(delete_style)
                     .focus_ring(false)
                     .track_focus(&confirmation.delete_focus)
                     .min_w(px(124.))
@@ -452,9 +475,11 @@ impl App {
                     .rounded(px(9.))
                     .border_1()
                     .border_color(button_border)
-                    .when(confirmation.delete_focus.is_focused(window), |button| {
-                        button.custom(delete_style).bg(delete_fill)
-                    })
+                    .when_else(
+                        confirmation.delete_focus.is_focused(window),
+                        |button| button.bg(delete_fill),
+                        |button| button.text_color(button_text),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit_trash_confirmation(window, cx);
                     })),
@@ -522,10 +547,18 @@ impl App {
             })
             .backdrop(div().size_full().bg(black().opacity(0.35)).occlude())
             .popup(card);
+        let cancel_focus = confirmation.cancel_focus.clone();
+        let delete_focus = confirmation.delete_focus.clone();
         Some(
             div()
                 .absolute()
                 .key_context("TrashConfirmation")
+                .on_action(move |_: &FocusTrashCancel, window, cx| {
+                    window.focus(&cancel_focus, cx);
+                })
+                .on_action(move |_: &FocusTrashDelete, window, cx| {
+                    window.focus(&delete_focus, cx);
+                })
                 .on_action(
                     cx.listener(|this, _: &SwitchTrashConfirmationButton, window, cx| {
                         if let Some(confirmation) = &this.trash_confirmation {
@@ -543,24 +576,44 @@ impl App {
     }
 }
 
+/// 失败后由用户选择的处理结果，永久删除的项目不能计入可恢复数量。
+#[derive(Default)]
+pub(super) struct TrashSummary {
+    pub(super) permanently_deleted: usize,
+    pub(super) skipped: usize,
+}
+
 /// 逐项放入回收站，失败时暂停，等用户决定当前项目的处理方式。
 pub(super) async fn run_trash_with_prompt(
     paths: Vec<PathBuf>,
+    control: &Arc<archive::JobControl>,
     owner: &WeakEntity<App>,
     cx: &mut AsyncWindowContext,
-) -> JobResult {
+) -> (JobResult, TrashSummary) {
     let executor = cx.background_executor().clone();
     let mut items = Vec::with_capacity(paths.len());
-    for path in paths {
-        match executor
-            .spawn(async move { TrashFailure::attempt(path) })
-            .await
-        {
+    let mut summary = TrashSummary::default();
+    control.set_total(paths.len() as u64);
+    let mut batch = TrashUndoBatch::default();
+    for (index, path) in paths.into_iter().enumerate() {
+        if control.is_cancelled() {
+            break;
+        }
+        let worker_control = control.clone();
+        let (updated, result) = executor
+            .spawn(async move {
+                let result = TrashFailure::attempt(path, &mut batch, &worker_control);
+                (batch, result)
+            })
+            .await;
+        batch = updated;
+        match result {
             Ok(path) => items.push(ItemResult {
                 source: Some(path),
                 target: None,
                 result: Ok(()),
             }),
+            Err(_) if control.is_cancelled() => break,
             Err(failure) => {
                 let (response, decision) = async_channel::bounded(1);
                 let shown = owner.update_in(cx, |this, window, cx| {
@@ -582,20 +635,38 @@ pub(super) async fn run_trash_with_prompt(
                     cx.notify();
                 });
                 if shown.is_err() {
+                    control.cancel();
                     break;
                 }
                 match decision.recv().await {
-                    Ok(TrashDecision::Skip) => {}
+                    _ if control.is_cancelled() => break,
+                    Ok(TrashDecision::Skip) => summary.skipped += 1,
                     Ok(TrashDecision::Delete) => {
-                        items.push(executor.spawn(async move { failure.delete() }).await);
+                        let worker_control = control.clone();
+                        let Some(item) = executor
+                            .spawn(async move { failure.delete(&worker_control) })
+                            .await
+                        else {
+                            break;
+                        };
+                        summary.permanently_deleted += usize::from(item.result.is_ok());
+                        items.push(item);
                     }
-                    Ok(TrashDecision::Cancel) | Err(_) => break,
+                    Ok(TrashDecision::Cancel) | Err(_) => {
+                        control.cancel();
+                        break;
+                    }
                 }
             }
         }
+        control.set_completed(index as u64 + 1);
     }
-    JobResult {
-        kind: JobKind::Trash,
-        items,
-    }
+    (
+        JobResult {
+            kind: JobKind::Trash,
+            items,
+            undo: executor.spawn(async move { batch.finish() }).await,
+        },
+        summary,
+    )
 }

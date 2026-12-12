@@ -15,9 +15,24 @@ pub(super) struct Selection {
     pub(super) range_end: Option<PathBuf>,
 }
 
-pub(in crate::app) struct DeletionSelection {
-    position: usize,
+/// 只在完整目录视图上兑现定位请求，避免后台任务覆盖用户的新选择。
+pub(in crate::app) struct PendingSelection {
     revision: u64,
+    target: SelectionTarget,
+}
+
+enum SelectionTarget {
+    Paths(HashSet<PathBuf>),
+    AfterDeletion(usize),
+}
+
+impl PendingSelection {
+    pub(in crate::app) fn reveal(revision: u64, paths: HashSet<PathBuf>) -> Self {
+        Self {
+            revision,
+            target: SelectionTarget::Paths(paths),
+        }
+    }
 }
 
 pub(in crate::app) type SelectionHitboxes = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
@@ -44,6 +59,7 @@ impl FileSelectionDirection {
         position: Option<usize>,
         count: usize,
         columns: Option<usize>,
+        extend: bool,
     ) -> Option<usize> {
         let last = count.checked_sub(1)?;
         let Some(position) = position else {
@@ -56,8 +72,11 @@ impl FileSelectionDirection {
         match self {
             Self::Up => position.checked_sub(width),
             Self::Down if position / width < last / width => Some((position + width).min(last)),
-            Self::Left if !position.is_multiple_of(width) => Some(position - 1),
-            Self::Right if position < last && position % width < width - 1 => Some(position + 1),
+            // 扩展选区时沿可见顺序跨行，普通左右移动仍停在当前行内。
+            Self::Left if extend || !position.is_multiple_of(width) => position.checked_sub(1),
+            Self::Right if position < last && (extend || position % width < width - 1) => {
+                Some(position + 1)
+            }
             _ => None,
         }
     }
@@ -67,29 +86,60 @@ impl Browser {
     pub(in crate::app) fn capture_deletion_selection<'a>(
         &self,
         paths: impl IntoIterator<Item = &'a PathBuf>,
-    ) -> Option<DeletionSelection> {
+    ) -> Option<PendingSelection> {
         let paths: HashSet<_> = paths.into_iter().collect();
         let position = self.visible.iter().position(|&index| {
             self.entry(index)
                 .is_some_and(|entry| paths.contains(&entry.path) && self.is_selected(&entry.path))
         })?;
-        Some(DeletionSelection {
-            position,
+        Some(PendingSelection {
+            target: SelectionTarget::AfterDeletion(position),
             revision: self.selection_revision,
         })
     }
 
-    pub(super) fn restore_deletion_selection(&mut self) {
-        // 筛选任务也会恢复选区，删除后的定位要等目录读取完成。
+    pub(super) fn apply_pending_selection(&mut self) {
+        // 筛选任务也会恢复选区，定位要等目录读取完成。
         if self.read_task.is_some() || self.filtering != super::FilterPhase::Idle {
             return;
         }
-        let Some(deletion) = self.deletion_selection.take() else {
+        let Some(request) = self.pending_selection.take() else {
             return;
         };
-        if deletion.revision != self.selection_revision {
+        if request.revision != self.selection_revision {
             return;
         }
+        match request.target {
+            SelectionTarget::Paths(paths) => self.reveal_paths(paths),
+            SelectionTarget::AfterDeletion(position) => self.select_after_deletion(position),
+        }
+    }
+
+    fn reveal_paths(&mut self, mut paths: HashSet<PathBuf>) {
+        // 只遍历一次可见行，用视图顺序决定键盘锚点，避免逐个路径扫描列表。
+        let mut selection = Selection::default();
+        let mut first = None;
+        for (position, &index) in self.visible.iter().enumerate() {
+            if let Some(entry) = self.entry(index)
+                && entry.kind != EntryKind::Missing
+                && let Some(path) = paths.take(&entry.path)
+            {
+                first.get_or_insert(position);
+                selection.anchor.get_or_insert_with(|| path.clone());
+                selection.paths.insert(path);
+                if paths.is_empty() {
+                    break;
+                }
+            }
+        }
+        if let Some(position) = first {
+            self.selection = selection;
+            self.restore_row = None;
+            self.reveal_row = Some(position);
+        }
+    }
+
+    fn select_after_deletion(&mut self, position: usize) {
         if !self.selection.paths.is_empty() {
             if self
                 .selection
@@ -111,8 +161,8 @@ impl Browser {
         let rows = self.visible.iter().copied().enumerate();
         let target = rows
             .clone()
-            .skip(deletion.position)
-            .chain(rows.take(deletion.position).rev())
+            .skip(position)
+            .chain(rows.take(position).rev())
             .find(|&(_, index)| {
                 self.entry(index)
                     .is_some_and(|entry| entry.kind != EntryKind::Missing)
@@ -159,7 +209,7 @@ impl Browser {
     pub(in crate::app) fn clear_selection(&mut self) {
         self.selection_revision += 1;
         self.selection = Selection::default();
-        self.reveal_path = None;
+        self.pending_selection = None;
         self.reveal_row = None;
     }
 
@@ -229,7 +279,7 @@ impl Browser {
         self.selection.paths = paths;
         self.selection.range_end = None;
         self.tab_restore = None;
-        self.reveal_path = None;
+        self.pending_selection = None;
         self.reveal_row = None;
         true
     }
@@ -269,7 +319,7 @@ impl Browser {
         };
         self.selection_revision += 1;
         self.tab_restore = None;
-        self.reveal_path = None;
+        self.pending_selection = None;
         self.reveal_row = None;
         if modifiers.shift
             && let Some(start) = self
@@ -327,7 +377,7 @@ impl Browser {
                     })
                 })
         };
-        let Some(target) = direction.target(current, self.visible.len(), columns) else {
+        let Some(target) = direction.target(current, self.visible.len(), columns, extend) else {
             return false;
         };
         let shift = extend && current.is_some();
@@ -413,9 +463,10 @@ mod tests {
     use gpui_kit::{Bounds, Modifiers, point, px, size};
     use vfs::{Directory, Entry, EntryKind};
 
+    use super::super::FilterPhase;
     use super::super::tests::{browser_with_entries, selected_names};
     use super::super::{Browser, DirectoryState, ScrollAnchor};
-    use super::FileSelectionDirection;
+    use super::{FileSelectionDirection, PendingSelection};
 
     fn refresh_entries(browser: &mut Browser, remaining: &[usize]) {
         let entries = remaining
@@ -427,6 +478,60 @@ mod tests {
             read_errors: 0,
         });
         browser.replace_snapshot(snapshot.into(), (0..remaining.len()).collect(), None);
+    }
+
+    #[test]
+    fn published_outputs_replace_selection_in_view_order_after_refresh() {
+        let mut browser = browser_with_entries();
+        browser.select_entry(0, Modifiers::default());
+        browser.pending_selection = Some(PendingSelection::reveal(
+            browser.selection_revision,
+            ["/2".into(), "/8".into(), "/4".into(), "/absent".into()].into(),
+        ));
+        refresh_entries(&mut browser, &[5, 8, 0, 2]);
+        assert_eq!(selected_names(&browser), ["8", "2"]);
+        assert_eq!(browser.selection.anchor.as_deref(), Some(Path::new("/8")));
+        assert_eq!(browser.reveal_row, Some(1));
+        assert!(browser.selection.range_end.is_none());
+    }
+
+    #[test]
+    fn output_selection_waits_for_filtering_and_keeps_later_user_input() {
+        for change in [false, true] {
+            let mut browser = browser_with_entries();
+            browser.select_entry(0, Modifiers::default());
+            browser.pending_selection = Some(PendingSelection::reveal(
+                browser.selection_revision,
+                ["/5".into(), "/1".into()].into(),
+            ));
+            browser.filtering = FilterPhase::Recompute;
+            browser.restore_snapshot_position();
+            assert_eq!(selected_names(&browser), ["0"]);
+            if change {
+                browser.select_entry(2, Modifiers::default());
+            }
+            browser.filtering = FilterPhase::Idle;
+            browser.restore_snapshot_position();
+            assert_eq!(selected_names(&browser), [if change { "2" } else { "5" }]);
+            assert!(browser.pending_selection.is_none());
+        }
+    }
+
+    #[test]
+    fn unrelated_and_stale_outputs_leave_selection_and_scroll_untouched() {
+        let mut browser = browser_with_entries();
+        let old_revision = browser.selection_revision;
+        browser.select_entry(8, Modifiers::default());
+        for (revision, path) in [
+            (old_revision, "/2"),
+            (browser.selection_revision, "/folder/2"),
+        ] {
+            browser.pending_selection =
+                Some(PendingSelection::reveal(revision, [path.into()].into()));
+            browser.restore_snapshot_position();
+            assert_eq!(selected_names(&browser), ["8"]);
+            assert_eq!(browser.reveal_row, None);
+        }
     }
 
     #[test]
@@ -453,7 +558,7 @@ mod tests {
                 .iter()
                 .map(|index| format!("/{index}").into())
                 .collect::<Vec<_>>();
-            browser.deletion_selection = browser.capture_deletion_selection(&paths);
+            browser.pending_selection = browser.capture_deletion_selection(&paths);
             refresh_entries(&mut browser, remaining);
 
             assert_eq!(
@@ -468,7 +573,7 @@ mod tests {
     fn deletion_keeps_the_selected_items_that_survive() {
         let mut browser = browser_with_entries();
         browser.select_all();
-        browser.deletion_selection = browser.capture_deletion_selection(&["/0".into()]);
+        browser.pending_selection = browser.capture_deletion_selection(&["/0".into()]);
         refresh_entries(&mut browser, &[2, 5, 8]);
 
         assert_eq!(selected_names(&browser), ["2", "5", "8"]);
@@ -488,7 +593,7 @@ mod tests {
             if clear {
                 browser.clear_selection();
             }
-            browser.deletion_selection = deletion;
+            browser.pending_selection = deletion;
             browser.restore_snapshot_position();
 
             assert_eq!(
@@ -539,13 +644,40 @@ mod tests {
     fn grid_arrows_keep_the_column_and_clamp_to_the_last_card() {
         use FileSelectionDirection::{Down, Left, Right, Up};
 
-        assert_eq!(Down.target(None, 0, Some(3)), None);
-        assert_eq!(Down.target(Some(2), 5, Some(3)), Some(4));
-        assert_eq!(Up.target(Some(4), 5, Some(3)), Some(1));
-        assert_eq!(Left.target(Some(3), 5, Some(3)), None);
-        assert_eq!(Right.target(Some(2), 5, Some(3)), None);
-        assert_eq!(Right.target(Some(3), 5, Some(3)), Some(4));
-        assert_eq!(Down.target(Some(4), 5, Some(3)), None);
+        assert_eq!(Down.target(None, 0, Some(3), false), None);
+        assert_eq!(Down.target(Some(2), 5, Some(3), false), Some(4));
+        assert_eq!(Up.target(Some(4), 5, Some(3), false), Some(1));
+        assert_eq!(Left.target(Some(3), 5, Some(3), false), None);
+        assert_eq!(Right.target(Some(2), 5, Some(3), false), None);
+        assert_eq!(Right.target(Some(3), 5, Some(3), false), Some(4));
+        assert_eq!(Down.target(Some(4), 5, Some(3), false), None);
+    }
+
+    #[test]
+    fn shift_left_and_right_cross_grid_rows_but_stop_at_directory_edges() {
+        use FileSelectionDirection::{Left, Right};
+
+        let mut browser = browser_with_entries();
+        browser.visible = vec![5, 0, 8, 2];
+        for columns in [Some(3), Some(1)] {
+            browser.select_entry(8, Modifiers::default());
+            assert!(browser.move_selection(Right, columns, true));
+            assert_eq!(selected_names(&browser), ["2", "8"]);
+            assert_eq!(browser.reveal_row, Some(3));
+            assert!(!browser.move_selection(Right, columns, true));
+            assert!(browser.move_selection(Left, columns, true));
+            assert_eq!(selected_names(&browser), ["8"]);
+
+            browser.select_entry(2, Modifiers::default());
+            assert!(browser.move_selection(Left, columns, true));
+            assert_eq!(selected_names(&browser), ["2", "8"]);
+            assert_eq!(browser.reveal_row, Some(2));
+            assert!(browser.move_selection(Left, columns, true));
+            assert!(browser.move_selection(Left, columns, true));
+            assert!(!browser.move_selection(Left, columns, true));
+            assert_eq!(browser.selection_len(), 4);
+        }
+        assert!(!browser.move_selection(Right, None, true));
     }
 
     #[test]

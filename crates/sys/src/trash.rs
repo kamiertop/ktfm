@@ -46,6 +46,10 @@ impl Trash {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub fn restore_expected(&self, _: &Path, _: &Path) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub fn remove(&self, _: &Path) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
