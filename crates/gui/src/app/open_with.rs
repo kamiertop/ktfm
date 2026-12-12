@@ -237,6 +237,7 @@ impl App {
         let id = application.id.clone();
         dialog.opening = true;
         dialog.error = None;
+        let recent_path = path.clone();
         let launch = cx.background_spawn(async move { opener::open_with(&path, &id) });
         cx.spawn_in(window, async move |owner, cx| {
             let result = launch.await;
@@ -249,7 +250,12 @@ impl App {
                     return;
                 };
                 match result {
-                    Ok(()) => app.close_open_with(window, cx),
+                    Ok(()) => {
+                        if !app.in_trash() {
+                            Self::remember_recent(recent_path, false, cx);
+                        }
+                        app.close_open_with(window, cx);
+                    }
                     Err(error) => {
                         dialog.opening = false;
                         dialog.error = Some(format!("无法打开：{error}"));

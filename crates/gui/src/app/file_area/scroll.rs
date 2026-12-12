@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use settings::config::view::ViewMode;
 
-use super::App;
+use super::{App, FileLayout};
 use crate::app::panes::clamp_zoom_step;
 
 const ZOOM_SCROLL_STEP: Pixels = px(48.);
@@ -72,7 +72,54 @@ fn wheel_zoom_steps(scroll: &mut Option<(Instant, f32)>, now: Instant, delta: f3
     steps
 }
 
+fn drag_offset(current: Pixels, delta: Pixels, max: Pixels) -> Option<Pixels> {
+    let next = (current - delta).clamp(-max, Pixels::ZERO);
+    (next != current).then_some(next)
+}
+
 impl App {
+    pub(in crate::app) fn scroll_dragged_files(
+        &mut self,
+        layout: FileLayout,
+        speed: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = &mut self.panes[self.pane_target];
+        let browser = &pane.browser;
+        if browser.visible.is_empty() || layout.grid != (pane.view_mode == ViewMode::Grid) {
+            return;
+        }
+        let now = Instant::now();
+        let seconds = pane
+            .last_drag_scroll
+            .replace(now)
+            .map(|time| now.duration_since(time).as_secs_f32())
+            .filter(|dt| *dt < 0.1)
+            .unwrap_or(1. / 60.);
+        let delta = speed * seconds;
+        if layout.grid {
+            let scroll = &browser.grid_scroll;
+            let offset = scroll.scroll_px_offset_for_scrollbar();
+            let max = (layout.content_height(browser.visible.len())
+                - scroll.viewport_bounds().size.height)
+                .max(Pixels::ZERO);
+            let Some(y) = drag_offset(offset.y, delta, max) else {
+                return;
+            };
+            scroll.set_offset_from_scrollbar(Point::new(offset.x, y));
+            self.schedule_grid_viewport(layout, window.scale_factor(), cx);
+        } else {
+            let scroll = &browser.scroll.0.borrow().base_handle;
+            let offset = scroll.offset();
+            let Some(y) = drag_offset(offset.y, delta, scroll.max_offset().y) else {
+                return;
+            };
+            scroll.set_offset(Point::new(offset.x, y));
+        }
+        cx.notify();
+    }
+
     pub(in crate::app) fn file_zoom_shortcut(
         &mut self,
         steps: i8,
@@ -144,6 +191,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, px, wheel_zoom_steps};
+
+    #[test]
+    fn drag_scroll_clamps_to_bounds_and_stops_when_full() {
+        use super::drag_offset;
+        assert_eq!(drag_offset(px(-4.), px(-9.), px(100.)), Some(px(0.)));
+        assert_eq!(drag_offset(px(-96.), px(9.), px(100.)), Some(px(-100.)));
+        assert_eq!(drag_offset(px(-100.), px(9.), px(100.)), None);
+        assert_eq!(drag_offset(px(0.), px(9.), px(0.)), None);
+    }
 
     #[test]
     fn scrollbar_offset_reports_a_viewport_change_without_rendering_rows() {

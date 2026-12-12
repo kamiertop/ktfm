@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
 pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
+pub const DEFAULT_DUPLICATE: &str = "ctrl-d";
 pub const DEFAULT_UNDO: &str = "ctrl-z";
 pub const DEFAULT_PERMANENT_DELETE: &str = "ctrl-delete";
 #[cfg(target_os = "linux")]
@@ -83,6 +84,8 @@ pub struct ShortcutConfig {
     pub cut: ShortcutBindings,
     pub paste: ShortcutBindings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate: Option<ShortcutBindings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<ShortcutBindings>,
     pub rename: ShortcutBindings,
     pub trash: ShortcutBindings,
@@ -139,6 +142,7 @@ impl Default for ShortcutConfig {
             copy: "ctrl-c".into(),
             cut: "ctrl-x".into(),
             paste: "ctrl-v".into(),
+            duplicate: Some(DEFAULT_DUPLICATE.into()),
             undo: Some(DEFAULT_UNDO.into()),
             rename: "f2".into(),
             trash: "delete".into(),
@@ -161,6 +165,7 @@ impl ShortcutConfig {
             navigate_back: None,
             navigate_forward: None,
             properties: None,
+            duplicate: None,
             undo: None,
             quick_preview: None,
             ..Self::default()

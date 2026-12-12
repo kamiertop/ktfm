@@ -9,7 +9,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use vfs::{Directory, EntryKind, EntryOrigin, FileIdentity, PathEntryReader};
 
 mod counts;
+mod ripgrep;
 mod search;
+pub use ripgrep::{SearchMatcher, SearchMode};
 mod sort;
 
 pub use counts::{ChildCount, ChildCountMonitor, ChildCountUpdate};

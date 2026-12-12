@@ -21,6 +21,7 @@ mod path_editor;
 mod preferences;
 #[cfg(target_os = "linux")]
 mod quick_preview;
+mod scripts;
 mod sidebar;
 mod tabs;
 mod tag_menu;

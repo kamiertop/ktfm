@@ -17,7 +17,7 @@ use settings::tag::Tag;
 use uuid::Uuid;
 
 use super::App;
-use super::browser::{BrowsePosition, Browser, TabBrowseState, search_term};
+use super::browser::{BrowsePosition, Browser, TabBrowseState};
 use super::embed_terminal::TabTerminal;
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
@@ -403,10 +403,10 @@ impl App {
         if self.current_location() == Some(&location) {
             return;
         }
-        self.remember_history_position();
+        let previous = self.remember_history_position();
         let pane = &mut self.panes[self.pane_target];
         pane.tabs[pane.active_tab].visit(location);
-        self.location_changed(None, window, cx);
+        self.finish_navigation(previous, None, window, cx);
     }
 
     pub(super) fn can_go_back(&self) -> bool {
@@ -421,27 +421,45 @@ impl App {
 
     pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_back() {
-            self.remember_history_position();
+            let previous = self.remember_history_position();
             let pane = &mut self.panes[self.pane_target];
             let tab = &mut pane.tabs[pane.active_tab];
             tab.index -= 1;
             let position = tab.history[tab.index].position.clone();
-            self.location_changed(position, window, cx);
+            self.finish_navigation(previous, position, window, cx);
         }
     }
 
     pub(super) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_forward() {
-            self.remember_history_position();
+            let previous = self.remember_history_position();
             let pane = &mut self.panes[self.pane_target];
             let tab = &mut pane.tabs[pane.active_tab];
             tab.index += 1;
             let position = tab.history[tab.index].position.clone();
-            self.location_changed(position, window, cx);
+            self.finish_navigation(previous, position, window, cx);
         }
     }
 
-    fn remember_history_position(&mut self) {
+    fn finish_navigation(
+        &mut self,
+        previous: Option<PathBuf>,
+        position: Option<BrowsePosition>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.location_changed(position, window, cx);
+        if let Some(path) = previous
+            && let Some(parent) = self.location()
+            && path.parent() == Some(parent)
+        {
+            self.panes[self.pane_target]
+                .browser
+                .select_returned_folder(path);
+        }
+    }
+
+    fn remember_history_position(&mut self) -> Option<PathBuf> {
         self.remember_directory_view();
         let pane = &mut self.panes[self.pane_target];
         let position = pane.browser.history_position();
@@ -450,6 +468,7 @@ impl App {
         {
             entry.position = Some(position);
         }
+        self.location().map(Path::to_owned)
     }
 
     pub(super) fn new_tab(
@@ -614,7 +633,7 @@ impl App {
     pub(super) fn remember_active_tab(&mut self, cx: &Context<Self>) {
         self.remember_directory_view();
         if cx.global::<ActivePreferences>().0.view.remember_tab_state {
-            let search = search_term(&self.pane().search.read(cx).value()).to_owned();
+            let search = self.pane().browser.query.clone();
             let pane = &mut self.panes[self.pane_target];
             pane.tabs[pane.active_tab].browse_state =
                 Some(pane.browser.take_tab_browse_state(search));
@@ -630,13 +649,14 @@ impl App {
             return;
         }
         pane.browser.suspend();
+        let previous_query = pane.browser.query.clone();
         let next = pane.browser.empty_for_tab();
         let tab = &mut pane.tabs[pane.active_tab];
         tab.browse_state = None;
         tab.resident = Some(ResidentView {
             browser: Box::new(std::mem::replace(&mut pane.browser, next)),
             search: if remember {
-                search_term(&pane.search.read(cx).value()).to_owned()
+                previous_query
             } else {
                 String::new()
             },
@@ -670,8 +690,9 @@ impl App {
             && let Some(mut view) = tab.resident.take()
         {
             if !remember {
-                view.browser
-                    .set_search_pattern("", pane.browser.search_options);
+                let mut options = pane.browser.search_options;
+                options.reset_mode();
+                view.browser.set_search_pattern("", options);
             }
             let dirty = view
                 .browser
@@ -714,14 +735,18 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.reset_path_suggestions();
+        let directory = self.location().is_some();
         let pane = &mut self.panes[self.pane_target];
         pane.navigation_revision += 1;
         pane.search_open = false;
         let search = saved.as_ref().map_or("", |state| state.search.as_str());
         let browser = &mut pane.browser;
-        let options = saved
+        let mut options = saved
             .as_ref()
             .map_or(browser.search_options, |state| state.search_options);
+        if !directory || search.is_empty() {
+            options.reset_mode();
+        }
         browser.set_search_pattern(search, options);
         pane.search.update(cx, |input, cx| {
             input.set_value(search, window, cx);

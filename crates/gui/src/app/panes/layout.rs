@@ -95,6 +95,13 @@ impl PaneLayout {
         }
     }
 
+    /// 优先向右分屏，当前行已满时尝试向下分屏。
+    pub(super) fn open_split_layout(&self, active: usize) -> Option<SplitLayout> {
+        [SplitLayout::SideBySide, SplitLayout::Stacked]
+            .into_iter()
+            .find(|layout| self.can_split(active, *layout))
+    }
+
     fn equalize_columns(&mut self) {
         // 最多三列，列数可精确转换为 f32。
         #[allow(clippy::cast_precision_loss)]
@@ -235,6 +242,22 @@ fn collapse_rows(column: &mut PaneColumn, row: usize) {
 #[cfg(test)]
 mod tests {
     use super::{PaneLayout, SplitLayout};
+
+    #[test]
+    fn opening_in_split_prefers_right_then_bottom_and_respects_limits() {
+        use SplitLayout::{SideBySide, Stacked};
+        let mut layout = PaneLayout::default();
+        assert_eq!(layout.open_split_layout(0), Some(SideBySide));
+        for _ in 1..super::MAX_COLUMNS {
+            layout.split_adjacent(0, SideBySide, true);
+        }
+        assert_eq!(layout.open_split_layout(0), Some(Stacked));
+        layout.split_adjacent(0, Stacked, true);
+        for _ in 1..super::MAX_COLUMNS {
+            layout.split_adjacent(0, SideBySide, true);
+        }
+        assert_eq!(layout.open_split_layout(0), None);
+    }
 
     #[test]
     fn horizontal_split_only_changes_the_target_row() {

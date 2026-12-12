@@ -157,7 +157,7 @@ fn job_name(job: &FileJob) -> Option<String> {
 }
 
 impl App {
-    fn show_file_operation_notice(
+    pub(in crate::app) fn show_file_operation_notice(
         &mut self,
         message: String,
         is_error: bool,

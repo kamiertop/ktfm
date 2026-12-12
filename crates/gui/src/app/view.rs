@@ -39,6 +39,7 @@ use super::thumbnails::Thumbnails;
 use super::trash::{TrashConfirmation, TrashFailurePrompt};
 use super::volumes::{SharedStorage, StorageDevices, VolumeUnlock, VolumeUnmounted};
 use super::window_geometry::{self, GeometrySaver};
+use super::workspace::RecentPanel;
 use super::workspace::WorkspaceWriter;
 use crate::app::window_resize;
 use crate::model::{default_bookmarks, home_directory};
@@ -50,6 +51,7 @@ use settings::config::view::ViewMode;
 
 /// 文件管理器主视图，持有导航历史、搜索输入和显示设置。
 pub struct App {
+    pub(super) recent_panel: RecentPanel,
     pub(super) page_drag: Option<super::tabs::PageDrag>,
     pub(super) panes: Vec<BrowserPane>,
     pub(super) thumbnails: Thumbnails,
@@ -245,6 +247,11 @@ impl App {
             ),
         };
         if persist_session {
+            let config = cx.global::<ActivePreferences>().0.view.recent;
+            cx.set_global(super::workspace::Recent::new(
+                workspace.recent.clone(),
+                config,
+            ));
             cx.set_global(super::file_table::FileColumnPreferences(
                 workspace.file_list_columns.clone().normalize(),
             ));
@@ -324,6 +331,7 @@ impl App {
         );
         pane.restore_view(mode, zoom, fine_zoom_steps);
         let mut app = Self {
+            recent_panel: RecentPanel::default(),
             page_drag: None,
             focus,
             file_jobs: Vec::new(),
@@ -374,12 +382,15 @@ impl App {
                     .use_gnome_thumbnail_factory,
                 cx,
             );
+            this.sync_recent_config(cx);
             if !cx.global::<ActivePreferences>().0.view.remember_tab_state {
                 this.clear_saved_tab_states();
             }
             cx.notify();
         })
         .detach();
+        cx.observe_global::<super::workspace::Recent>(|_, cx| cx.notify())
+            .detach();
         cx.observe_global::<FileClipboard>(|_, cx| cx.notify())
             .detach();
         cx.observe(&app.bookmarks, |_, _, cx| cx.notify()).detach();

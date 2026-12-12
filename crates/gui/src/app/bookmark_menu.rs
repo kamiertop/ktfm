@@ -17,15 +17,17 @@ enum Command {
     Open,
     NewTab,
     NewWindow,
+    NewSplit,
     Remove,
     Rename,
     Properties,
 }
 
-const COMMANDS: [Command; 6] = [
+const COMMANDS: [Command; 7] = [
     Command::Open,
     Command::NewTab,
     Command::NewWindow,
+    Command::NewSplit,
     Command::Remove,
     Command::Rename,
     Command::Properties,
@@ -41,6 +43,10 @@ impl Command {
             Self::NewWindow if kind == BookmarkKind::File => {
                 ("在新窗口打开所在目录", MenuItem::NewWindow)
             }
+            Self::NewSplit if kind == BookmarkKind::File => {
+                ("在分屏中打开所在目录", MenuItem::NewSplit)
+            }
+            Self::NewSplit => ("在分屏中打开", MenuItem::NewSplit),
             Self::NewTab => ("在新标签页打开", MenuItem::NewTab),
             Self::NewWindow => ("在新窗口打开", MenuItem::NewWindow),
             Self::Remove => ("从书签移除", MenuItem::RemoveBookmark),
@@ -67,8 +73,12 @@ impl App {
         let mut entries = MenuEntries::default();
         for command in COMMANDS {
             let (label, item) = command.appearance(bookmark.kind);
-            let disabled =
-                !has_directory && matches!(command, Command::NewTab | Command::NewWindow);
+            let disabled = (!has_directory
+                && matches!(
+                    command,
+                    Command::NewTab | Command::NewWindow | Command::NewSplit
+                ))
+                || (matches!(command, Command::NewSplit) && !self.can_open_in_split());
             entries = entries.item(
                 item,
                 app_menu_item(owner, label, move |app, window, cx| {
@@ -94,7 +104,7 @@ impl App {
     ) {
         match command {
             Command::Open => self.open_bookmark(id, window, cx),
-            Command::NewTab | Command::NewWindow => {
+            Command::NewTab | Command::NewWindow | Command::NewSplit => {
                 let Some(bookmark) = self.bookmarks.read(cx).get(id) else {
                     return;
                 };
@@ -108,6 +118,8 @@ impl App {
                 };
                 if matches!(command, Command::NewTab) {
                     self.new_tab(Some(Location::directory(path)), window, cx);
+                } else if matches!(command, Command::NewSplit) {
+                    self.open_in_split(path, window, cx);
                 } else {
                     self.open_new_window(path, cx);
                 }

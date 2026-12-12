@@ -16,7 +16,7 @@ use gpui_kit::{
 use settings::config::AppConfig;
 use settings::config::action::MouseNavigationAction;
 use settings::config::shortcuts::{
-    DEFAULT_FOCUS_SEARCH, DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD,
+    DEFAULT_DUPLICATE, DEFAULT_FOCUS_SEARCH, DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD,
     DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES, DEFAULT_UNDO, MOUSE_BACK, MOUSE_FORWARD,
     ShortcutBindings, ShortcutConfig,
 };
@@ -35,6 +35,7 @@ actions!(
         NavigateForward,
         CancelFileClipboard,
         CancelFileName,
+        ToggleRipgrep,
         NextPathSuggestion,
         PreviousPathSuggestion,
         OpenTerminal,
@@ -128,6 +129,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
                 "SearchingDirectory && !PendingFileCut && !EmbeddedTerminal && !FileNameEditor",
             ),
         ),
+        KeyBinding::new("tab", ToggleRipgrep, Some("SearchField > Input")),
         KeyBinding::new("down", NextPathSuggestion, Some("SearchField > Input")),
         KeyBinding::new("up", PreviousPathSuggestion, Some("SearchField > Input")),
         KeyBinding::new("up", SelectFileUp, file_selection),
@@ -266,6 +268,7 @@ shortcut_entries! {
     #[cfg(target_os = "linux")]
     (QuickPreview, quick_preview, ShortcutGroup::Files, "文件预览 / 文件夹属性", ShortcutScope::FileArea, optional),
     (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
+    (FileAction::Duplicate, duplicate, ShortcutGroup::Files, "创建副本", ShortcutScope::FileArea, optional),
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
     (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
     (FileAction::Paste, paste, ShortcutGroup::Files, "粘贴", ShortcutScope::FileArea),
@@ -364,6 +367,13 @@ fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
             shortcuts,
             DEFAULT_OPEN_WITH,
             "打开方式",
+        )));
+    }
+    if shortcuts.duplicate.is_none() {
+        shortcuts.duplicate = Some(ShortcutBindings::Single(available_default(
+            shortcuts,
+            DEFAULT_DUPLICATE,
+            "创建副本",
         )));
     }
     if shortcuts.undo.is_none() {
@@ -701,6 +711,22 @@ mod tests {
         let unbound: &[String] = &[];
         assert_eq!((entry.get)(&occupied), unbound);
         assert!(validate(&occupied).is_ok());
+    }
+
+    #[test]
+    fn duplicate_respects_legacy_shortcuts() {
+        let mut shortcuts = ShortcutConfig {
+            duplicate: None,
+            rename: "ctrl-d".into(),
+            ..ShortcutConfig::default()
+        };
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.duplicate, Some("".into()));
+        assert!(validate(&shortcuts).is_ok());
+        shortcuts.rename = "f2".into();
+        shortcuts.duplicate = None;
+        resolve_optional_shortcuts(&mut shortcuts);
+        assert_eq!(shortcuts.duplicate, Some("ctrl-d".into()));
     }
 
     #[test]

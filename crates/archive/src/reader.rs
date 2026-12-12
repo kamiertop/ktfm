@@ -47,6 +47,7 @@ unsafe extern "C" {
     fn archive_format(reader: *mut c_void) -> c_int;
     fn archive_filter_code(reader: *mut c_void, index: c_int) -> c_int;
     fn archive_entry_filetype(entry: *mut c_void) -> c_uint;
+    fn archive_entry_size(entry: *mut c_void) -> i64;
     fn archive_entry_perm(entry: *mut c_void) -> libc::mode_t;
     fn archive_entry_pathname(entry: *mut c_void) -> *const c_char;
     fn archive_entry_hardlink(entry: *mut c_void) -> *const c_char;
@@ -100,7 +101,7 @@ pub(super) struct Reader<'a> {
 
 pub(super) enum Entry {
     Directory(PathBuf),
-    File { path: PathBuf, mode: u32 },
+    File { path: PathBuf, mode: u32, size: u64 },
     Raw,
     EmptyRaw,
 }
@@ -272,6 +273,7 @@ impl<'a> Reader<'a> {
                 AE_IFREG if archive_entry_hardlink(entry).is_null() => Ok(Some(Entry::File {
                     path: path.to_owned(),
                     mode: archive_entry_perm(entry) as u32,
+                    size: u64::try_from(archive_entry_size(entry)).unwrap_or_default(),
                 })),
                 _ => Err(io::Error::new(
                     io::ErrorKind::Unsupported,

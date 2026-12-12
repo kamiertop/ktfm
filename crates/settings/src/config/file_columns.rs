@@ -13,10 +13,11 @@ pub enum FileColumn {
     Owner,
     Group,
     Permissions,
+    Tags,
 }
 
 impl FileColumn {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Name,
         Self::Size,
         Self::Kind,
@@ -27,6 +28,7 @@ impl FileColumn {
         Self::Owner,
         Self::Group,
         Self::Permissions,
+        Self::Tags,
     ];
 
     pub const MIN_WIDTH: f32 = 64.;
@@ -145,6 +147,11 @@ mod tests {
         .normalize()
         .columns;
         assert_eq!(columns.len(), FileColumn::ALL.len());
+        assert!(
+            columns
+                .iter()
+                .any(|entry| entry.column == FileColumn::Tags && !entry.visible)
+        );
         assert_eq!(columns[0].column, FileColumn::Name);
         assert!(columns[0].visible);
         assert_eq!(columns[0].width, Some(FileColumn::MIN_WIDTH));

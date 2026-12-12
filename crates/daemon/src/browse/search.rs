@@ -5,7 +5,7 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
-use ignore::{WalkBuilder, WalkState};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 use vfs::{Directory, EntryKind, PathEntryReader};
 
 use super::NameMatcher;
@@ -21,8 +21,31 @@ pub fn search_directory(
     matcher: &NameMatcher,
     show_hidden: bool,
     cancelled: &AtomicBool,
-    mut publish: impl FnMut(Directory) -> bool,
+    publish: impl FnMut(Directory) -> bool,
 ) -> io::Result<()> {
+    walk_matches(
+        root,
+        show_hidden,
+        cancelled,
+        || {
+            let matcher = matcher.clone();
+            move |entry| Ok(matcher.matches(entry.file_name()))
+        },
+        publish,
+    )
+}
+
+/// 每个遍历线程独享匹配器和读取缓冲区，命中路径共用分批发布流程。
+pub(super) fn walk_matches<F>(
+    root: &Path,
+    show_hidden: bool,
+    cancelled: &AtomicBool,
+    worker: impl Fn() -> F + Sync,
+    mut publish: impl FnMut(Directory) -> bool,
+) -> io::Result<()>
+where
+    F: FnMut(&DirEntry) -> io::Result<bool> + Send,
+{
     if cancelled.load(Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -39,19 +62,22 @@ pub fn search_directory(
 
     thread::scope(|scope| {
         let (send, receive) = sync_channel(BATCH_SIZE);
+        let worker = &worker;
         scope.spawn(move || {
             walk.run(|| {
                 let send = &send;
-                let matcher = matcher.clone();
+                let mut matches = worker();
                 Box::new(move |result| {
                     if cancelled.load(Relaxed) {
                         return WalkState::Quit;
                     }
                     let hit = match result {
-                        Ok(entry) if entry.depth() != 0 && matcher.matches(entry.file_name()) => {
-                            Ok(entry.into_path())
-                        }
-                        Ok(_) => return WalkState::Continue,
+                        Ok(entry) if entry.depth() == 0 => return WalkState::Continue,
+                        Ok(entry) => match matches(&entry) {
+                            Ok(true) => Ok(entry.into_path()),
+                            Ok(false) => return WalkState::Continue,
+                            Err(error) => Err(ignore::Error::Io(error)),
+                        },
                         Err(error) => Err(error),
                     };
                     if send.send(hit).is_ok() {

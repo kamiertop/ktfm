@@ -72,7 +72,8 @@ pub(super) fn extract_to(
             };
             match entry {
                 Entry::Directory(path) => fs::create_dir_all(member_path(&payload, &path)?)?,
-                Entry::File { path, mode } => {
+                Entry::File { path, mode, size } => {
+                    vfs::check_space(&payload, size)?;
                     write_file(&mut reader, &member_path(&payload, &path)?, mode, control)?
                 }
                 Entry::Raw | Entry::EmptyRaw => {

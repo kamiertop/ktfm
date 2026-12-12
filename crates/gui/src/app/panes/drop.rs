@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App as GuiApp, AppContext, Bounds, Div, ExternalPaths, Pixels, Stateful, StyleRefinement,
-    WeakEntity, Window, relative,
+    WeakEntity, Window, px, relative,
 };
 use settings::config::tab::{Location, SplitLayout};
 use uuid::Uuid;
@@ -31,23 +31,28 @@ struct SplitDropZone {
 pub(in crate::app) struct FileDropTarget {
     pane_id: Uuid,
     layout: FileLayout,
+    count: usize,
     viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
     folder_hovered: Rc<Cell<bool>>,
     visible_split: Rc<Cell<Option<SplitDropZone>>>,
+    scroll_queued: Rc<Cell<bool>>,
 }
 
 impl FileDropTarget {
     pub(in crate::app) fn new(
         pane_id: Uuid,
         layout: FileLayout,
+        count: usize,
         folder_hovered: Rc<Cell<bool>>,
     ) -> Self {
         Self {
             pane_id,
             layout,
+            count,
             folder_hovered,
             viewport: Rc::new(Cell::new(None)),
             visible_split: Rc::default(),
+            scroll_queued: Rc::default(),
         }
     }
 
@@ -63,6 +68,44 @@ impl FileDropTarget {
         self.viewport
             .get()
             .filter(|viewport| viewport.contains(&window.mouse_position()))
+    }
+
+    fn edge_speed(&self, window: &Window) -> Pixels {
+        let Some(viewport) = self.hovered_viewport(window) else {
+            return Pixels::ZERO;
+        };
+        // 内容无需滚动时，边缘仍供原来的拖拽分屏使用。
+        if self.layout.drag_content_height(self.count) <= viewport.size.height {
+            return Pixels::ZERO;
+        }
+        drag_speed(
+            window.mouse_position().y - viewport.top(),
+            viewport.size.height,
+        )
+    }
+
+    /// 由悬停绘制驱动下一帧，鼠标停住也能滚动，离开或松手后自动停止。
+    pub(in crate::app) fn scroll_on_hover(&self, owner: &WeakEntity<App>, window: &Window) {
+        if self.edge_speed(window) == Pixels::ZERO || self.scroll_queued.replace(true) {
+            return;
+        }
+        let target = self.clone();
+        let owner = owner.clone();
+        window.on_next_frame(move |window, cx| {
+            target.scroll_queued.set(false);
+            let speed = target.edge_speed(window);
+            if !cx.has_active_drag() || speed == Pixels::ZERO {
+                return;
+            }
+            let _ = owner.update(cx, |app, cx| {
+                if !app.pane_changes_allowed() {
+                    return;
+                }
+                app.with_pane(target.pane_id, |app| {
+                    app.scroll_dragged_files(target.layout, speed, window, cx);
+                });
+            });
+        });
     }
 
     pub(in crate::app) fn drop_internal(
@@ -274,6 +317,24 @@ fn transfer_drop_highlight(
     }
 }
 
+// 只在内容区上下边缘滚动，给矮窗格留出中间的普通投放区域。
+const SCROLL_BAND: Pixels = px(40.);
+const MIN_SPEED: f32 = 100.;
+const MAX_SPEED: f32 = 800.;
+const MAX_BAND_RATIO: f32 = 0.2;
+fn drag_speed(y: Pixels, height: Pixels) -> Pixels {
+    let band = SCROLL_BAND.min(height * MAX_BAND_RATIO);
+    if band <= Pixels::ZERO || y < Pixels::ZERO || y > height {
+        return Pixels::ZERO;
+    }
+    let distance = y.min(height - y);
+    if distance >= band {
+        return Pixels::ZERO;
+    }
+    let direction = if y < height * 0.5 { -1. } else { 1. };
+    px(direction * (MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (1. - distance / band)))
+}
+
 const SPLIT_DROP_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy)]
@@ -342,6 +403,7 @@ impl App {
             let highlight_edge = move |style, window: &Window, cx: &GuiApp| {
                 if visual_target.hovered_viewport(window).is_none()
                     || visual_target.folder_hovered.get()
+                    || visual_target.edge_speed(window) != Pixels::ZERO
                 {
                     visual_hover.set(None);
                     return style;
@@ -488,6 +550,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{TransferMode, can_transfer_paths, transfer_mode};
+
+    #[test]
+    fn drag_speed_increases_near_edges_and_stops_outside() {
+        use super::{drag_speed, px};
+        let speed = |y| drag_speed(px(y), px(400.));
+        assert!(speed(0.) < speed(25.) && speed(25.) < px(0.));
+        assert_eq!(speed(380.), -speed(20.));
+        for y in [-1., 40., 200., 360., 401.] {
+            assert_eq!(speed(y), px(0.));
+        }
+        assert_eq!(drag_speed(px(15.), px(30.)), px(0.));
+    }
 
     #[test]
     fn control_copies_and_external_drops_preserve_the_source() {

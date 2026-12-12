@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use daemon::browse::{DirectorySnapshot, FileSort, NameMatcher, SortColumn, SortDirection};
+use daemon::browse::{
+    DirectorySnapshot, FileSort, NameMatcher, SearchMatcher, SearchMode, SortColumn, SortDirection,
+};
 use gpui_kit::{Context, UniformListScrollHandle, Window};
 use settings::config::tab::Location;
 use vfs::{Directory, hidden_under};
@@ -37,11 +39,31 @@ pub(super) enum SearchUpdate {
 pub(in crate::app) struct SearchOptions {
     pub case_sensitive: bool,
     pub regex: bool,
+    pub mode: SearchMode,
 }
 
 impl SearchOptions {
+    pub(in crate::app) fn content(self) -> bool {
+        self.mode == SearchMode::Content
+    }
+    pub(in crate::app) fn toggled(mut self) -> Self {
+        self.mode = if self.content() {
+            SearchMode::FileName
+        } else {
+            SearchMode::Content
+        };
+        self
+    }
+    pub(in crate::app) fn reset_mode(&mut self) {
+        self.mode = SearchMode::FileName;
+    }
+
     fn pattern(self, input: &str) -> &str {
-        if self.regex { input } else { input.trim() }
+        if self.regex || self.content() {
+            input
+        } else {
+            input.trim()
+        }
     }
 }
 
@@ -74,7 +96,8 @@ impl App {
         let pane = &mut self.panes[self.pane_target];
         pane.search_open = true;
         pane.search.update(cx, |input, cx| {
-            if input.value().is_empty()
+            if !pane.browser.search_options.content()
+                && input.value().is_empty()
                 && let Some(path) = path
             {
                 input.set_value(path, window, cx);
@@ -96,9 +119,33 @@ impl App {
         self.pane()
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.search_directory(String::new(), cx);
+        let mut options = self.pane().browser.search_options;
+        options.reset_mode();
+        self.update_search("", options, cx);
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    pub(in crate::app) fn change_search_options(
+        &mut self,
+        options: SearchOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = self.pane().search.clone();
+        let query = search.read(cx).value();
+        // Ctrl+F 预填的是当前目录，切换内容搜索时不把它当作关键词。
+        if options.content()
+            && !self.pane().browser.search_options.content()
+            && self.location() == Some(Path::new(query.as_ref()))
+        {
+            search.update(cx, |input, cx| input.set_value("", window, cx));
+            self.update_search("", options, cx);
+        } else {
+            self.update_search(&query, options, cx);
+        }
+        self.check_path_input(false, window, cx);
+        search.update(cx, |input, cx| input.focus(window, cx));
     }
 
     pub(in crate::app) fn search_directory(&mut self, query: String, cx: &mut Context<Self>) {
@@ -112,7 +159,11 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         // 导航路径留在输入框中，目录搜索只使用关键词。
-        let input = search_term(input);
+        let input = if options.content() {
+            input
+        } else {
+            search_term(input)
+        };
         let query = options.pattern(input);
         let browser = &self.pane().browser;
         if browser.query == query && browser.search_options == options {
@@ -244,6 +295,8 @@ impl App {
             cx.notify();
             return;
         };
+        let options = browser.search_options;
+        let name_matcher = matcher.name();
         let mut provisional = HashSet::new();
         let keep_results = matches!(update, SearchUpdate::Refresh)
             && matches!(browser.state, DirectoryState::Ready(_));
@@ -257,17 +310,21 @@ impl App {
             browser.filter_task = None;
             browser.stop_child_counts();
         } else {
-            let entries = browser.search_base.as_ref().map_or_else(Vec::new, |base| {
-                base.snapshot
-                    .directory
-                    .entries
-                    .iter()
-                    .take(IMMEDIATE_SEARCH_LIMIT)
-                    .filter(|entry| browser.show_hidden || !entry.is_hidden())
-                    .filter(|entry| matcher.matches(&entry.name))
-                    .cloned()
-                    .collect()
-            });
+            let entries = browser
+                .search_base
+                .as_ref()
+                .filter(|_| !options.content())
+                .map_or_else(Vec::new, |base| {
+                    base.snapshot
+                        .directory
+                        .entries
+                        .iter()
+                        .take(IMMEDIATE_SEARCH_LIMIT)
+                        .filter(|entry| browser.show_hidden || !entry.is_hidden())
+                        .filter(|entry| name_matcher.matches(&entry.name))
+                        .cloned()
+                        .collect()
+                });
             provisional.extend(entries.iter().map(|entry| entry.path.clone()));
             browser.reset_entries();
             browser.selection = Selection::default();
@@ -291,20 +348,15 @@ impl App {
             let (send, batches) = async_channel::bounded(2);
             let work = executor.spawn(async move {
                 let mut replacement = keep_results.then(empty_snapshot);
-                daemon::browse::search_directory(
-                    &root,
-                    &matcher,
-                    show_hidden,
-                    &read_cancelled,
-                    |batch| {
-                        if let Some(snapshot) = &mut replacement {
-                            snapshot.append(batch);
-                            true
-                        } else {
-                            send.send_blocking(batch).is_ok()
-                        }
-                    },
-                )?;
+                let publish = |batch| {
+                    if let Some(snapshot) = &mut replacement {
+                        snapshot.append(batch);
+                        true
+                    } else {
+                        send.send_blocking(batch).is_ok()
+                    }
+                };
+                matcher.search(&root, show_hidden, &read_cancelled, publish)?;
                 Ok::<_, std::io::Error>(replacement)
             });
             while let Ok(batch) = batches.recv().await {
@@ -433,8 +485,12 @@ impl Browser {
         self.selection_revision += 1;
         self.search_options = options;
         options.pattern(input).clone_into(&mut self.query);
-        self.matcher = NameMatcher::new(&self.query, options.case_sensitive, options.regex)
-            .map_err(|error| error.to_string());
+        self.matcher = SearchMatcher::new(
+            options.mode,
+            &self.query,
+            options.case_sensitive,
+            options.regex,
+        );
     }
 
     pub(in crate::app) fn search_error(&self) -> Option<&str> {

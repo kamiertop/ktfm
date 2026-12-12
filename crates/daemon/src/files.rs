@@ -89,6 +89,7 @@ pub fn transfer(
 pub(crate) struct TransferProgress<'a> {
     control: &'a JobControl,
     offset: u64,
+    pub(crate) estimate: Option<TransferEstimate>,
 }
 
 impl<'a> TransferProgress<'a> {
@@ -101,6 +102,7 @@ impl<'a> TransferProgress<'a> {
     pub(crate) fn new(control: &'a JobControl, index: usize) -> Self {
         Self {
             control,
+            estimate: None,
             offset: (index as u64).saturating_mul(Self::UNITS_PER_ITEM),
         }
     }
@@ -231,6 +233,15 @@ fn copy_payload(
     progress: TransferProgress<'_>,
     mut before_publish: impl FnMut(&Path),
 ) -> io::Result<OsString> {
+    let estimate = match progress.estimate {
+        Some(estimate) => estimate,
+        None => progress
+            .control
+            .estimating(|| estimate_copy(source, progress.control))?,
+    };
+    let size = estimate.logical_bytes;
+    #[cfg(target_os = "linux")]
+    vfs::check_space(directory, estimate.allocated_bytes)?;
     // 复制到临时目录，成功后再发布，失败不会留下半份目标文件。
     let staging = tempfile::Builder::new()
         .prefix(".ktfm-copy-")
@@ -238,11 +249,6 @@ fn copy_payload(
     let staged = staging.path().join(name);
     let mut command = Command::new("cp");
     command.args(["-a", "-T", "--"]).arg(source).arg(&staged);
-    let size = if metadata.is_file() {
-        metadata.len()
-    } else {
-        0
-    };
     run_copy_process(&mut command, progress, size)?;
     before_publish(&staged);
     progress.check_cancelled()?;
@@ -265,32 +271,74 @@ fn copy_payload(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn snapshot_move_source(
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct TransferEstimate {
+    logical_bytes: u64,
+    pub(crate) allocated_bytes: u64,
+    files: u64,
+    directories: u64,
+}
+
+pub(crate) fn estimate_copy(root: &Path, control: &JobControl) -> io::Result<TransferEstimate> {
+    scan_source(root, || control.is_cancelled(), |_| Ok(()))
+}
+
+// 同一次 cp -a 保留硬链接；不同源项目分别启动 cp，各自计算空间。
+fn scan_source(
     root: &Path,
     cancelled: impl Fn() -> bool,
-) -> io::Result<(std::collections::HashMap<PathBuf, vfs::FileIdentity>, u64)> {
+    mut visit: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<TransferEstimate> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt as _;
+    #[cfg(unix)]
+    let mut links = std::collections::HashSet::new();
     let mut pending = vec![root.to_owned()];
-    let mut entries = std::collections::HashMap::new();
-    let mut total = 0u64;
+    let mut estimate = TransferEstimate::default();
     while let Some(path) = pending.pop() {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let metadata = path.symlink_metadata()?;
+        visit(&path)?;
         if metadata.is_dir() {
+            estimate.directories += 1;
             for child in fs::read_dir(&path)? {
                 if cancelled() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 pending.push(child?.path());
             }
-        } else if metadata.is_file() {
-            total = total.saturating_add(metadata.len());
+        } else {
+            estimate.files += 1;
+            estimate.logical_bytes = estimate.logical_bytes.saturating_add(metadata.len());
+            #[cfg(unix)]
+            if metadata.nlink() > 1 && !links.insert((metadata.dev(), metadata.ino())) {
+                continue;
+            }
         }
-        let identity = vfs::FileIdentity::read(&path)?;
-        entries.insert(path, identity);
+        #[cfg(unix)]
+        let bytes = metadata.blocks().saturating_mul(512);
+        #[cfg(not(unix))]
+        let bytes = metadata.len();
+        estimate.allocated_bytes = estimate.allocated_bytes.saturating_add(bytes);
     }
+    Ok(estimate)
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_move_source(
+    root: &Path,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<(
+    std::collections::HashMap<PathBuf, vfs::FileIdentity>,
+    TransferEstimate,
+)> {
+    let mut entries = std::collections::HashMap::new();
+    let total = scan_source(root, cancelled, |path| {
+        entries.insert(path.to_owned(), vfs::FileIdentity::read(path)?);
+        Ok(())
+    })?;
     Ok((entries, total))
 }
 
@@ -311,8 +359,12 @@ fn move_by_copying(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let (original, size) = snapshot_move_source(&source, || progress.control.is_cancelled())?;
+    let (original, estimate) = progress
+        .control
+        .estimating(|| snapshot_move_source(&source, || progress.control.is_cancelled()))?;
+    let size = estimate.logical_bytes;
     progress.check_cancelled()?;
+    vfs::check_space(destination, estimate.allocated_bytes)?;
     let destination = OutputDirectory::open(destination)?;
     let staging = destination.temporary(".ktfm-move-")?;
     let staged = staging.path().join("output");
@@ -663,6 +715,37 @@ mod tests {
         transfer(&source, &dest, TransferMode::Move, true)?;
         assert!(source.symlink_metadata().is_err());
         assert_eq!(fs::read_link(dest.join("link"))?, Path::new("missing"));
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod estimate_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt as _;
+    #[test]
+    fn sparse_hard_links_and_cancellation() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("sparse");
+        fs::write(&file, b"test")?;
+        fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_len(1 << 30)?;
+        fs::hard_link(&file, dir.path().join("alias"))?;
+        let control = JobControl::default();
+        let estimate = estimate_copy(dir.path(), &control)?;
+        assert_eq!((estimate.files, estimate.directories), (2, 1));
+        assert_eq!(estimate.logical_bytes, 2 << 30);
+        assert_eq!(
+            estimate.allocated_bytes,
+            (dir.path().metadata()?.blocks() + file.metadata()?.blocks()) * 512
+        );
+        control.cancel();
+        assert_eq!(
+            estimate_copy(dir.path(), &control).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
         Ok(())
     }
 }

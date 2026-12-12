@@ -10,6 +10,7 @@ pub mod mount;
 pub mod opener;
 #[cfg(target_os = "linux")]
 pub mod preview;
+pub mod scripts;
 #[cfg(target_os = "linux")]
 pub mod thumbnail_cache;
 pub mod trash;

@@ -13,6 +13,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
 };
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, FocusableExt as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -34,13 +35,14 @@ use super::file_operations::{FileClipboard, clipboard_marker};
 use super::io_queue::IoQueue;
 use super::menu::file_menu_trigger;
 use super::panes::folder_drop_feedback;
+use super::tags::tag_color;
 use crate::components::{icon_button, truncated_text};
 use crate::model::entry_appearance;
 use crate::style::file_selection_color;
 
 pub(super) const HEADER_HEIGHT: Pixels = px(34.);
 // 表格底部的空白高度，方便取消选中、右键操作
-const LIST_BOTTOM_SPACE: Pixels = px(24.);
+pub(super) const LIST_BOTTOM_SPACE: Pixels = px(24.);
 pub(super) const RIGHT_CLICK_WIDTH: Pixels = px(24.);
 pub(super) const SCROLLBAR_WIDTH: Pixels = px(12.);
 const SIZE_COLUMN_WIDTH: Pixels = px(92.);
@@ -50,6 +52,7 @@ const TABLE_END_PADDING: Pixels = px(12.);
 
 fn column_label(column: FileColumn) -> &'static str {
     match column {
+        FileColumn::Tags => "标签",
         FileColumn::Name => "名称",
         FileColumn::Size => "大小",
         FileColumn::Kind => "类型",
@@ -72,14 +75,16 @@ fn column_key_and_width(column: FileColumn) -> (&'static str, Pixels) {
         FileColumn::Created => ("created", MODIFIED_COLUMN_WIDTH),
         FileColumn::Accessed => ("accessed", MODIFIED_COLUMN_WIDTH),
         FileColumn::Location => ("location", px(200.)),
+        FileColumn::Tags => ("tags", px(152.)),
         FileColumn::Owner => ("owner", px(114.)),
         FileColumn::Group => ("group", px(114.)),
         FileColumn::Permissions => ("permissions", px(124.)),
     }
 }
 
-fn sort_column(column: FileColumn) -> SortColumn {
-    match column {
+fn sort_column(column: FileColumn) -> Option<SortColumn> {
+    Some(match column {
+        FileColumn::Tags => return None,
         FileColumn::Name => SortColumn::Name,
         FileColumn::Size => SortColumn::Size,
         FileColumn::Kind => SortColumn::Kind,
@@ -90,14 +95,14 @@ fn sort_column(column: FileColumn) -> SortColumn {
         FileColumn::Owner => SortColumn::Owner,
         FileColumn::Group => SortColumn::Group,
         FileColumn::Permissions => SortColumn::Permissions,
-    }
+    })
 }
 
 fn column_definition(setting: FileColumnSetting, width: Pixels, sort: FileSort) -> Column {
     let (key, _) = column_key_and_width(setting.column);
     let direction = sort
         .selection()
-        .filter(|(column, _)| *column == sort_column(setting.column))
+        .filter(|(column, _)| Some(*column) == sort_column(setting.column))
         .map_or(ColumnSort::Default, |(_, direction)| match direction {
             SortDirection::Ascending => ColumnSort::Ascending,
             SortDirection::Descending => ColumnSort::Descending,
@@ -106,7 +111,9 @@ fn column_definition(setting: FileColumnSetting, width: Pixels, sort: FileSort) 
         .width(width)
         .min_width(px(FileColumn::MIN_WIDTH))
         .max_width(px(FileColumn::MAX_WIDTH))
-        .sort(direction)
+        .when(setting.column != FileColumn::Tags, |col| {
+            col.sort(direction)
+        })
 }
 
 fn column_text(
@@ -114,8 +121,15 @@ fn column_text(
     entry: &Entry,
     child_count: Option<u64>,
     time_format: FileDateFormat,
+    tags: &settings::tag::Tag,
 ) -> SharedString {
     match column {
+        FileColumn::Tags => tags
+            .for_path(&entry.path)
+            .map(|tag| tag.name.as_str())
+            .collect::<Vec<_>>()
+            .join("  ")
+            .into(),
         FileColumn::Name => entry.name.to_string_lossy().into_owned().into(),
         FileColumn::Size if entry.kind == EntryKind::Directory => {
             child_count.map_or_else(|| "—".into(), |count| format!("{count} 个项目").into())
@@ -291,7 +305,9 @@ impl TableDelegate for FileTableDelegate {
     ) {
         let owner = self.owner.clone();
         let pane_id = self.pane_id;
-        let column = sort_column(self.columns[column].column);
+        let Some(column) = sort_column(self.columns[column].column) else {
+            return;
+        };
         let sort = match direction {
             ColumnSort::Default => FileSort::default(),
             ColumnSort::Ascending => FileSort::new(column, SortDirection::Ascending),
@@ -315,7 +331,7 @@ impl TableDelegate for FileTableDelegate {
         let sorted = self
             .sort
             .selection()
-            .is_some_and(|(active, _)| active == sort_column(column));
+            .is_some_and(|(active, _)| Some(active) == sort_column(column));
         let theme = cx.theme();
         div()
             .min_w_0()
@@ -414,17 +430,71 @@ impl TableDelegate for FileTableDelegate {
         let Some((index, entry)) = self.row(&owner, row, cx) else {
             return div().into_any_element();
         };
-        let column = self.columns[column].column;
+        let setting = self.columns[column];
+        let column = setting.column;
         let count = self
             .browser(&owner, cx)
             .and_then(|browser| browser.child_count(index));
-        let text = column_text(column, entry, count, self.time_format);
+        let tags = owner.read(cx).tags(cx);
         let clipboard_mode = cx.global::<FileClipboard>().mode_for_path(&entry.path);
         let cut = clipboard_mode == Some(TransferMode::Move);
         let path = entry.path.clone();
         let kind = entry.kind;
         // 占满单元格的内容区，让图标和文字共用行的垂直中心。
         let cell = h_flex().size_full().items_center().min_w_0();
+        if column == FileColumn::Tags {
+            let matched: Vec<_> = tags.for_path(&path).collect();
+            if matched.is_empty() {
+                return cell.into_any_element();
+            }
+            let width = self.column_width(setting).as_f32();
+            let mut capacity = 1;
+            let mut remaining = width - 56.;
+            while capacity < matched.len() && remaining >= 56. {
+                if capacity + 1 < matched.len() && remaining < 88. {
+                    break;
+                }
+                capacity += 1;
+                remaining -= 56.;
+            }
+            let hidden = matched.len().saturating_sub(capacity);
+            let names = matched
+                .iter()
+                .map(|tag| tag.name.as_str())
+                .collect::<Vec<_>>()
+                .join("  ");
+            let theme = cx.theme();
+            return cell
+                .id(("file-tags", row))
+                .gap_1()
+                .overflow_hidden()
+                .when(cut, |cell| cell.opacity(PENDING_CUT_OPACITY))
+                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
+                .children(matched.into_iter().take(capacity).map(|tag| {
+                    let color = tag.color.map_or(theme.muted_foreground, tag_color);
+                    h_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded_full()
+                        .bg(color.opacity(0.15))
+                        .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(color))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(tag.name.clone()),
+                        )
+                }))
+                .when(hidden > 0, |row| {
+                    row.child(div().flex_shrink_0().text_xs().child(format!("+{hidden}")))
+                })
+                .into_any_element();
+        }
+        let text = column_text(column, entry, count, self.time_format, tags);
         if matches!(column, FileColumn::Name) {
             let icon = entry_icon_fallback(entry);
             let source = self.show_source.then(|| entry_source(entry)).flatten();
@@ -486,6 +556,7 @@ impl TableDelegate for FileTableDelegate {
             entry,
             self.browser(&owner, cx)?.child_count(index),
             self.time_format,
+            owner.read(cx).tags(cx),
         ))
     }
 
@@ -594,7 +665,6 @@ pub(super) fn file_columns_controls(cx: &mut Context<PopoverState>) -> impl Into
     let last = settings.len().saturating_sub(1);
     v_flex()
         .min_w(px(230.))
-        .pr_5()
         .gap_1()
         .children(settings.iter().enumerate().map(|(index, setting)| {
             let column = setting.column;

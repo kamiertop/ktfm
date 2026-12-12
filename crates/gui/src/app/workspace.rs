@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex};
@@ -6,11 +7,104 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AppContext, Context, Entity, Global};
 use settings::config::bookmark::Bookmarks;
 use settings::config::tab::Session;
-use settings::config::workspace::Workspace;
+use settings::config::view::RecentConfig;
+use settings::config::workspace::{RecentEntry, SavedPath, Workspace};
 
 use vfs::DirectoryWatch;
 
 use super::App;
+use super::preferences::ActivePreferences;
+
+#[derive(Default)]
+pub(super) struct RecentPanel {
+    pub open: bool,
+    pub request: u64,
+}
+pub(super) struct Recent {
+    pub items: Vec<RecentEntry>,
+    config: RecentConfig,
+}
+impl Global for Recent {}
+impl Recent {
+    pub fn new(mut items: Vec<RecentEntry>, config: RecentConfig) -> Self {
+        items.truncate(config.capacity());
+        Self { items, config }
+    }
+}
+
+// 只在持有工作区锁时把增量合并到最新记录，避免其他实例的清空操作被旧快照覆盖。
+enum RecentEdit {
+    Visit(RecentEntry, usize),
+    Trim(usize),
+    Clear,
+}
+impl RecentEdit {
+    fn apply(&self, items: &mut Vec<RecentEntry>) {
+        match self {
+            Self::Visit(item, limit) => {
+                items.retain(|old| old.path() != item.path());
+                items.insert(0, item.clone());
+                items.truncate(*limit);
+            }
+            Self::Trim(limit) => items.truncate(*limit),
+            Self::Clear => items.clear(),
+        }
+    }
+}
+impl App {
+    pub(super) fn sync_recent_config(&mut self, cx: &mut Context<Self>) {
+        let config = cx.global::<ActivePreferences>().0.view.recent;
+        if !config.enabled {
+            self.recent_panel.open = false;
+            self.recent_panel.request += 1;
+        }
+        let old = cx.global::<Recent>().config;
+        if config == old {
+            return;
+        }
+        cx.global_mut::<Recent>().config = config;
+        if old.enabled && !config.enabled {
+            Self::clear_recent(cx);
+        } else if config.enabled && old.capacity() != config.capacity() {
+            Self::edit_recent(RecentEdit::Trim(config.capacity()), cx);
+        }
+    }
+
+    pub(super) fn remember_recent(path: PathBuf, directory: bool, cx: &mut Context<Self>) {
+        let config = cx.global::<ActivePreferences>().0.view.recent;
+        if config.enabled {
+            Self::edit_recent(
+                RecentEdit::Visit(
+                    RecentEntry::Known {
+                        path: SavedPath(path),
+                        directory,
+                    },
+                    config.capacity(),
+                ),
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn clear_recent(cx: &mut Context<Self>) {
+        Self::edit_recent(RecentEdit::Clear, cx);
+    }
+
+    fn edit_recent(edit: RecentEdit, cx: &mut Context<Self>) {
+        edit.apply(&mut cx.global_mut::<Recent>().items);
+        let writer = cx.global::<WorkspaceWriter>().clone();
+        let mut queue = writer.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
+        if matches!(edit, RecentEdit::Clear) {
+            queue.recent.clear();
+        }
+        queue.recent.push(edit);
+        let start = !std::mem::replace(&mut queue.running, true);
+        drop(queue);
+        if start {
+            writer.start(cx);
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct WorkspaceWriter(Arc<Writer>);
@@ -28,6 +122,7 @@ struct Writer {
 #[derive(Default)]
 struct Queue {
     pending: Option<Session>,
+    recent: Vec<RecentEdit>,
     running: bool,
     write_after: Option<Instant>,
     error: Option<String>,
@@ -117,6 +212,10 @@ impl WorkspaceWriter {
         if !self.enqueue_session(session) {
             return;
         }
+        self.start(cx);
+    }
+
+    fn start(&self, cx: &mut Context<App>) {
         let writer = self.clone();
         let save = cx.background_spawn(async move { writer.drain() });
         cx.spawn(async move |view, cx| {
@@ -160,7 +259,7 @@ impl WorkspaceWriter {
     fn drain(&self) -> bool {
         let mut status_changed = false;
         loop {
-            let session = {
+            let (session, recent) = {
                 let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
                 // 连续切换期间合并快照，应用退出时则直接提交最后一次保存。
                 while let Some(delay) = queue
@@ -175,17 +274,24 @@ impl WorkspaceWriter {
                         .0;
                 }
                 queue.write_after = None;
-                let Some(session) = queue.pending.take() else {
+                if queue.pending.is_none() && queue.recent.is_empty() {
                     queue.running = false;
                     self.0.idle.notify_all();
                     return status_changed;
-                };
-                session
+                }
+                (queue.pending.take(), std::mem::take(&mut queue.recent))
             };
             tracing::debug!(target: "ktfm_perf", "写入标签页会话");
-            let error = Workspace::update(move |workspace| workspace.session = session)
-                .err()
-                .map(|error| format!("保存标签页会话失败：{error}"));
+            let error = Workspace::update(move |workspace| {
+                if let Some(session) = session {
+                    workspace.session = session;
+                }
+                for edit in recent {
+                    edit.apply(&mut workspace.recent);
+                }
+            })
+            .err()
+            .map(|error| format!("保存工作区失败：{error}"));
             if let Some(error) = &error {
                 tracing::error!("{error}");
             }
@@ -200,6 +306,23 @@ impl WorkspaceWriter {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn recency_is_unique_and_bounded() {
+        let mut entries = Vec::new();
+        let visit =
+            |n: usize| RecentEdit::Visit(RecentEntry::Legacy(SavedPath(n.to_string().into())), 20);
+        for n in 0..23 {
+            visit(n).apply(&mut entries);
+        }
+        visit(7).apply(&mut entries);
+        assert_eq!(entries.len(), 20);
+        assert_eq!(entries[0].path(), PathBuf::from("7"));
+        assert_eq!(entries[1].path(), PathBuf::from("22"));
+        RecentEdit::Clear.apply(&mut entries);
+        visit(1).apply(&mut entries);
+        assert_eq!(entries.len(), 1);
+    }
 
     #[test]
     fn pending_session_replaces_older_snapshots_without_starting_another_writer() {

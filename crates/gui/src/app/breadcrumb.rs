@@ -61,7 +61,8 @@ impl App {
         let field_border = toolbar_border_color(cx.theme());
         let field = if searching {
             let (scope, _) = self.location_appearance(self.current_location(), cx);
-            let path_input = is_navigation_path(&self.pane().search.read(cx).value());
+            let path_input = !self.pane().browser.search_options.content()
+                && is_navigation_path(&self.pane().search.read(cx).value());
             let input = h_flex()
                 .flex_1()
                 .min_w_0()
@@ -329,9 +330,11 @@ impl App {
     fn search_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let browser = &self.pane().browser;
         let options = browser.search_options;
+        let dark = cx.theme().mode.is_dark();
         let button = |id, label, title, enabled, next| {
             Button::new(id)
                 .ghost()
+                .when(dark && enabled, ButtonVariants::primary)
                 .compact()
                 .xsmall()
                 .label(label)
@@ -340,10 +343,7 @@ impl App {
                 .selected(enabled)
                 .toggled(enabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let search = this.pane().search.clone();
-                    let query = search.read(cx).value();
-                    this.update_search(&query, next, cx);
-                    search.update(cx, |input, cx| input.focus(window, cx));
+                    this.change_search_options(next, window, cx);
                 }))
         };
         let error = browser.search_error().map(|error| {
@@ -367,6 +367,15 @@ impl App {
                         .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
                         .child(div().px_1().text_color(cx.theme().danger).child("!")),
                 )
+            })
+            .when(self.location().is_some(), |bar| {
+                bar.child(button(
+                    "search-ripgrep",
+                    "rg",
+                    "搜索文件内容 (Tab)",
+                    options.content(),
+                    options.toggled(),
+                ))
             })
             .child(button(
                 "search-case-sensitive",
