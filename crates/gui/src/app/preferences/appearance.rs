@@ -1,4 +1,3 @@
-use gpui_kit::base::Disableable as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{IndexPath, v_flex};
 use gpui_kit::prelude::*;
@@ -276,12 +275,12 @@ impl Preferences {
                 div().w(control_width).min_w_0().child(
                     Select::new(picker)
                         .accessibility_label(label)
-                        .search_placeholder("搜索字体")
-                        .disabled(self.busy()),
+                        .search_placeholder("搜索字体"),
                 ),
             )
         };
         v_flex()
+            .relative()
             .gap_4()
             .child(preference_row(
                 "主题",
@@ -294,11 +293,11 @@ impl Preferences {
                     ]
                     .into_iter()
                     .map(|(theme, label)| {
-                        preference_choice(label, label, self.draft.theme == theme, cx)
-                            .disabled(self.busy())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        preference_choice(label, label, self.draft.theme == theme, cx).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.change(window, cx, |draft| draft.theme = theme);
-                            }))
+                            }),
+                        )
                     }),
                 ),
             ))
@@ -307,11 +306,13 @@ impl Preferences {
             .child(preference_row(
                 "界面字号",
                 div().w(control_width).min_w_0().child(
-                    Select::new(&self.font_controls.text_size)
-                        .accessibility_label("界面字号")
-                        .disabled(self.busy()),
+                    Select::new(&self.font_controls.text_size).accessibility_label("界面字号"),
                 ),
             ))
+            // 保存时只拦截点击，避免切换主题时字体控件短暂变灰。
+            .when(self.busy(), |page| {
+                page.child(div().absolute().inset_0().occlude())
+            })
     }
 }
 
