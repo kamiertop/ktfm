@@ -201,9 +201,6 @@ impl PreferenceValues {
         if self.view.recent.enabled != baseline.view.recent.enabled {
             config.view.recent.enabled = self.view.recent.enabled;
         }
-        if self.view.show_hidden_files != baseline.view.show_hidden_files {
-            config.view.show_hidden_files = self.view.show_hidden_files;
-        }
         if self.view.remember_tab_state != baseline.view.remember_tab_state {
             config.view.remember_tab_state = self.view.remember_tab_state;
         }
@@ -518,7 +515,6 @@ impl Preferences {
         let scripts_changed = draft.custom_actions != baseline.custom_actions;
         let submitted_menus = draft.context_menus.clone();
         let update_mode = draft.view.view_mode != baseline.view.view_mode;
-        let update_hidden = draft.view.show_hidden_files != baseline.view.show_hidden_files;
         self.saving = true;
         IoQueue::submit(
             cx,
@@ -573,9 +569,6 @@ impl Preferences {
                         let _ = owner.update(cx, |owner, cx| {
                             if update_mode {
                                 owner.set_view_mode(saved.view.view_mode, cx);
-                            }
-                            if update_hidden {
-                                owner.set_show_hidden_files(saved.view.show_hidden_files, cx);
                             }
                         });
                         Ok(saved)
@@ -696,13 +689,6 @@ impl Preferences {
                                 }))
                         }),
                 ),
-            ))
-            .child(self.view_switch(
-                "hidden-files",
-                "显示隐藏文件",
-                self.draft.view.show_hidden_files,
-                |view, checked| view.show_hidden_files = checked,
-                cx,
             ))
             .child(self.view_switch(
                 "remember-recent",
@@ -1218,7 +1204,7 @@ mod tests {
         let mut baseline = PreferenceValues::from(&AppConfig::default());
         baseline.blank_double_click = BlankDoubleClickAction::GoUp;
         let mut draft = baseline.clone();
-        draft.view.show_hidden_files = true;
+        draft.view.recent.enabled = true;
         let mut latest = AppConfig::default();
         latest.general.theme = ThemePreference::Dark;
         latest.general.startup_behavior = StartupBehavior::OpenSpecifiedDir("/tmp".into());
@@ -1237,7 +1223,7 @@ mod tests {
             StartupBehavior::OpenSpecifiedDir("/tmp".into())
         );
         assert_eq!(latest.view.view_mode, ViewMode::Grid);
-        assert!(latest.view.show_hidden_files);
+        assert!(latest.view.recent.enabled);
         assert!(!latest.operations.duplicate_on_same_directory_paste);
         assert_eq!(
             latest.actions.blank_double_click,

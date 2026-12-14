@@ -16,7 +16,7 @@ use vfs::{DirectoryChanges, DirectoryWatch};
 use super::RECENT_ENTRY_LIMIT;
 use super::{
     App, CachedDirectoryView, CachedWatch, DirectoryState, DirectoryWatchTask, FilterPhase,
-    ReadTask, RecentDirectory, SearchOptions, SnapshotCoverage, WatchStatus, search,
+    ReadTask, RecentDirectory, SearchOptions, SnapshotCoverage, SortScope, WatchStatus, search,
 };
 use crate::app::tabs::BrowserTab;
 
@@ -81,7 +81,6 @@ impl App {
     pub(in crate::app) fn load_directory(&mut self, _window: &Window, cx: &mut Context<Self>) {
         self.thumbnails.release_tab(self.pane().active_tab_id());
         let source = self.read_source(cx);
-        let sorting_trash_root = matches!(source, Some(ReadSource::Trash));
         let tag_pending = matches!(source, Some(ReadSource::MissingTag))
             .then(|| self.tag_state.read(cx))
             .filter(|state| state.loaded_tags().is_none())
@@ -90,10 +89,11 @@ impl App {
                 None => DirectoryState::Loading { show_message: true },
             });
         let browser = &mut self.panes[self.pane_target].browser;
-        if browser.sorting_trash_root != sorting_trash_root {
-            std::mem::swap(&mut browser.sort, &mut browser.trash_sort);
-            browser.sorting_trash_root = sorting_trash_root;
-        }
+        browser.switch_sort_scope(match source {
+            Some(ReadSource::Recent(_)) => SortScope::Recent,
+            Some(ReadSource::Trash) => SortScope::Trash,
+            _ => SortScope::Directory,
+        });
         browser.reset_entries();
         browser.search_base = None;
         browser.search_origin = browser
@@ -410,6 +410,13 @@ impl App {
     fn read_source(&self, cx: &Context<Self>) -> Option<ReadSource> {
         self.current_location().map(|location| match location {
             Location::Directory { path } => ReadSource::Directory(path.0.clone()),
+            Location::Recent => ReadSource::Recent(
+                cx.global::<crate::app::workspace::Recent>()
+                    .items
+                    .iter()
+                    .map(|item| item.path().to_owned())
+                    .collect(),
+            ),
             Location::Trash => ReadSource::Trash,
             Location::TrashFolder { root, relative, .. } => ReadSource::TrashFolder {
                 root: root.0.clone(),

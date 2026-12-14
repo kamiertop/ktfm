@@ -8,6 +8,7 @@ use daemon::files::TransferMode;
 use daemon::job::FileJob;
 use gpui_kit::prelude::*;
 use gpui_kit::{Action, PathPromptOptions, Result, Window};
+use settings::config::tab::Location;
 use vfs::EntryKind;
 
 use super::App;
@@ -193,6 +194,13 @@ impl App {
             }
         }
         window.focus(&self.focus, cx);
+        // 最近访问中的删除操作仅移除记录，失效路径也可清理。
+        if self.current_location() == Some(&Location::Recent)
+            && matches!(action, FileAction::Trash | FileAction::DeletePermanently)
+        {
+            self.remove_selected_recent(cx);
+            return;
+        }
         if self.in_trash() && matches!(action, FileAction::CopyTrashTo | FileAction::MoveTrashTo) {
             let mode = if action == FileAction::CopyTrashTo {
                 TransferMode::Copy

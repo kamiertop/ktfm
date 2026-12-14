@@ -35,6 +35,7 @@ impl DirectorySnapshot {
         let is_cancelled = || cancelled.load(Relaxed);
         let directory = match source {
             ReadSource::Directory(path) => vfs::read_directory(&path, is_cancelled)?,
+            ReadSource::Recent(paths) => vfs::read_ordered_references(paths, is_cancelled)?,
             ReadSource::Tag(paths) => vfs::read_references(paths, is_cancelled)?,
             ReadSource::Trash => read_trash(is_cancelled)?,
             ReadSource::TrashFolder { root, relative } => {
@@ -114,6 +115,7 @@ impl DirectorySnapshot {
 /// 目录快照的读取来源，包括已失效的标签。
 pub enum ReadSource {
     Directory(PathBuf),
+    Recent(Vec<PathBuf>),
     Tag(Vec<PathBuf>),
     MissingTag,
     Trash,

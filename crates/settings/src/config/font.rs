@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TEXT_SIZE: u16 = 16;
-pub const TEXT_SIZES: [u16; 6] = [12, 13, 14, 15, 16, 18];
+pub const TEXT_SIZE_RANGE: std::ops::RangeInclusive<u16> = 12..=20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,13 +26,11 @@ impl Default for FontConfig {
 }
 
 impl FontConfig {
-    /// 手动编辑配置时，将字号收敛到最近的可选档位。
+    /// 手动编辑配置时，将字号收敛到可选范围内。
     #[must_use]
     pub fn resolved_text_size(&self) -> u16 {
-        TEXT_SIZES
-            .into_iter()
-            .min_by_key(|size| size.abs_diff(self.text_size))
-            .unwrap_or(DEFAULT_TEXT_SIZE)
+        self.text_size
+            .clamp(*TEXT_SIZE_RANGE.start(), *TEXT_SIZE_RANGE.end())
     }
 }
 
@@ -52,7 +50,17 @@ mod tests {
         )?;
         assert_eq!(config.fonts.interface, "Adwaita Sans");
         assert_eq!(config.fonts.monospace, "Adwaita Mono");
-        assert_eq!(config.fonts.resolved_text_size(), 18);
+        assert_eq!(config.fonts.resolved_text_size(), 20);
+        for size in 12..=20 {
+            assert_eq!(
+                FontConfig {
+                    text_size: size,
+                    ..FontConfig::default()
+                }
+                .resolved_text_size(),
+                size
+            );
+        }
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ mod local;
 pub use local::{
     Directory, DirectoryStats, Entry, EntryKind, EntryOrigin, FileIdentity, PathEntryReader,
     directory_stats, entry_size, read_child_count, read_directory, read_directory_progressively,
-    read_references, update_directory,
+    read_ordered_references, read_references, update_directory,
 };
 
 mod watch;

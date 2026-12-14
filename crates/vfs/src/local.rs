@@ -221,6 +221,22 @@ fn sort_directory_entries(entries: &mut [Entry]) {
 
 /// 读取标签引用，并保留暂时不可访问的路径供用户管理。
 pub fn read_references(paths: Vec<PathBuf>, cancelled: impl Fn() -> bool) -> io::Result<Directory> {
+    let mut directory = read_ordered_references(paths, cancelled)?;
+    directory.entries.sort_unstable_by(|a, b| {
+        (a.kind != EntryKind::Directory, &a.name, &a.path).cmp(&(
+            b.kind != EntryKind::Directory,
+            &b.name,
+            &b.path,
+        ))
+    });
+    Ok(directory)
+}
+
+/// 按传入顺序读取引用，保留最近访问记录的先后次序。
+pub fn read_ordered_references(
+    paths: Vec<PathBuf>,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Directory> {
     let mut entries = Vec::with_capacity(paths.len());
     let mut read_errors = 0;
     let mut reader = PathEntryReader::default();
@@ -232,13 +248,6 @@ pub fn read_references(paths: Vec<PathBuf>, cancelled: impl Fn() -> bool) -> io:
         read_errors += usize::from(entry.kind == EntryKind::Missing);
         entries.push(entry);
     }
-    entries.sort_unstable_by(|a, b| {
-        (a.kind != EntryKind::Directory, &a.name, &a.path).cmp(&(
-            b.kind != EntryKind::Directory,
-            &b.name,
-            &b.path,
-        ))
-    });
     Ok(Directory {
         entries,
         read_errors,
@@ -452,6 +461,18 @@ mod tests {
             fs::write(&first, "")?;
             fs::write(&second, "")?;
             let missing = root.join("z-missing");
+            let ordered = read_ordered_references(
+                vec![missing.clone(), second.clone(), first.clone()],
+                || false,
+            )?;
+            assert_eq!(
+                ordered
+                    .entries
+                    .iter()
+                    .map(|entry| &entry.path)
+                    .collect::<Vec<_>>(),
+                [&missing, &second, &first]
+            );
             let directory =
                 read_references(vec![missing.clone(), second.clone(), first.clone()], || {
                     false

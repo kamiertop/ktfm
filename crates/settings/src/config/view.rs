@@ -15,8 +15,6 @@ pub struct ViewConfig {
     pub view_mode: ViewMode,
     #[serde(flatten)]
     pub recent: RecentConfig,
-    /// 是否显示隐藏文件，默认为 false
-    pub show_hidden_files: bool,
     /// 切换标签页时保留搜索、选区和滚动位置。
     pub remember_tab_state: bool,
     /// 文件列表时间列共用的日期显示方式。
@@ -30,7 +28,6 @@ impl Default for ViewConfig {
         Self {
             view_mode: ViewMode::default(),
             recent: RecentConfig::default(),
-            show_hidden_files: false,
             remember_tab_state: true,
             file_date_format: FileDateFormat::default(),
             use_gnome_thumbnail_factory: true,

@@ -454,7 +454,7 @@ mod tests {
         let config = AppConfig::load_from(&dir).unwrap();
 
         assert!(matches!(config.view.view_mode, view::ViewMode::List));
-        assert!(!config.view.show_hidden_files, "未配置时应为默认值");
+        assert!(config.view.remember_tab_state, "未配置时应为默认值");
         assert!(dir.join(CONFIG_FILE_NAME).exists(), "应顺带落一份默认配置");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -464,13 +464,13 @@ mod tests {
         let dir = temp_dir("load2");
         fs::write(
             dir.join(CONFIG_FILE_NAME),
-            "[view]\nshow_hidden_files = true\n",
+            "[view]\nshow_hidden_files = true\nremember_tab_state = false\n",
         )
         .unwrap();
 
         let config = AppConfig::load_from(&dir).unwrap();
 
-        assert!(config.view.show_hidden_files, "应读到用户配置的值");
+        assert!(!config.view.remember_tab_state, "应读到用户配置的值");
         assert_eq!(config.general.theme, general::ThemePreference::System);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -494,12 +494,12 @@ mod tests {
         let dir = temp_dir("save1").join("nested"); // 目录本身不存在，测自动创建
 
         let mut config = AppConfig::default();
-        config.view.show_hidden_files = true;
+        config.view.remember_tab_state = false;
         config.general.theme = general::ThemePreference::Dark;
         config.save_to(&dir).unwrap();
 
         let reloaded = AppConfig::load_from(&dir).unwrap();
-        assert!(reloaded.view.show_hidden_files, "保存后应能读回修改的值");
+        assert!(!reloaded.view.remember_tab_state, "保存后应能读回修改的值");
         assert_eq!(reloaded.general.theme, general::ThemePreference::Dark);
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
