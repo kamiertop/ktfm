@@ -146,7 +146,8 @@ impl BrowserPane {
     ) -> Self {
         let id = Uuid::new_v4();
         let view = &cx.global::<ActivePreferences>().0.view;
-        let (view_mode, show_hidden) = (view.view_mode, view.show_hidden_files);
+        let view_mode = view.view_mode;
+        let show_hidden = tabs[active_tab].show_hidden;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径或搜索文件"));
         cx.observe(&search, move |app, search, cx| {
             let query = search.read(cx).value().to_string();

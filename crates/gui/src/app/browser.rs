@@ -287,6 +287,13 @@ enum SnapshotCoverage {
     Complete,
 }
 
+#[derive(Clone, Copy)]
+enum SortScope {
+    Directory,
+    Recent,
+    Trash,
+}
+
 pub(super) struct Browser {
     pub(super) state: DirectoryState,
     pub(super) query: String,
@@ -295,8 +302,8 @@ pub(super) struct Browser {
     pub(super) show_hidden: bool,
     pub(super) visible: Vec<usize>,
     sort: FileSort,
-    trash_sort: FileSort,
-    sorting_trash_root: bool,
+    sort_scope: SortScope,
+    saved_sorts: [FileSort; 3],
     child_counts: HashMap<usize, ChildCount>,
     child_count_scope: Option<ChildCountScope>,
     child_count_task: Option<ReadTask>,
@@ -417,8 +424,8 @@ impl Browser {
     pub(super) fn empty_for_tab(&self) -> Self {
         let mut next = Self::new(self.show_hidden);
         next.sort = self.sort;
-        next.trash_sort = self.trash_sort;
-        next.sorting_trash_root = self.sorting_trash_root;
+        next.sort_scope = self.sort_scope;
+        next.saved_sorts = self.saved_sorts;
         next.search_options = self.search_options;
         next.snapshot_revision = self.snapshot_revision;
         next
@@ -518,6 +525,17 @@ impl Browser {
 
     pub(super) fn child_count(&self, index: usize) -> Option<u64> {
         self.child_counts.get(&index)?.count
+    }
+
+    pub(super) fn set_hidden_visibility(&mut self, show: bool) {
+        self.show_hidden = show;
+        self.watch_show_hidden.store(show, Relaxed);
+    }
+
+    fn switch_sort_scope(&mut self, scope: SortScope) {
+        self.saved_sorts[self.sort_scope as usize] = self.sort;
+        self.sort_scope = scope;
+        self.sort = self.saved_sorts[scope as usize];
     }
 
     pub(super) fn sort(&self) -> FileSort {
@@ -647,8 +665,8 @@ impl Browser {
             show_hidden,
             visible: Vec::new(),
             sort: FileSort::default(),
-            trash_sort: FileSort::default(),
-            sorting_trash_root: false,
+            sort_scope: SortScope::Directory,
+            saved_sorts: [FileSort::default(); 3],
             child_counts: HashMap::new(),
             child_count_scope: None,
             child_count_task: None,
@@ -875,13 +893,14 @@ impl App {
     }
 
     pub(super) fn set_show_hidden_files(&mut self, show: bool, cx: &mut Context<Self>) {
-        let browser = &mut self.panes[self.pane_target].browser;
-        if browser.show_hidden == show {
+        let pane = &mut self.panes[self.pane_target];
+        if pane.browser.show_hidden == show {
             return;
         }
-        browser.show_hidden = show;
-        browser.selection_revision += 1;
-        browser.watch_show_hidden.store(show, Relaxed);
+        pane.tabs[pane.active_tab].show_hidden = show;
+        pane.browser.set_hidden_visibility(show);
+        pane.browser.selection_revision += 1;
+        self.save_workspace(cx);
         if self.recursive_search() {
             if !show {
                 self.hide_search_results();
@@ -1113,46 +1132,6 @@ impl App {
         self.visit(location, window, cx);
     }
 
-    pub(super) fn open_recent(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pane_id = self.pane().id;
-        let revision = self.pane().navigation_revision;
-        self.recent_panel.request += 1;
-        let request = self.recent_panel.request;
-        let check = cx.background_spawn(async move {
-            let result = path.metadata();
-            (path, result)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let (path, result) = check.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.pane().id != pane_id
-                    || this.pane().navigation_revision != revision
-                    || this.recent_panel.request != request
-                    || !this.pane_changes_allowed()
-                {
-                    return;
-                }
-                match result {
-                    Ok(meta) if meta.is_dir() => this.navigate(path, window, cx),
-                    Ok(meta) if meta.is_file() => {
-                        this.open_file_target(path, EntryKind::File, window, cx)
-                    }
-                    _ => {
-                        this.panes[this.pane_target].browser.action_error =
-                            Some(format!("无法访问：{}", path.display()));
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn open_file_target(
         &mut self,
         path: PathBuf,
@@ -1226,6 +1205,24 @@ mod tests {
 
     use super::{Browser, CachedDirectoryView, DirectoryState, RecentDirectories, RecentDirectory};
     use vfs::{Directory, Entry, EntryKind};
+
+    #[test]
+    fn recent_order_is_independent_of_directory_and_trash_sorting() {
+        use super::SortScope;
+        use daemon::browse::{FileSort, SortColumn, SortDirection};
+
+        let mut browser = Browser::new(false);
+        let by_size = FileSort::new(SortColumn::Size, SortDirection::Descending);
+        browser.sort = by_size;
+        browser.switch_sort_scope(SortScope::Recent);
+        assert!(browser.sort.is_default());
+        browser.switch_sort_scope(SortScope::Trash);
+        browser.sort = FileSort::new(SortColumn::Name, SortDirection::Ascending);
+        browser.switch_sort_scope(SortScope::Recent);
+        assert!(browser.sort.is_default());
+        browser.switch_sort_scope(SortScope::Directory);
+        assert!(browser.sort == by_size);
+    }
 
     pub(super) fn browser_with_entries() -> Browser {
         let mut browser = Browser::new(false);

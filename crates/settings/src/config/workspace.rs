@@ -242,14 +242,17 @@ mod tests {
             workspace.session.tabs = vec![
                 TabItem {
                     id: Uuid::new_v4(),
+                    show_hidden: true,
                     location: Location::directory(directory.clone()),
                 },
                 TabItem {
                     id,
+                    show_hidden: false,
                     location: Location::Tag { id: tag },
                 },
                 TabItem {
                     id: Uuid::new_v4(),
+                    show_hidden: false,
                     location: Location::Trash,
                 },
             ];
@@ -257,6 +260,8 @@ mod tests {
             workspace.save_to(&file)?;
 
             let restored = Workspace::load_from(&file)?;
+            assert!(restored.session.tabs[0].show_hidden);
+            assert!(!restored.session.tabs[1].show_hidden);
             assert_eq!(restored.bookmarks.find(&directory).unwrap().id, favorite);
             let file_bookmark = restored.bookmarks.find(&file_path).unwrap();
             assert_eq!(file_bookmark.kind, BookmarkKind::File);
@@ -291,6 +296,7 @@ mod tests {
         assert_eq!(split.layout, SplitLayout::Stacked);
         assert_eq!(split.ratio, 0.3);
         let third = split.third.unwrap();
+        assert!(!third.tabs[0].show_hidden);
         assert_eq!(third.active, Some(id));
         assert_eq!(third.active_index, 2);
         assert_eq!(third.middle_ratio, 0.4);
@@ -308,6 +314,7 @@ mod tests {
             PaneSession {
                 tabs: vec![TabItem {
                     id,
+                    show_hidden: false,
                     location: Location::directory(format!("/pane/{index}").into()),
                 }],
                 active: Some(id),

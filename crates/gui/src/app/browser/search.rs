@@ -83,7 +83,7 @@ impl App {
         self.recursive_search()
             || matches!(
                 self.current_location(),
-                Some(Location::Tag { .. } | Location::Trash)
+                Some(Location::Recent | Location::Tag { .. } | Location::Trash)
             )
     }
 

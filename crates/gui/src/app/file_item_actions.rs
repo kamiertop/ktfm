@@ -266,7 +266,15 @@ impl App {
             .submenu(MenuItem::Tags)
             .item(
                 MenuItem::Trash,
-                item("移到回收站", FileAction::Trash, unavailable),
+                if app.current_location() == Some(&Location::Recent) {
+                    item(
+                        "从最近访问中移除",
+                        FileAction::Trash,
+                        app.has_regular_file_job(),
+                    )
+                } else {
+                    item("移到回收站", FileAction::Trash, unavailable)
+                },
             )
             .item(MenuItem::Properties, properties())
             .finish_with_submenu(menu, scope, &config, |menu, id| {

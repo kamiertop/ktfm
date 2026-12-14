@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,11 +16,6 @@ use vfs::DirectoryWatch;
 use super::App;
 use super::preferences::ActivePreferences;
 
-#[derive(Default)]
-pub(super) struct RecentPanel {
-    pub open: bool,
-    pub request: u64,
-}
 pub(super) struct Recent {
     pub items: Vec<RecentEntry>,
     config: RecentConfig,
@@ -27,7 +23,7 @@ pub(super) struct Recent {
 impl Global for Recent {}
 impl Recent {
     pub fn new(mut items: Vec<RecentEntry>, config: RecentConfig) -> Self {
-        items.truncate(config.capacity());
+        items.truncate(if config.enabled { config.capacity() } else { 0 });
         Self { items, config }
     }
 }
@@ -35,6 +31,7 @@ impl Recent {
 // 只在持有工作区锁时把增量合并到最新记录，避免其他实例的清空操作被旧快照覆盖。
 enum RecentEdit {
     Visit(RecentEntry, usize),
+    Remove(HashSet<PathBuf>),
     Trim(usize),
     Clear,
 }
@@ -46,6 +43,7 @@ impl RecentEdit {
                 items.insert(0, item.clone());
                 items.truncate(*limit);
             }
+            Self::Remove(paths) => items.retain(|item| !paths.contains(item.path())),
             Self::Trim(limit) => items.truncate(*limit),
             Self::Clear => items.clear(),
         }
@@ -54,17 +52,13 @@ impl RecentEdit {
 impl App {
     pub(super) fn sync_recent_config(&mut self, cx: &mut Context<Self>) {
         let config = cx.global::<ActivePreferences>().0.view.recent;
-        if !config.enabled {
-            self.recent_panel.open = false;
-            self.recent_panel.request += 1;
-        }
         let old = cx.global::<Recent>().config;
         if config == old {
             return;
         }
         cx.global_mut::<Recent>().config = config;
         if old.enabled && !config.enabled {
-            Self::clear_recent(cx);
+            Self::edit_recent(RecentEdit::Clear, cx);
         } else if config.enabled && old.capacity() != config.capacity() {
             Self::edit_recent(RecentEdit::Trim(config.capacity()), cx);
         }
@@ -86,8 +80,16 @@ impl App {
         }
     }
 
-    pub(super) fn clear_recent(cx: &mut Context<Self>) {
-        Self::edit_recent(RecentEdit::Clear, cx);
+    pub(super) fn remove_selected_recent(&self, cx: &mut Context<Self>) {
+        let paths: HashSet<_> = self
+            .pane()
+            .browser
+            .selected_entries()
+            .map(|entry| entry.path.clone())
+            .collect();
+        if !paths.is_empty() {
+            Self::edit_recent(RecentEdit::Remove(paths), cx);
+        }
     }
 
     fn edit_recent(edit: RecentEdit, cx: &mut Context<Self>) {
@@ -308,6 +310,22 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn recent_history_requires_explicit_opt_in() {
+        let items = vec![RecentEntry::Legacy(SavedPath("/previous".into()))];
+        let config = RecentConfig::default();
+        assert!(!config.enabled);
+        assert_eq!(
+            Recent::new(items.clone(), config).items,
+            Vec::<RecentEntry>::new()
+        );
+        let enabled = RecentConfig {
+            enabled: true,
+            ..config
+        };
+        assert_eq!(Recent::new(items, enabled).items.len(), 1);
+    }
+
+    #[test]
     fn recency_is_unique_and_bounded() {
         let mut entries = Vec::new();
         let visit =
@@ -322,6 +340,27 @@ mod tests {
         RecentEdit::Clear.apply(&mut entries);
         visit(1).apply(&mut entries);
         assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn removes_only_selected_recent_paths_and_preserves_order() {
+        let mut entries = vec![
+            RecentEntry::Legacy(SavedPath("/a/file".into())),
+            RecentEntry::Legacy(SavedPath("/b/file".into())),
+            RecentEntry::Known {
+                path: SavedPath("/a".into()),
+                directory: true,
+            },
+            RecentEntry::Legacy(SavedPath("/a/other".into())),
+        ];
+        let remove = RecentEdit::Remove(HashSet::from([
+            PathBuf::from("/a/file"),
+            PathBuf::from("/a"),
+        ]));
+        remove.apply(&mut entries);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path(), PathBuf::from("/b/file"));
+        assert_eq!(entries[1].path(), PathBuf::from("/a/other"));
     }
 
     #[test]

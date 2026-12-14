@@ -157,6 +157,7 @@ impl HistoryEntry {
 pub(super) struct BrowserTab {
     pub(super) id: Uuid,
     pub(super) terminal: TabTerminal,
+    pub(super) show_hidden: bool,
     browse_state: Option<TabBrowseState>,
     resident: Option<ResidentView>,
     history: Vec<HistoryEntry>,
@@ -175,6 +176,7 @@ impl BrowserTab {
         Self {
             id,
             terminal: TabTerminal::default(),
+            show_hidden: false,
             browse_state: None,
             resident: None,
             history: location.into_iter().map(HistoryEntry::new).collect(),
@@ -190,6 +192,7 @@ impl BrowserTab {
             .map(|entry| HistoryEntry::new(entry.location.clone()))
             .collect();
         tab.index = self.index;
+        tab.show_hidden = self.show_hidden;
         tab
     }
 
@@ -262,13 +265,16 @@ pub(super) fn restore_tab_items(
         let valid = match &item.location {
             Location::Directory { path } => path.0.is_absolute(),
             Location::Tag { id } => tags.is_none_or(|tags| tags.get(*id).is_some()),
+            Location::Recent => true,
             Location::Trash => cfg!(target_os = "linux"),
             Location::TrashFolder { root, relative, .. } => {
                 cfg!(target_os = "linux") && root.0.is_absolute() && relative.0.is_relative()
             }
         };
         if valid && !tabs.iter().any(|tab: &BrowserTab| tab.id == item.id) {
-            tabs.push(BrowserTab::new(item.id, Some(item.location.clone())));
+            let mut tab = BrowserTab::new(item.id, Some(item.location.clone()));
+            tab.show_hidden = item.show_hidden;
+            tabs.push(tab);
         }
     }
     if tabs.is_empty() {
@@ -327,7 +333,10 @@ impl App {
     pub(super) fn location(&self) -> Option<&Path> {
         match self.current_location()? {
             Location::Directory { path } => Some(&path.0),
-            Location::Tag { .. } | Location::Trash | Location::TrashFolder { .. } => None,
+            Location::Recent
+            | Location::Tag { .. }
+            | Location::Trash
+            | Location::TrashFolder { .. } => None,
         }
     }
 
@@ -344,6 +353,7 @@ impl App {
                     .map_or_else(|| "已删除的标签".into(), |tag| tag.name.clone()),
                 IconName::Tag,
             ),
+            Some(Location::Recent) => ("最近访问".into(), IconName::Clock),
             Some(Location::Trash) => ("回收站".into(), IconName::Trash),
             Some(Location::TrashFolder { relative, name, .. }) => (
                 relative
@@ -683,12 +693,7 @@ impl App {
         let pane = &mut self.panes[self.pane_target];
         pane.search_open = false;
         let tab = &mut pane.tabs[pane.active_tab];
-        if tab
-            .resident
-            .as_ref()
-            .is_some_and(|view| view.browser.show_hidden == pane.browser.show_hidden)
-            && let Some(mut view) = tab.resident.take()
-        {
+        if let Some(mut view) = tab.resident.take() {
             if !remember {
                 let mut options = pane.browser.search_options;
                 options.reset_mode();
@@ -714,7 +719,7 @@ impl App {
             self.save_workspace(cx);
             return;
         }
-        tab.release_resident_view(remember);
+        pane.browser.set_hidden_visibility(tab.show_hidden);
         let saved = tab.browse_state.take();
         self.change_browser_location(saved, window, cx);
     }
@@ -766,6 +771,7 @@ impl App {
                     .filter_map(|tab| {
                         Some(TabItem {
                             id: tab.id,
+                            show_hidden: tab.show_hidden,
                             location: tab.location()?.clone(),
                         })
                     })
@@ -994,11 +1000,15 @@ mod tests {
         let first = Location::directory("/home".into());
         let second = Location::Tag { id: Uuid::new_v4() };
         let mut tab = BrowserTab::new(Uuid::new_v4(), Some(first.clone()));
+        tab.show_hidden = true;
         tab.visit(second.clone());
         tab.index = 0;
 
         let mut copy = tab.copy_for_window();
         assert_ne!(copy.id, tab.id);
+        assert!(copy.show_hidden);
+        copy.show_hidden = false;
+        assert!(tab.show_hidden);
         assert_eq!(copy.location(), Some(&first));
         assert_eq!(copy.history[1].location, second);
         copy.visit(Location::directory("/tmp".into()));
@@ -1041,10 +1051,12 @@ mod tests {
     #[test]
     fn restores_valid_tabs_and_falls_back_when_the_active_tag_is_missing() {
         let valid = TabItem {
+            show_hidden: true,
             id: Uuid::new_v4(),
             location: Location::directory("/home".into()),
         };
         let missing = TabItem {
+            show_hidden: false,
             id: Uuid::new_v4(),
             location: Location::Tag { id: Uuid::new_v4() },
         };
@@ -1055,6 +1067,7 @@ mod tests {
         assert_eq!(active, 0);
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[active].location(), Some(&valid.location));
+        assert!(tabs[active].show_hidden);
     }
 
     #[test]

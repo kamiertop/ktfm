@@ -15,6 +15,7 @@ pub enum Location {
     Tag {
         id: Uuid,
     },
+    Recent,
     Trash,
     TrashFolder {
         root: SavedPath,
@@ -35,6 +36,8 @@ impl Location {
 pub struct TabItem {
     pub id: Uuid,
     pub location: Location,
+    #[serde(default)]
+    pub show_hidden: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

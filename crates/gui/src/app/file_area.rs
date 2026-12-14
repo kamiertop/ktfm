@@ -14,6 +14,7 @@ use gpui_kit::{
     quad,
 };
 use settings::command::AppCommand;
+use settings::config::tab::Location;
 use settings::config::view::ViewMode;
 use vfs::{Entry, EntryOrigin};
 
@@ -199,6 +200,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.refresh_selected_size(cx);
+        let recent = self.current_location() == Some(&Location::Recent);
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let pane = &self.panes[self.pane_target];
@@ -258,6 +260,8 @@ impl App {
                     Some("正则表达式无效")
                 } else if filtering_search && count == 0 {
                     Some(search_label)
+                } else if recent && directory.entries.is_empty() {
+                    Some("暂无记录")
                 } else if self.at_trash_root()
                     && directory.entries.is_empty()
                     && directory.read_errors == 0

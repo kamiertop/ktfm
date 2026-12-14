@@ -424,7 +424,7 @@ impl App {
                             || path.0.starts_with(changed)
                             || (this.recursive_search() && changed.starts_with(&path.0))
                     }),
-                    Some(Location::Tag { .. }) => true,
+                    Some(Location::Recent | Location::Tag { .. }) => true,
                     Some(Location::Trash | Location::TrashFolder { .. }) => matches!(
                         outcome.kind,
                         JobKind::Trash

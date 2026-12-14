@@ -191,7 +191,9 @@ impl App {
             })
             .collect();
         path.reverse();
-        if let Some(location @ (Location::Tag { .. } | Location::Trash)) = self.current_location() {
+        if let Some(location @ (Location::Recent | Location::Tag { .. } | Location::Trash)) =
+            self.current_location()
+        {
             let (name, icon) = self.location_appearance(Some(location), cx);
             path.push((None, name, icon));
         }
@@ -222,7 +224,12 @@ impl App {
         }
         let mut selected_icon = self.pane().browser.single_selected_entry().map(|entry| {
             let fallback = entry_icon_fallback(entry);
-            path.push((None, entry.name.to_string_lossy().into_owned(), fallback));
+            let label = if self.current_location() == Some(&Location::Recent) {
+                entry.path.display().to_string()
+            } else {
+                entry.name.to_string_lossy().into_owned()
+            };
+            path.push((None, label, fallback));
             file_icon(entry.kind, &entry.path, fallback, px(15.), window, cx)
         });
         let active_index = path.len().checked_sub(1);

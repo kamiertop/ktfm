@@ -11,7 +11,6 @@ use gpui_kit::{
     linear_gradient, px, relative,
 };
 use settings::config::tab::Location;
-use settings::config::workspace::RecentEntry;
 use sys::mount::{Volume, VolumeSource};
 
 use super::App;
@@ -183,7 +182,6 @@ impl App {
                 })
         });
 
-        let recent = cx.global::<super::workspace::Recent>().items.as_slice();
         let content = v_flex()
             .size_full()
             .px_2()
@@ -213,85 +211,22 @@ impl App {
                     .when(
                         cx.global::<ActivePreferences>().0.view.recent.enabled,
                         |section| {
-                            section
-                                .child(
-                                    sidebar_row(
-                                        "recent",
-                                        "最近访问".into(),
-                                        IconName::Clock,
-                                        None,
-                                        self.recent_panel.open,
-                                        cx,
-                                    )
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.recent_panel.open = !this.recent_panel.open;
-                                            cx.notify();
-                                        },
-                                    )),
+                            section.child(
+                                sidebar_row(
+                                    "recent",
+                                    "最近访问".into(),
+                                    IconName::Clock,
+                                    None,
+                                    self.current_location() == Some(&Location::Recent),
+                                    cx,
                                 )
-                                .when(self.recent_panel.open, |section| {
-                                    section
-                                        .children(recent.iter().enumerate().map(|(index, item)| {
-                                            let path = item.path().to_owned();
-                                            let name = path
-                                                .file_name()
-                                                .unwrap_or(path.as_os_str())
-                                                .to_string_lossy()
-                                                .into_owned();
-                                            let title = path.display().to_string();
-                                            sidebar_row(
-                                                ("recent-path", index),
-                                                name,
-                                                match item {
-                                                    RecentEntry::Known {
-                                                        directory: true, ..
-                                                    } => IconName::Folder,
-                                                    RecentEntry::Known {
-                                                        directory: false, ..
-                                                    } => IconName::File,
-                                                    RecentEntry::Legacy(_) => IconName::Clock,
-                                                },
-                                                None,
-                                                Some(path.as_path()) == location,
-                                                cx,
-                                            )
-                                            .ml_2()
-                                            .cursor_pointer()
-                                            .tooltip(move |window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    title.clone(),
-                                                )
-                                                .build(window, cx)
-                                            })
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.open_recent(path.clone(), window, cx);
-                                                }),
-                                            )
-                                        }))
-                                        .child(
-                                            sidebar_row(
-                                                "clear-recent",
-                                                if recent.is_empty() {
-                                                    "暂无记录"
-                                                } else {
-                                                    "清空记录"
-                                                }
-                                                .into(),
-                                                IconName::Trash,
-                                                None,
-                                                false,
-                                                cx,
-                                            )
-                                            .ml_2()
-                                            .cursor_pointer()
-                                            .on_click(
-                                                cx.listener(|_, _, _, cx| Self::clear_recent(cx)),
-                                            ),
-                                        )
-                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.visit(Location::Recent, window, cx);
+                                    },
+                                )),
+                            )
                         },
                     )
                     .when(cfg!(target_os = "linux"), |section| {

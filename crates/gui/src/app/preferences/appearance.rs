@@ -1,8 +1,10 @@
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{IndexPath, v_flex};
+use gpui_kit::component::{IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Entity, SharedString, TextSystem, Window, div, px};
-use settings::config::font::{DEFAULT_TEXT_SIZE, FontConfig, TEXT_SIZES};
+use settings::config::font::{FontConfig, TEXT_SIZE_RANGE};
 use settings::config::general::ThemePreference;
 
 use super::{Preferences, preference_choice, preference_row, preference_segments};
@@ -122,7 +124,6 @@ fn family_choices(families: &[String], chosen: &str, default: &str) -> Vec<Choic
 fn picker<T: Clone + PartialEq + 'static>(
     items: Vec<Choice<T>>,
     chosen: &T,
-    searchable: bool,
     window: &mut Window,
     cx: &mut Context<Preferences>,
     update: impl Fn(&mut FontConfig, T) + 'static,
@@ -131,9 +132,8 @@ fn picker<T: Clone + PartialEq + 'static>(
         .iter()
         .position(|item| &item.value == chosen)
         .map(IndexPath::new);
-    let control = cx.new(|cx| {
-        SelectState::new(Choices::new(items), selected, window, cx).searchable(searchable)
-    });
+    let control =
+        cx.new(|cx| SelectState::new(Choices::new(items), selected, window, cx).searchable(true));
     cx.subscribe_in(&control, window, move |this, _, event, window, cx| {
         if let SelectEvent::Confirm(Some(value)) = event {
             this.change(window, cx, |draft| update(&mut draft.fonts, value.clone()));
@@ -146,7 +146,6 @@ fn picker<T: Clone + PartialEq + 'static>(
 pub(super) struct FontControls {
     interface: Picker<String>,
     monospace: Picker<String>,
-    text_size: Picker<u16>,
     installed: InstalledFonts,
     default_interface: SharedString,
     default_monospace: SharedString,
@@ -164,7 +163,6 @@ impl FontControls {
             interface: picker(
                 family_choices(&[], &fonts.interface, &default_interface),
                 &fonts.interface,
-                true,
                 window,
                 cx,
                 |fonts, value| fonts.interface = value,
@@ -172,28 +170,9 @@ impl FontControls {
             monospace: picker(
                 family_choices(&[], &fonts.monospace, &default_monospace),
                 &fonts.monospace,
-                true,
                 window,
                 cx,
                 |fonts, value| fonts.monospace = value,
-            ),
-            text_size: picker(
-                TEXT_SIZES
-                    .into_iter()
-                    .map(|value| Choice {
-                        title: if value == DEFAULT_TEXT_SIZE {
-                            format!("{value} px（默认）").into()
-                        } else {
-                            format!("{value} px").into()
-                        },
-                        value,
-                    })
-                    .collect(),
-                &fonts.resolved_text_size(),
-                false,
-                window,
-                cx,
-                |fonts, value| fonts.text_size = value,
             ),
             installed: InstalledFonts::default(),
             default_interface,
@@ -242,12 +221,6 @@ impl FontControls {
         cx: &mut Context<Preferences>,
     ) {
         self.sync_families(fonts, false, window, cx);
-        let size = fonts.resolved_text_size();
-        if self.text_size.read(cx).selected_value() != Some(&size) {
-            self.text_size.update(cx, |picker, cx| {
-                picker.set_selected_value(&size, window, cx)
-            });
-        }
     }
 }
 
@@ -265,6 +238,32 @@ impl Preferences {
             });
         })
         .detach();
+    }
+
+    fn text_size_control(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let size = self.draft.fonts.resolved_text_size();
+        let step = |id: &'static str, label: &'static str, value: u16| {
+            Button::new(id)
+                .outline()
+                .small()
+                .label(label)
+                .disabled(!TEXT_SIZE_RANGE.contains(&value))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change(window, cx, |draft| draft.fonts.text_size = value);
+                }))
+        };
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(step("interface-font-decrease", "−", size - 1))
+            .child(
+                div()
+                    .min_w(px(60.))
+                    .text_center()
+                    .text_sm()
+                    .child(format!("{size} px")),
+            )
+            .child(step("interface-font-increase", "+", size + 1))
     }
 
     pub(super) fn appearance_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -303,12 +302,7 @@ impl Preferences {
             ))
             .child(font_row("界面字体", &self.font_controls.interface))
             .child(font_row("等宽字体", &self.font_controls.monospace))
-            .child(preference_row(
-                "界面字号",
-                div().w(control_width).min_w_0().child(
-                    Select::new(&self.font_controls.text_size).accessibility_label("界面字号"),
-                ),
-            ))
+            .child(preference_row("界面字号", self.text_size_control(cx)))
             // 保存时只拦截点击，避免切换主题时字体控件短暂变灰。
             .when(self.busy(), |page| {
                 page.child(div().absolute().inset_0().occlude())

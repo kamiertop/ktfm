@@ -3,6 +3,7 @@ use settings::config::general::ThemePreference;
 use settings::config::tab::SplitLayout;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, h_flex, v_flex};
 use gpui_kit::{Anchor, Context, IntoElement, ParentElement, Styled, Window, px};
@@ -142,14 +143,14 @@ impl App {
             ));
         let show_hidden = self.pane().browser.show_hidden;
         let (hidden_icon, hidden_label) = if show_hidden {
-            (IconName::Eye, "隐藏隐藏文件")
+            (IconName::Eye, "在当前标签页关闭隐藏文件显示")
         } else {
-            (IconName::EyeOff, "显示隐藏文件")
+            (IconName::EyeOff, "在当前标签页显示隐藏文件")
         };
         let hidden_files = with_tooltip(
             title_icon_button("toggle-hidden-files", hidden_icon, hidden_label)
                 .disabled(self.at_trash_root())
-                .selected(show_hidden)
+                .custom(ButtonCustomVariant::new(cx))
                 .toggled(show_hidden)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if !this.at_trash_root() && this.pane_changes_allowed() {
