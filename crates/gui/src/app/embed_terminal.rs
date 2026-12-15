@@ -48,13 +48,22 @@ const DEFAULT_HEIGHT: Pixels = px(264.);
 const MIN_HEIGHT: Pixels = px(112.);
 const HANDLE_HEIGHT: Pixels = px(6.);
 
-pub(super) struct TabTerminal {
+pub(super) struct PaneTerminal {
     view: Option<Entity<TerminalView>>,
     visible: bool,
     height: Pixels,
 }
 
-impl Default for TabTerminal {
+impl PaneTerminal {
+    pub(super) fn is_running(&self, cx: &Context<App>) -> bool {
+        self.view
+            .as_ref()
+            .and_then(|view| view.read(cx).session.as_ref())
+            .is_some_and(|session| session.status.is_none())
+    }
+}
+
+impl Default for PaneTerminal {
     fn default() -> Self {
         Self {
             view: None,
@@ -65,7 +74,7 @@ impl Default for TabTerminal {
 }
 
 pub(super) struct TerminalResize {
-    tab: Uuid,
+    pane: Uuid,
     offset: Cell<Pixels>,
 }
 
@@ -80,7 +89,7 @@ impl Render for ResizePreview {
 impl App {
     pub(super) fn embedded_terminal_visible(&self) -> bool {
         let pane = self.pane();
-        pane.tabs[pane.active_tab].terminal.visible
+        pane.terminal.visible
     }
 
     pub(super) fn toggle_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -97,14 +106,9 @@ impl App {
             .map(ToOwned::to_owned)
             .or_else(home_directory);
         let owner = cx.weak_entity();
-        let pane = &mut self.panes[self.pane_target];
-        let terminal = &mut pane.tabs[pane.active_tab].terminal;
-        if terminal.view.as_ref().is_none_or(|view| {
-            view.read(cx)
-                .session
-                .as_ref()
-                .is_none_or(|session| session.status.is_some())
-        }) {
+        let pane = self.pane_mut();
+        let terminal = &mut pane.terminal;
+        if !terminal.is_running(cx) {
             terminal.view = Some(cx.new(|cx| TerminalView::new(directory, owner, window, cx)));
         }
         if let Some(view) = &terminal.view {
@@ -115,8 +119,8 @@ impl App {
     }
 
     fn hide_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[self.pane_target];
-        pane.tabs[pane.active_tab].terminal.visible = false;
+        let pane = self.pane_mut();
+        pane.terminal.visible = false;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -127,12 +131,12 @@ impl App {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = &mut self.panes[self.pane_target];
-        let tab = &mut pane.tabs[pane.active_tab];
+        let pane = self.pane_mut();
+
         let drag = event.drag(cx);
-        if tab.id == drag.tab && tab.terminal.visible {
+        if pane.id == drag.pane && pane.terminal.visible {
             let maximum = max_height(event.bounds.size.height);
-            tab.terminal.height = (event.bounds.bottom() - event.event.position.y
+            pane.terminal.height = (event.bounds.bottom() - event.event.position.y
                 + drag.offset.get())
             .clamp(MIN_HEIGHT.min(maximum), maximum);
             cx.notify();
@@ -140,11 +144,15 @@ impl App {
     }
 
     pub(super) fn embedded_terminal_panel(&self, pane_height: Pixels) -> Option<AnyElement> {
-        let tab = &self.panes[self.pane_target].tabs[self.panes[self.pane_target].active_tab];
-        let view = tab.terminal.view.clone().filter(|_| tab.terminal.visible)?;
-        let height = tab.terminal.height.min(max_height(pane_height));
+        let pane = self.pane();
+        let view = pane
+            .terminal
+            .view
+            .clone()
+            .filter(|_| pane.terminal.visible)?;
+        let height = pane.terminal.height.min(max_height(pane_height));
         let drag = TerminalResize {
-            tab: tab.id,
+            pane: pane.id,
             offset: Cell::new(HANDLE_HEIGHT / 2.),
         };
         Some(

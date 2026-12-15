@@ -303,7 +303,7 @@ impl Browser {
         }
         self.selection.paths = paths;
         self.selection.range_end = None;
-        self.tab_restore = None;
+        self.pane_restore = None;
         self.pending_selection = None;
         self.reveal_row = None;
         true
@@ -324,7 +324,7 @@ impl Browser {
 
     pub(in crate::app) fn select_all(&mut self) {
         self.clear_selection();
-        self.tab_restore = None;
+        self.pane_restore = None;
         let paths: BTreeSet<_> = self
             .visible
             .iter()
@@ -343,7 +343,7 @@ impl Browser {
             return;
         };
         self.selection_revision += 1;
-        self.tab_restore = None;
+        self.pane_restore = None;
         self.pending_selection = None;
         self.reveal_row = None;
         if modifiers.shift

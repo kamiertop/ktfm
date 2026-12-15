@@ -15,7 +15,7 @@ impl Default for PaneLayout {
 }
 
 impl PaneLayout {
-    pub(super) fn restore(columns: Vec<PaneColumn>, count: usize) -> Option<Self> {
+    pub(in crate::app) fn restore(columns: Vec<PaneColumn>, count: usize) -> Option<Self> {
         if columns.is_empty()
             || columns.len() > MAX_COLUMNS
             || count > MAX_PANES
@@ -111,7 +111,36 @@ impl PaneLayout {
         }
     }
 
-    pub(super) fn remove_pane(&mut self, column: usize, row: usize) {
+    // 关闭活动窗格时先选同行的相邻窗格，再选同列另一行，最后才跨列。
+    pub(super) fn close_pane(&mut self, index: usize, active: usize) -> Option<usize> {
+        if self.pane_count() <= 1 {
+            return None;
+        }
+        let (column, row, start) = self.pane_row(index);
+        let layout = &self.columns[column];
+        let count = layout.row_panes[row];
+        let next = if index != active {
+            active
+        } else if count > 1 {
+            if index + 1 < start + count {
+                index + 1
+            } else {
+                index - 1
+            }
+        } else if layout.rows == 2 {
+            self.neighbor(index, SplitLayout::Stacked, row == 0)?
+        } else {
+            self.neighbor(
+                index,
+                SplitLayout::SideBySide,
+                column + 1 < self.columns.len(),
+            )?
+        };
+        self.remove_pane(column, row);
+        Some(next - usize::from(next > index))
+    }
+
+    fn remove_pane(&mut self, column: usize, row: usize) {
         let layout = &mut self.columns[column];
         if layout.row_panes[row] > 1 {
             layout.row_panes[row] -= 1;
@@ -242,6 +271,28 @@ fn collapse_rows(column: &mut PaneColumn, row: usize) {
 #[cfg(test)]
 mod tests {
     use super::{PaneLayout, SplitLayout};
+
+    #[test]
+    fn closing_current_pane_preserves_other_splits_and_last_pane() {
+        let mut layout = PaneLayout::default();
+        layout.split(0, SplitLayout::SideBySide, true);
+        layout.split(0, SplitLayout::Stacked, true);
+        assert_eq!(layout.close_pane(1, 1), Some(0));
+        assert_eq!(layout.pane_count(), 2);
+        assert_eq!(layout.columns.len(), 2);
+        assert_eq!(layout.close_pane(0, 0), Some(0));
+        assert_eq!(layout.close_pane(0, 0), None);
+        assert_eq!(layout.pane_count(), 1);
+    }
+
+    #[test]
+    fn merging_neighbour_preserves_focused_pane() {
+        let mut layout = PaneLayout::default();
+        layout.split(0, SplitLayout::SideBySide, true);
+        layout.split(0, SplitLayout::SideBySide, true);
+        assert_eq!(layout.close_pane(0, 2), Some(1));
+        assert_eq!(layout.close_pane(1, 1), Some(0));
+    }
 
     #[test]
     fn opening_in_split_prefers_right_then_bottom_and_respects_limits() {

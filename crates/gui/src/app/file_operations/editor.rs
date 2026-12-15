@@ -65,10 +65,8 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            self.panes[self.pane_target].browser.state,
-            DirectoryState::Ready(_)
-        ) && let Some(path) = self.location()
+        if matches!(self.pane().browser.state, DirectoryState::Ready(_))
+            && let Some(path) = self.location()
         {
             let (kind, default_name) = if action == FileAction::NewFolder {
                 (CreateKind::Directory, "新建文件夹")
@@ -134,7 +132,7 @@ impl App {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let pane = &mut self.panes[self.pane_target];
+            let pane = self.pane_mut();
             let Some(position) = pane.browser.visible_position(&path) else {
                 return;
             };
@@ -505,7 +503,7 @@ impl App {
             && let NameTarget::Rename(rename) = &editor.target
             && !self.has_regular_file_job()
         {
-            let pane = &self.panes[self.active_pane];
+            let pane = self.tab().focused_pane();
             let entry = pane
                 .browser
                 .visible_entry_index(&rename.source)

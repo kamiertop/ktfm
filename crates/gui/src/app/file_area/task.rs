@@ -75,8 +75,8 @@ impl App {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let tab = self.pane().active_tab_id();
-        let active_pane = self.pane_target == self.active_pane;
+        let pane_id = self.pane().id;
+        let active_pane = self.pane_target == self.tab().active_pane;
         let mut tasks = self
             .file_jobs
             .iter()
@@ -86,12 +86,8 @@ impl App {
                     && !(task.kind == JobKind::Trash && self.trash_failure_prompt.is_some())
             })
             .filter(|task| {
-                task.tab_id == tab
-                    || (active_pane
-                        && !self
-                            .panes
-                            .iter()
-                            .any(|pane| pane.active_tab_id() == task.tab_id))
+                task.pane_id == pane_id
+                    || (active_pane && !self.tab().panes.iter().any(|pane| pane.id == task.pane_id))
             })
             .peekable();
         let notice = self.file_operation_notice.as_ref().filter(|_| active_pane);

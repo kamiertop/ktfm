@@ -18,7 +18,6 @@ use super::{
     App, CachedDirectoryView, CachedWatch, DirectoryState, DirectoryWatchTask, FilterPhase,
     ReadTask, RecentDirectory, SearchOptions, SnapshotCoverage, SortScope, WatchStatus, search,
 };
-use crate::app::tabs::BrowserTab;
 
 const CACHED_REFRESH_DELAY: Duration = Duration::from_millis(220);
 
@@ -79,7 +78,7 @@ impl App {
     }
 
     pub(in crate::app) fn load_directory(&mut self, _window: &Window, cx: &mut Context<Self>) {
-        self.thumbnails.release_tab(self.pane().active_tab_id());
+        self.thumbnails.release_pane(self.pane().id);
         let source = self.read_source(cx);
         let tag_pending = matches!(source, Some(ReadSource::MissingTag))
             .then(|| self.tag_state.read(cx))
@@ -88,7 +87,7 @@ impl App {
                 Some(error) => DirectoryState::Failed(error.to_owned()),
                 None => DirectoryState::Loading { show_message: true },
             });
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         browser.switch_sort_scope(match source {
             Some(ReadSource::Recent(_)) => SortScope::Recent,
             Some(ReadSource::Trash) => SortScope::Trash,
@@ -97,7 +96,7 @@ impl App {
         browser.reset_entries();
         browser.search_base = None;
         browser.search_origin = browser
-            .tab_restore
+            .pane_restore
             .as_mut()
             .and_then(|saved| saved.before_search.take());
         browser.directory_watch = None;
@@ -146,12 +145,12 @@ impl App {
     }
 
     pub(super) fn restore_cached_directory(&mut self, path: &Path) -> bool {
-        if let Some(view) = self
-            .recent_directories
-            .get(path, &self.panes[self.pane_target].browser)
-        {
+        if let Some(view) = self.recent_directories.get(
+            path,
+            &self.tabs[self.active_tab].panes[self.pane_target].browser,
+        ) {
             self.replace_snapshot(view.snapshot, view.visible, Some(view.counts));
-            let pane = &mut self.panes[self.pane_target];
+            let pane = self.pane_mut();
             if pane.browser.directory_watch.is_none()
                 && let Some(watch) = view.watch.filter(|watch| watch.can_attach(pane.id))
             {
@@ -165,7 +164,7 @@ impl App {
     }
 
     pub(in crate::app) fn defer_cached_refresh(&mut self, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let pane_id = pane.id;
         let timer = cx.background_executor().timer(CACHED_REFRESH_DELAY);
         // 先让缓存画面和输入响应稳定下来，快速切走时取消本轮复查。
@@ -173,7 +172,7 @@ impl App {
             timer.await;
             let _ = app.update(cx, |app, cx| {
                 app.with_pane(pane_id, |app| {
-                    app.panes[app.pane_target].browser.cached_refresh = None;
+                    app.pane_mut().browser.cached_refresh = None;
                     app.refresh_watched_directory(cx);
                 });
             });
@@ -183,7 +182,7 @@ impl App {
 
     pub(super) fn watch_directory(&mut self, path: &Path, cx: &mut Context<Self>) {
         let recursive = self.recursive_search() && self.pane().browser.search_error().is_none();
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         if pane
             .browser
             .directory_watch
@@ -265,6 +264,14 @@ impl App {
         if let Some(changes) = changes {
             status.record(changes);
         }
+        if self.tabs.iter().any(|tab| {
+            tab.panes
+                .iter()
+                .any(|pane| pane.id == pane_id && pane.navigation.suspended)
+        }) {
+            status.dirty.set(true);
+            return Some(());
+        }
         self.with_pane(pane_id, |this| {
             let active = this
                 .pane()
@@ -315,7 +322,7 @@ impl App {
             }
             _ => None,
         };
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let pane_id = pane.id;
         let executor = cx.background_executor().clone();
         let (started, ready) = async_channel::bounded(1);
@@ -376,7 +383,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let path = self.location().map(Path::to_owned);
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         let watch = browser.directory_watch.as_ref();
         if let Some(watch) = watch {
             watch.status.revision.set(watch.status.revision.get() + 1);
@@ -432,9 +439,9 @@ impl App {
     }
 
     pub(in crate::app) fn refresh_directory(&mut self, cx: &mut Context<Self>) {
-        self.panes[self.pane_target].browser.cached_refresh = None;
-        if self.panes[self.pane_target].browser.read_task.is_some() {
-            self.panes[self.pane_target].browser.refresh_pending = true;
+        self.pane_mut().browser.cached_refresh = None;
+        if self.pane().browser.read_task.is_some() {
+            self.pane_mut().browser.refresh_pending = true;
             return;
         }
         let Some(source) = self.read_source(cx) else {
@@ -457,12 +464,12 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let pane_id = self.pane().id;
-        let tab_id = self.pane().active_tab_id();
+
         let directory_path = match &source {
             ReadSource::Directory(path) => Some(path.clone()),
             _ => None,
         };
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let browser = &mut pane.browser;
         let snapshot_revision = browser.snapshot_revision;
         let show_loading_later = matches!(
@@ -587,13 +594,13 @@ impl App {
             }
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.with_pane(pane_id, |this| {
-                    if this.pane().active_tab_id() == tab_id {
-                        this.finish_active_directory_read(view, result, cx);
-                    } else {
-                        this.finish_resident_directory_read(tab_id, view, result);
-                    }
-                });
+                if this.pane_index(pane_id).is_some() {
+                    this.with_pane(pane_id, |this| {
+                        this.finish_active_directory_read(view, result, cx)
+                    });
+                } else {
+                    this.finish_resident_directory_read(pane_id, view, result);
+                }
             });
         });
         browser.read_task = Some(ReadTask {
@@ -606,7 +613,7 @@ impl App {
                 timer.await;
                 let _ = app.update(cx, |app, cx| {
                     app.with_pane(pane_id, |app| {
-                        let browser = &mut app.panes[app.pane_target].browser;
+                        let browser = &mut app.pane_mut().browser;
                         if browser.snapshot_revision == snapshot_revision
                             && let DirectoryState::Loading { show_message } = &mut browser.state
                         {
@@ -628,7 +635,7 @@ impl App {
         visible: Vec<usize>,
         cx: &mut Context<Self>,
     ) {
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         if !browser.is_current_read(&view.request)
             || !browser.query.is_empty()
             || browser.show_hidden != view.show_hidden
@@ -638,10 +645,10 @@ impl App {
         }
         browser.coverage = SnapshotCoverage::Partial;
         // 完整快照提交后再定位历史锚点和待选中的文件。
-        let restore = browser.tab_restore.take();
+        let restore = browser.pane_restore.take();
         self.replace_snapshot(snapshot, visible, None);
-        let browser = &mut self.panes[self.pane_target].browser;
-        browser.tab_restore = restore;
+        let browser = &mut self.pane_mut().browser;
+        browser.pane_restore = restore;
         cx.notify();
     }
 
@@ -669,14 +676,11 @@ impl App {
         {
             Self::remember_recent(path.clone(), true, cx);
         }
-        self.panes[self.pane_target].browser.read_task = None;
-        let mut refresh_pending =
-            std::mem::take(&mut self.panes[self.pane_target].browser.refresh_pending);
+        self.pane_mut().browser.read_task = None;
+        let mut refresh_pending = std::mem::take(&mut self.pane_mut().browser.refresh_pending);
         match result {
             Ok(None) => {
-                self.panes[self.pane_target]
-                    .browser
-                    .validate_watch(watch_revision);
+                self.pane_mut().browser.validate_watch(watch_revision);
                 self.remember_directory_view();
                 // 条目未变，沿用当前视图，正在进行的筛选也可继续使用原快照。
                 self.restore_snapshot_position();
@@ -687,25 +691,21 @@ impl App {
                 counts,
                 query,
             })) => {
-                let filter_matches = query == self.panes[self.pane_target].browser.query
-                    && options == self.panes[self.pane_target].browser.search_options
-                    && show_hidden == self.panes[self.pane_target].browser.show_hidden
-                    && sort == self.panes[self.pane_target].browser.sort;
+                let filter_matches = query == self.pane().browser.query
+                    && options == self.pane().browser.search_options
+                    && show_hidden == self.pane().browser.show_hidden
+                    && sort == self.pane().browser.sort;
                 if filter_matches {
-                    let browser = &mut self.panes[self.pane_target].browser;
+                    let browser = &mut self.pane_mut().browser;
                     browser.validate_watch(watch_revision);
                     browser.replace_snapshot(Arc::new(snapshot), visible, counts);
                     browser.coverage = SnapshotCoverage::Complete;
                     self.remember_directory_view();
-                } else if matches!(
-                    self.panes[self.pane_target].browser.state,
-                    DirectoryState::Ready(_)
-                ) {
+                } else if matches!(self.pane().browser.state, DirectoryState::Ready(_)) {
                     // 旧索引仍对应当前快照，等后台按最新筛选条件读完再替换。
                     refresh_pending = true;
                 } else {
-                    self.panes[self.pane_target].browser.state =
-                        DirectoryState::Ready(Arc::new(snapshot));
+                    self.pane_mut().browser.state = DirectoryState::Ready(Arc::new(snapshot));
                     self.filter_directory(false, false, cx);
                 }
             }
@@ -713,7 +713,7 @@ impl App {
                 if let Some(path) = directory_path {
                     self.recent_directories.remove_under(&path);
                 }
-                self.panes[self.pane_target].browser.fail_snapshot(error);
+                self.pane_mut().browser.fail_snapshot(error);
             }
         }
         if refresh_pending {
@@ -724,7 +724,7 @@ impl App {
 
     fn finish_resident_directory_read(
         &mut self,
-        tab_id: Uuid,
+        pane_id: Uuid,
         view: DirectoryReadView,
         result: std::io::Result<Option<DirectoryReadResult>>,
     ) {
@@ -736,12 +736,12 @@ impl App {
             sort,
             ..
         } = view;
-        let pane = &mut self.panes[self.pane_target];
-        if let Some(browser) = pane
+        if let Some(browser) = self
             .tabs
             .iter_mut()
-            .find(|tab| tab.id == tab_id)
-            .and_then(BrowserTab::resident_browser_mut)
+            .flat_map(|tab| &mut tab.panes)
+            .find(|pane| pane.id == pane_id && pane.navigation.suspended)
+            .map(|pane| &mut pane.browser)
             && browser.is_current_read(&request)
         {
             browser.read_task = None;
@@ -785,14 +785,12 @@ impl App {
         visible: Vec<usize>,
         counts: Option<HashMap<usize, ChildCount>>,
     ) {
-        self.panes[self.pane_target]
+        self.pane_mut()
             .browser
             .replace_snapshot(snapshot, visible, counts);
     }
 
     pub(super) fn restore_snapshot_position(&mut self) {
-        self.panes[self.pane_target]
-            .browser
-            .restore_snapshot_position();
+        self.pane_mut().browser.restore_snapshot_position();
     }
 }

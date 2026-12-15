@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{AppContext, Context, Entity, Global};
 use settings::config::bookmark::Bookmarks;
@@ -126,7 +126,6 @@ struct Queue {
     pending: Option<Session>,
     recent: Vec<RecentEdit>,
     running: bool,
-    write_after: Option<Instant>,
     error: Option<String>,
 }
 
@@ -232,7 +231,6 @@ impl WorkspaceWriter {
         let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
         // 写盘期间只留下最新的会话快照。
         queue.pending = Some(session);
-        queue.write_after = Some(Instant::now() + Duration::from_millis(250));
         !std::mem::replace(&mut queue.running, true)
     }
 
@@ -245,11 +243,17 @@ impl WorkspaceWriter {
             .clone()
     }
 
+    pub(super) fn save_final_session(&self, session: Session) {
+        if self.enqueue_session(session) {
+            self.drain();
+        } else {
+            self.flush();
+        }
+    }
+
     pub(super) fn flush(&self) {
         // 退出时等待最后一个快照落盘，后台线程不依赖 GPUI 主线程。
-        let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
-        queue.write_after = None;
-        self.0.idle.notify_all();
+        let queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
         drop(
             self.0
                 .idle
@@ -263,19 +267,6 @@ impl WorkspaceWriter {
         loop {
             let (session, recent) = {
                 let mut queue = self.0.queue.lock().expect("会话保存队列的互斥锁不应中毒");
-                // 连续切换期间合并快照，应用退出时则直接提交最后一次保存。
-                while let Some(delay) = queue
-                    .write_after
-                    .and_then(|when| when.checked_duration_since(Instant::now()))
-                {
-                    queue = self
-                        .0
-                        .idle
-                        .wait_timeout(queue, delay)
-                        .expect("会话保存队列的互斥锁不应中毒")
-                        .0;
-                }
-                queue.write_after = None;
                 if queue.pending.is_none() && queue.recent.is_empty() {
                     queue.running = false;
                     self.0.idle.notify_all();
@@ -369,7 +360,6 @@ mod tests {
         let session = |id| Session {
             tabs: Vec::new(),
             active: Some(id),
-            ..Session::default()
         };
         let first = Uuid::new_v4();
         let latest = Uuid::new_v4();

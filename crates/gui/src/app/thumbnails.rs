@@ -176,7 +176,7 @@ struct ThumbnailMemory {
 
 struct ResidentThumbnail {
     image: CachedThumbnail,
-    tabs: HashSet<Uuid>,
+    panes: HashSet<Uuid>,
 }
 
 struct CachedThumbnail {
@@ -231,10 +231,10 @@ impl ThumbnailMemory {
         self.bytes += bytes;
     }
 
-    /// 已展示的封面随目录模型保留，多个标签页共享同一个解码对象。
-    fn retain_for_tab(&mut self, key: &ThumbnailKey, tab: Uuid) -> bool {
+    /// 已展示的封面随目录模型保留，多个窗格共享同一个解码对象。
+    fn retain_for_pane(&mut self, key: &ThumbnailKey, pane: Uuid) -> bool {
         if let Some(entry) = self.resident.get_mut(key) {
-            entry.tabs.insert(tab);
+            entry.panes.insert(pane);
             return true;
         }
         if !self
@@ -252,16 +252,16 @@ impl ThumbnailMemory {
             key.clone(),
             ResidentThumbnail {
                 image,
-                tabs: HashSet::from([tab]),
+                panes: HashSet::from([pane]),
             },
         );
         true
     }
 
-    fn release_for_tab(&mut self, key: &ThumbnailKey, tab: Uuid) {
+    fn release_for_pane(&mut self, key: &ThumbnailKey, pane: Uuid) {
         if let Some(entry) = self.resident.get_mut(key) {
-            entry.tabs.remove(&tab);
-            if entry.tabs.is_empty()
+            entry.panes.remove(&pane);
+            if entry.panes.is_empty()
                 && let Some(mut released) = self.resident.remove(key)
             {
                 self.clock += 1;
@@ -338,13 +338,13 @@ pub(super) struct Thumbnails {
     memory: ThumbnailMemory,
     pending: HashMap<ThumbnailKey, PendingThumbnail>,
     viewports: HashMap<Uuid, HashMap<ThumbnailKey, ThumbnailPriority>>,
-    visible_tabs: Vec<Uuid>,
-    resident_by_tab: HashMap<Uuid, HashSet<ThumbnailKey>>,
+    visible_panes: Vec<Uuid>,
+    resident_by_pane: HashMap<Uuid, HashSet<ThumbnailKey>>,
     preference_revision: u64,
 }
 
 struct PendingThumbnail {
-    tabs: Vec<Uuid>,
+    panes: Vec<Uuid>,
     previews: Vec<WeakEntity<GridPreview>>,
     cancelled: Arc<ThumbnailCancellation>,
     generating: bool,
@@ -367,8 +367,8 @@ impl Thumbnails {
             backlog: VecDeque::new(),
             memory: ThumbnailMemory::default(),
             viewports: HashMap::new(),
-            visible_tabs: Vec::new(),
-            resident_by_tab: HashMap::new(),
+            visible_panes: Vec::new(),
+            resident_by_pane: HashMap::new(),
             preference_revision: 0,
             pending: HashMap::new(),
         }
@@ -431,62 +431,62 @@ impl Thumbnails {
         }
     }
 
-    pub(super) fn release_tab(&mut self, tab_id: Uuid) {
-        if let Some(keys) = self.resident_by_tab.remove(&tab_id) {
+    pub(super) fn release_pane(&mut self, pane_id: Uuid) {
+        if let Some(keys) = self.resident_by_pane.remove(&pane_id) {
             for key in keys {
-                self.memory.release_for_tab(&key, tab_id);
+                self.memory.release_for_pane(&key, pane_id);
             }
         }
-        self.viewports.remove(&tab_id);
-        self.prune_tab(tab_id, |_| false);
+        self.viewports.remove(&pane_id);
+        self.prune_pane(pane_id, |_| false);
     }
 
     pub(super) fn update_viewport(
         &mut self,
-        tab_id: Uuid,
+        pane_id: Uuid,
         priorities: HashMap<ThumbnailKey, ThumbnailPriority>,
     ) {
-        self.prune_tab(tab_id, |key| priorities.contains_key(key));
+        self.prune_pane(pane_id, |key| priorities.contains_key(key));
         for (key, priority) in &priorities {
             if priority.visible {
-                self.retain_for_tab(key, tab_id);
+                self.retain_for_pane(key, pane_id);
             }
         }
-        self.viewports.insert(tab_id, priorities);
+        self.viewports.insert(pane_id, priorities);
     }
 
-    pub(super) fn retain_tab_files(
+    pub(super) fn retain_pane_files(
         &mut self,
-        tab: Uuid,
+        pane: Uuid,
         mut keep: impl FnMut(&ThumbnailKey) -> bool,
     ) {
-        if let Some(keys) = self.resident_by_tab.get_mut(&tab) {
+        if let Some(keys) = self.resident_by_pane.get_mut(&pane) {
             keys.retain(|key| {
                 if keep(key) {
                     true
                 } else {
-                    self.memory.release_for_tab(key, tab);
+                    self.memory.release_for_pane(key, pane);
                     false
                 }
             });
         }
     }
 
-    fn retain_for_tab(&mut self, key: &ThumbnailKey, tab: Uuid) {
-        if self.memory.retain_for_tab(key, tab) {
-            self.resident_by_tab
-                .entry(tab)
+    fn retain_for_pane(&mut self, key: &ThumbnailKey, pane: Uuid) {
+        if self.memory.retain_for_pane(key, pane) {
+            self.resident_by_pane
+                .entry(pane)
                 .or_default()
                 .insert(key.clone());
         }
     }
 
-    fn prune_tab(&mut self, tab_id: Uuid, keep: impl Fn(&ThumbnailKey) -> bool) {
+    fn prune_pane(&mut self, pane_id: Uuid, keep: impl Fn(&ThumbnailKey) -> bool) {
         self.pending.retain(|key, pending| {
             if !keep(key) {
-                pending.tabs.retain(|&tab| tab != tab_id);
+                pending.panes.retain(|&pane| pane != pane_id);
             }
-            if pending.tabs.is_empty() && !pending.generating {
+            if pending.panes.is_empty() && !pending.generating {
                 pending.cancelled.cancel();
                 false
             } else {
@@ -503,7 +503,7 @@ impl Thumbnails {
         &mut self,
         key: &ThumbnailKey,
         desktop_size: DesktopThumbnailSize,
-        tab_id: Uuid,
+        pane_id: Uuid,
         preview: Option<&Entity<GridPreview>>,
         cx: &mut Context<App>,
     ) {
@@ -524,8 +524,8 @@ impl Thumbnails {
             GridPreview::set_availability(preview, PreviewAvailability::Loading, cx);
         }
         if let Some(pending) = self.pending.get_mut(key) {
-            if !pending.tabs.contains(&tab_id) {
-                pending.tabs.push(tab_id);
+            if !pending.panes.contains(&pane_id) {
+                pending.panes.push(pane_id);
             }
             if let Some(subscriber) = subscriber {
                 register_preview(&mut pending.previews, subscriber);
@@ -535,7 +535,7 @@ impl Thumbnails {
         self.pending.insert(
             key.clone(),
             PendingThumbnail {
-                tabs: vec![tab_id],
+                panes: vec![pane_id],
                 previews: subscriber.into_iter().collect(),
                 cancelled: Arc::new(ThumbnailCancellation::default()),
                 generating: false,
@@ -588,7 +588,7 @@ impl Thumbnails {
         cx.spawn(async move |app, cx| {
             let state = job.await;
             let _ = app.update(cx, |app, cx| {
-                let visible_tabs = app.visible_thumbnail_tabs();
+                let visible_panes = app.visible_thumbnail_panes();
                 let cache = &mut app.thumbnails;
                 cache.reads -= 1;
                 if !cancelled.is_cancelled() {
@@ -597,7 +597,7 @@ impl Thumbnails {
                         None => cache.queue_generation(key, cancelled, cx),
                     }
                 }
-                cache.pump(&visible_tabs, cx);
+                cache.pump(&visible_panes, cx);
             });
         })
         .detach();
@@ -623,29 +623,29 @@ impl Thumbnails {
             timer.await;
             if !cancelled.is_cancelled() {
                 let _ = app.update(cx, |app, cx| {
-                    let visible_tabs = app.visible_thumbnail_tabs();
+                    let visible_panes = app.visible_thumbnail_panes();
                     app.thumbnails.backlog.push_back(key);
-                    app.thumbnails.pump(&visible_tabs, cx);
+                    app.thumbnails.pump(&visible_panes, cx);
                 });
             }
         })
         .detach();
     }
 
-    /// 优先服务选中标签页，忽略已经滚出网格绑定范围的预览。
-    pub(super) fn pump(&mut self, visible_tabs: &[Uuid], cx: &mut Context<App>) {
-        self.visible_tabs.clear();
-        self.visible_tabs.extend_from_slice(visible_tabs);
+    /// 优先服务选中窗格，忽略已经滚出网格绑定范围的预览。
+    pub(super) fn pump(&mut self, visible_panes: &[Uuid], cx: &mut Context<App>) {
+        self.visible_panes.clear();
+        self.visible_panes.extend_from_slice(visible_panes);
         self.evict(cx);
         while self.reads < MAX_READS
             && let Some(index) =
-                self.next_job(self.reads_waiting.iter().map(|(key, _)| key), visible_tabs)
+                self.next_job(self.reads_waiting.iter().map(|(key, _)| key), visible_panes)
         {
             let (key, size) = self.reads_waiting.remove(index).expect("读取队列非空");
             self.read(key, size, cx);
         }
         while self.generating < self.generation_limit
-            && let Some(position) = self.next_job(self.backlog.iter(), visible_tabs)
+            && let Some(position) = self.next_job(self.backlog.iter(), visible_panes)
         {
             let key = self.backlog.remove(position).expect("积压队列非空");
             self.start_generation(key, cx);
@@ -743,7 +743,7 @@ impl Thumbnails {
         cx.spawn(async move |app, cx| {
             let state = job.await;
             let _ = app.update(cx, |app, cx| {
-                let visible_tabs = app.visible_thumbnail_tabs();
+                let visible_panes = app.visible_thumbnail_panes();
                 let cache = &mut app.thumbnails;
                 cache.generating -= 1;
                 if let Some(state) = state
@@ -751,7 +751,7 @@ impl Thumbnails {
                 {
                     cache.finish(key, state, cx);
                 }
-                cache.pump(&visible_tabs, cx);
+                cache.pump(&visible_panes, cx);
             });
         })
         .detach();
@@ -760,7 +760,7 @@ impl Thumbnails {
     fn next_job<'a>(
         &self,
         queue: impl Iterator<Item = &'a ThumbnailKey>,
-        visible_tabs: &[Uuid],
+        visible_panes: &[Uuid],
     ) -> Option<usize> {
         let allow_prefetch = self.memory.bytes < CACHE_BYTE_LIMIT
             || self
@@ -771,14 +771,14 @@ impl Thumbnails {
         queue
             .enumerate()
             .filter_map(|(index, key)| {
-                let rank = visible_tabs
+                let rank = visible_panes
                     .iter()
                     .enumerate()
-                    .filter_map(|(pane, tab)| {
-                        let priority = self.viewports.get(tab)?.get(key)?;
+                    .filter_map(|(rank, pane)| {
+                        let priority = self.viewports.get(pane)?.get(key)?;
                         (priority.visible || allow_prefetch).then_some((
                             !priority.visible,
-                            pane,
+                            rank,
                             priority.order,
                         ))
                     })
@@ -801,36 +801,36 @@ impl Thumbnails {
             state.update_preview(&preview, cx);
             true
         });
-        let displaying_tabs: Vec<_> = self
-            .visible_tabs
+        let displaying_panes: Vec<_> = self
+            .visible_panes
             .iter()
             .copied()
-            .filter(|tab| {
+            .filter(|pane| {
                 self.viewports
-                    .get(tab)
+                    .get(pane)
                     .and_then(|viewport| viewport.get(&key))
                     .is_some_and(|priority| priority.visible)
             })
             .collect();
         self.memory.insert(key.clone(), state, previews);
-        for tab in displaying_tabs {
-            self.retain_for_tab(&key, tab);
+        for pane in displaying_panes {
+            self.retain_for_pane(&key, pane);
         }
         self.evict(cx);
     }
 
     fn is_pinned(&self, key: &ThumbnailKey) -> bool {
-        Self::key_is_pinned(&self.viewports, &self.visible_tabs, key)
+        Self::key_is_pinned(&self.viewports, &self.visible_panes, key)
     }
 
     fn key_is_pinned(
         viewports: &HashMap<Uuid, HashMap<ThumbnailKey, ThumbnailPriority>>,
-        visible_tabs: &[Uuid],
+        visible_panes: &[Uuid],
         key: &ThumbnailKey,
     ) -> bool {
-        visible_tabs.iter().any(|tab| {
+        visible_panes.iter().any(|pane| {
             viewports
-                .get(tab)
+                .get(pane)
                 .and_then(|viewport| viewport.get(key))
                 .is_some_and(|priority| priority.visible)
         })
@@ -840,11 +840,11 @@ impl Thumbnails {
         let resident =
             self.memory
                 .evict_resident(RESIDENT_BYTE_LIMIT, RESIDENT_RECORD_LIMIT, |key| {
-                    Self::key_is_pinned(&self.viewports, &self.visible_tabs, key)
+                    Self::key_is_pinned(&self.viewports, &self.visible_panes, key)
                 });
         for (key, entry) in resident {
-            for tab in entry.tabs {
-                if let Some(keys) = self.resident_by_tab.get_mut(&tab) {
+            for pane in entry.panes {
+                if let Some(keys) = self.resident_by_pane.get_mut(&pane) {
                     keys.remove(&key);
                 }
             }
@@ -853,7 +853,7 @@ impl Thumbnails {
         for entry in self
             .memory
             .evict(CACHE_BYTE_LIMIT, CACHE_RECORD_LIMIT, |key| {
-                Self::key_is_pinned(&self.viewports, &self.visible_tabs, key)
+                Self::key_is_pinned(&self.viewports, &self.visible_panes, key)
             })
         {
             Self::drop_entry(entry, cx);
@@ -916,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn releases_thumbnail_work_only_when_no_tab_needs_it() {
+    fn releases_thumbnail_work_only_when_no_pane_needs_it() {
         let left = Uuid::new_v4();
         let right = Uuid::new_v4();
         let key = |path: &str| ThumbnailKey {
@@ -942,14 +942,14 @@ mod tests {
             backlog: VecDeque::from([old.clone(), shared.clone()]),
             memory: ThumbnailMemory::default(),
             viewports: HashMap::new(),
-            visible_tabs: Vec::new(),
-            resident_by_tab: HashMap::new(),
+            visible_panes: Vec::new(),
+            resident_by_pane: HashMap::new(),
             preference_revision: 0,
             pending: HashMap::from([
                 (
                     old.clone(),
                     PendingThumbnail {
-                        tabs: vec![left],
+                        panes: vec![left],
                         previews: Vec::new(),
                         cancelled: old_cancelled.clone(),
                         generating: false,
@@ -959,7 +959,7 @@ mod tests {
                 (
                     shared.clone(),
                     PendingThumbnail {
-                        tabs: vec![left, right],
+                        panes: vec![left, right],
                         previews: Vec::new(),
                         cancelled: shared_cancelled.clone(),
                         generating: false,
@@ -993,7 +993,7 @@ mod tests {
             thumbnails.next_job(thumbnails.backlog.iter(), &[right, left]),
             Some(1)
         );
-        thumbnails.release_tab(left);
+        thumbnails.release_pane(left);
         assert!(old_cancelled.is_cancelled());
         assert!(!thumbnails.pending.contains_key(&old));
         assert!(!shared_cancelled.is_cancelled());
@@ -1004,9 +1004,9 @@ mod tests {
 
         thumbnails.backlog.clear();
         thumbnails.pending.get_mut(&shared).unwrap().generating = true;
-        thumbnails.release_tab(right);
+        thumbnails.release_pane(right);
         assert!(!shared_cancelled.is_cancelled());
-        assert_eq!(thumbnails.pending[&shared].tabs, [] as [Uuid; 0]);
+        assert_eq!(thumbnails.pending[&shared].panes, [] as [Uuid; 0]);
     }
 
     #[test]
@@ -1055,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn displayed_thumbnails_survive_prefetch_eviction_until_the_last_tab_releases() {
+    fn displayed_thumbnails_survive_prefetch_eviction_until_the_last_pane_releases() {
         let renderer = SvgRenderer::new(Arc::new(()));
         let image = decode(one_pixel_png().to_vec(), &renderer).unwrap();
         let key = ThumbnailKey {
@@ -1073,14 +1073,14 @@ mod tests {
             ThumbnailState::Ready(image.clone()),
             Vec::new(),
         );
-        assert!(memory.retain_for_tab(&key, first));
-        assert!(memory.retain_for_tab(&key, second));
-        memory.release_for_tab(&key, first);
+        assert!(memory.retain_for_pane(&key, first));
+        assert!(memory.retain_for_pane(&key, second));
+        memory.release_for_pane(&key, first);
         assert_eq!(memory.bytes, 0);
         assert_eq!(memory.evict(0, 0, |_| false).len(), 0);
         assert!(matches!(&memory.get(&key).unwrap().state,
             ThumbnailState::Ready(resident) if Arc::ptr_eq(&image, resident)));
-        memory.release_for_tab(&key, second);
+        memory.release_for_pane(&key, second);
         assert_eq!(memory.evict(0, 0, |_| false).len(), 1);
         assert!(memory.get(&key).is_none());
     }
@@ -1089,7 +1089,7 @@ mod tests {
     fn resident_budget_evicts_the_oldest_offscreen_thumbnail() {
         let renderer = SvgRenderer::new(Arc::new(()));
         let image = decode(one_pixel_png().to_vec(), &renderer).unwrap();
-        let tab = Uuid::new_v4();
+        let pane = Uuid::new_v4();
         let key = |name: &str| ThumbnailKey {
             path: name.into(),
             modified: UNIX_EPOCH,
@@ -1105,13 +1105,13 @@ mod tests {
                 ThumbnailState::Ready(image.clone()),
                 Vec::new(),
             );
-            assert!(memory.retain_for_tab(key, tab));
+            assert!(memory.retain_for_pane(key, pane));
         }
         assert_eq!(memory.resident_bytes, 12);
         let evicted = memory.evict_resident(8, 8, |key| *key == visible);
         assert_eq!(evicted.len(), 1);
         assert_eq!(evicted[0].0, old);
-        assert!(evicted[0].1.tabs.contains(&tab));
+        assert!(evicted[0].1.panes.contains(&pane));
         assert_eq!(memory.resident_bytes, 8);
         assert!(memory.get(&visible).is_some());
         assert!(memory.get(&recent).is_some());
@@ -1140,8 +1140,8 @@ mod tests {
             backlog: VecDeque::new(),
             memory: ThumbnailMemory::default(),
             viewports: HashMap::new(),
-            visible_tabs: Vec::new(),
-            resident_by_tab: HashMap::new(),
+            visible_panes: Vec::new(),
+            resident_by_pane: HashMap::new(),
             preference_revision: 0,
             pending: HashMap::new(),
         };

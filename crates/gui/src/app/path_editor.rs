@@ -25,7 +25,7 @@ pub(super) struct PathEditor {
 
 impl App {
     pub(super) fn reset_path_suggestions(&mut self) {
-        self.panes[self.pane_target].path_editor = PathEditor::default();
+        self.pane_mut().path_editor = PathEditor::default();
     }
 
     pub(super) fn check_path_input(
@@ -63,7 +63,7 @@ impl App {
         let base = self.location().map(Path::to_owned).or_else(|| home.clone());
         self.reset_path_suggestions();
         cx.notify();
-        let editor = &mut self.panes[self.pane_target].path_editor;
+        let editor = &mut self.pane_mut().path_editor;
 
         editor.work = Some(cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor();
@@ -100,10 +100,10 @@ impl App {
                             }
                         }
                         PathLookup::Open(Err(error)) => {
-                            this.panes[this.pane_target].path_editor.error = Some(error);
+                            this.pane_mut().path_editor.error = Some(error);
                         }
                         PathLookup::Suggest(suggestions) => {
-                            this.panes[this.pane_target].path_editor.suggestions = suggestions;
+                            this.pane_mut().path_editor.suggestions = suggestions;
                         }
                     }
                     cx.notify();
@@ -113,7 +113,7 @@ impl App {
     }
 
     fn move_path_suggestion(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let editor = &mut self.panes[self.pane_target].path_editor;
+        let editor = &mut self.pane_mut().path_editor;
         let count = editor.suggestions.len();
         if count == 0 {
             cx.propagate();

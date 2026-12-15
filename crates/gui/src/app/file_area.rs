@@ -203,7 +203,7 @@ impl App {
         let recent = self.current_location() == Some(&Location::Recent);
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
-        let pane = &self.panes[self.pane_target];
+        let pane = self.pane();
         let pane_id = pane.id;
         let browser = &pane.browser;
         let count = browser.visible.len();
@@ -231,7 +231,7 @@ impl App {
         } else {
             "正在筛选…"
         };
-        let (message, status) = match &self.panes[self.pane_target].browser.state {
+        let (message, status) = match &self.pane().browser.state {
             DirectoryState::Unavailable => (Some("无法定位主文件夹".to_owned()), String::new()),
             DirectoryState::Loading { show_message } => (
                 show_message.then(|| {
@@ -267,7 +267,7 @@ impl App {
                     && directory.read_errors == 0
                 {
                     Some("回收站是空的")
-                } else if count == 0 && self.panes[self.pane_target].browser.query.is_empty() {
+                } else if count == 0 && self.pane().browser.query.is_empty() {
                     Some("没有可显示的项目")
                 } else if count == 0 {
                     Some("没有匹配的项目")
@@ -294,7 +294,7 @@ impl App {
         };
 
         let row_height = layout.row_height;
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         let positioning = browser.restore_row.is_some() || browser.reveal_row.is_some();
         if layout.grid {
             browser.stop_child_counts();
@@ -335,7 +335,8 @@ impl App {
             .then(|| self.file_list_table(width, layout.icon_size, message.take(), window, cx));
         let owner = cx.weak_entity();
         let zoom_owner = owner.clone();
-        let status_error = self.panes[self.pane_target]
+        let status_error = self
+            .pane()
             .browser
             .action_error
             .clone()
@@ -630,7 +631,7 @@ impl App {
             .actions
             .blank_double_click
             .to_command();
-        self.panes[self.pane_target].browser.clear_selection();
+        self.pane_mut().browser.clear_selection();
         cx.notify();
         if click_count != 2 {
             return;
@@ -726,7 +727,7 @@ impl App {
                         if app.pane().id != pane_id || !app.pane_changes_allowed() {
                             return;
                         }
-                        let browser = &mut app.panes[app.pane_target].browser;
+                        let browser = &mut app.pane_mut().browser;
                         Self::measure_selection_hitboxes(browser, layout, viewport, window);
                         let over_entry = browser
                             .selection_hitboxes
@@ -748,7 +749,7 @@ impl App {
                         if app.pane().id != pane_id {
                             return;
                         }
-                        let browser = &mut app.panes[app.pane_target].browser;
+                        let browser = &mut app.pane_mut().browser;
                         let changed = if event.dragging() && browser.selection_drag_active() {
                             Self::measure_selection_hitboxes(browser, layout, viewport, window);
                             browser.update_selection_drag(event.position, viewport)
@@ -770,7 +771,7 @@ impl App {
                         if app.pane().id != pane_id {
                             return;
                         }
-                        let browser = &mut app.panes[app.pane_target].browser;
+                        let browser = &mut app.pane_mut().browser;
                         browser.update_selection_drag(event.position, viewport);
                         if browser.finish_selection_drag() {
                             window.focus(&app.focus, cx);
@@ -787,15 +788,15 @@ impl App {
     }
 
     pub(super) fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = &mut self.tabs[self.active_tab].panes[self.pane_target];
         if pane.view_mode != mode {
-            self.thumbnails.release_tab(pane.active_tab_id());
+            self.thumbnails.release_pane(pane.id);
             pane.view_mode = mode;
             pane.browser.stop_child_counts();
             pane.zoom_step = clamp_zoom_step(mode, pane.zoom_step);
             pane.browser.scroll = UniformListScrollHandle::new();
             pane.browser.reset_grid_scroll();
-            self.thumbnails.pump(&self.visible_thumbnail_tabs(), cx);
+            self.thumbnails.pump(&self.visible_thumbnail_panes(), cx);
             self.save_workspace(cx);
         }
     }

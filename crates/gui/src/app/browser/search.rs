@@ -12,7 +12,7 @@ use gpui_kit::{Context, UniformListScrollHandle, Window};
 use settings::config::tab::Location;
 use vfs::{Directory, hidden_under};
 
-use super::{App, Browser, DirectoryState, FilterPhase, ReadTask, Selection, TabBrowseState};
+use super::{App, Browser, DirectoryState, FilterPhase, PaneBrowseState, ReadTask, Selection};
 
 const IMMEDIATE_SEARCH_LIMIT: usize = 2_048;
 
@@ -93,7 +93,7 @@ impl App {
             return;
         }
         let path = self.location().and_then(Path::to_str).map(str::to_owned);
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         pane.search_open = true;
         pane.search.update(cx, |input, cx| {
             if !pane.browser.search_options.content()
@@ -114,7 +114,7 @@ impl App {
             return;
         }
         cx.stop_propagation();
-        self.panes[self.pane_target].search_open = false;
+        self.pane_mut().search_open = false;
         self.reset_path_suggestions();
         self.pane()
             .search
@@ -170,14 +170,12 @@ impl App {
             return;
         }
         if browser.query.is_empty() && query.is_empty() {
-            self.panes[self.pane_target]
-                .browser
-                .set_search_pattern(input, options);
+            self.pane_mut().browser.set_search_pattern(input, options);
             cx.notify();
             return;
         }
         if browser.query.is_empty() && !query.is_empty() && self.location().is_some() {
-            let browser = &mut self.panes[self.pane_target].browser;
+            let browser = &mut self.pane_mut().browser;
             browser.search_origin = Some(browser.take_browse_position());
             if browser.coverage == super::SnapshotCoverage::Complete
                 && let DirectoryState::Ready(snapshot) = &browser.state
@@ -190,18 +188,16 @@ impl App {
                 });
             }
         }
-        self.panes[self.pane_target]
-            .browser
-            .set_search_pattern(input, options);
+        self.pane_mut().browser.set_search_pattern(input, options);
         if self.recursive_search() {
-            let browser = &mut self.panes[self.pane_target].browser;
-            browser.tab_restore = None;
+            let browser = &mut self.pane_mut().browser;
+            browser.pane_restore = None;
             browser.clear_selection();
             self.start_directory_search(SearchUpdate::Typing, cx);
         } else if let Some(path) = self.location().map(Path::to_owned) {
             self.leave_directory_search(&path, cx);
         } else if self.pane().browser.search_error().is_some() {
-            let browser = &mut self.panes[self.pane_target].browser;
+            let browser = &mut self.pane_mut().browser;
             browser.filter_task = None;
             browser.stop_child_counts();
             browser.clear_selection();
@@ -214,19 +210,22 @@ impl App {
     }
 
     fn leave_directory_search(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         browser.reset_entries();
         browser.clear_selection();
-        let restore = browser.search_origin.take().map(|position| TabBrowseState {
-            position,
-            ..TabBrowseState::default()
-        });
-        browser.tab_restore = None;
+        let restore = browser
+            .search_origin
+            .take()
+            .map(|position| PaneBrowseState {
+                position,
+                ..PaneBrowseState::default()
+            });
+        browser.pane_restore = None;
         browser.filtering = FilterPhase::Idle;
         self.watch_directory(path, cx);
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         if let Some(base) = browser.search_base.take() {
-            browser.tab_restore = restore;
+            browser.pane_restore = restore;
             let changed = base.sort != browser.sort || base.show_hidden != browser.show_hidden;
             let mut visible = base.visible;
             if !browser.show_hidden && base.show_hidden {
@@ -246,7 +245,7 @@ impl App {
             };
             self.restore_cached_directory(path);
             // 缓存可能缺少原选区，等新快照就绪再恢复。
-            self.panes[self.pane_target].browser.tab_restore = restore;
+            self.pane_mut().browser.pane_restore = restore;
         }
         // 切换监听时可能丢掉等待合并的事件，退出搜索后始终核对目录。
         self.refresh_directory(cx);
@@ -260,7 +259,7 @@ impl App {
         if !self.pane().browser.show_hidden
             && let Some(root) = self.location().map(Path::to_owned)
         {
-            let browser = &mut self.panes[self.pane_target].browser;
+            let browser = &mut self.pane_mut().browser;
             if let DirectoryState::Ready(snapshot) = &browser.state {
                 let anchor = browser.scroll_anchor();
                 let previous_len = browser.visible.len();
@@ -284,7 +283,7 @@ impl App {
             return;
         };
         self.watch_directory(&root, cx);
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let pane_id = pane.id;
         let browser = &mut pane.browser;
         browser.cached_refresh = None;
@@ -368,7 +367,7 @@ impl App {
                 }
                 let applied = app.update(cx, |app, cx| {
                     app.with_pane(pane_id, |app| {
-                        let browser = &mut app.panes[app.pane_target].browser;
+                        let browser = &mut app.pane_mut().browser;
                         browser.append_search_batch(batch);
                         cx.notify();
                     })
@@ -424,7 +423,7 @@ impl App {
                     if request.load(Relaxed) {
                         return;
                     }
-                    let browser = &mut app.panes[app.pane_target].browser;
+                    let browser = &mut app.pane_mut().browser;
                     browser.read_task = None;
                     let pending = std::mem::take(&mut browser.refresh_pending);
                     match result {

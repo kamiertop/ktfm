@@ -10,21 +10,21 @@ use gpui_kit::component::resizable::{
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Bounds, CursorStyle, Div, Entity, MouseButton, MouseDownEvent, Pixels,
-    SharedString, Size, Stateful, Window, div, px, size,
+    AnyElement, AppContext, Div, Entity, MouseButton, MouseDownEvent, Pixels, PromptButton,
+    PromptLevel, SharedString, Size, Stateful, Window, div, px, size,
 };
-use settings::config::tab::{GridSession, Location, PaneColumn, SplitLayout};
+use settings::config::tab::{Location, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
 use uuid::Uuid;
 
 use super::App;
 use super::breadcrumb::BreadcrumbScroll;
 use super::browser::{Browser, PendingSelection};
-use super::embed_terminal::TerminalResize;
+use super::embed_terminal::{PaneTerminal, TerminalResize};
 use super::file_table::FileTable;
 use super::path_editor::PathEditor;
 use super::preferences::ActivePreferences;
-use super::tabs::{BrowserTab, PageDrag, restore_tab_items};
+use super::tabs::PaneNavigation;
 use super::tags::TagChange;
 use crate::style::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TITLE_BAR_HEIGHT};
 
@@ -61,7 +61,6 @@ const LIST_ZOOM_SIZES: [Pixels; 9] = [
     px(56.),
     px(64.),
 ];
-const FINE_STEPS_PER_LEGACY_STEP: i8 = 4;
 
 fn zoom_sizes(mode: ViewMode) -> &'static [Pixels] {
     match mode {
@@ -81,15 +80,6 @@ pub(super) fn zoom_icon_size(mode: ViewMode, step: i8) -> Pixels {
     sizes[index]
 }
 
-fn restored_zoom_step(mode: ViewMode, step: i8, fine_zoom_steps: bool) -> i8 {
-    let step = if fine_zoom_steps {
-        step
-    } else {
-        step.saturating_mul(FINE_STEPS_PER_LEGACY_STEP)
-    };
-    clamp_zoom_step(mode, step)
-}
-
 mod drop;
 pub(super) use drop::{FileDropTarget, folder_drop_feedback};
 mod layout;
@@ -102,8 +92,8 @@ pub(super) struct BrowserPane {
     pub(super) folder_drop_hovered: Rc<Cell<bool>>,
     split_drop_hover: [Rc<Cell<Option<std::time::Instant>>>; 4],
     measured_size: Option<Size<Pixels>>,
-    pub(super) tabs: Vec<BrowserTab>,
-    pub(super) active_tab: usize,
+    pub(super) navigation: PaneNavigation,
+    pub(super) terminal: PaneTerminal,
     pub(super) navigation_revision: u64,
     pub(super) search: Entity<InputState>,
     pub(super) search_open: bool,
@@ -122,32 +112,15 @@ impl BrowserPane {
         self.search_open || !self.browser.query.is_empty()
     }
 
-    pub(super) fn active_tab_id(&self) -> Uuid {
-        self.tabs[self.active_tab].id
-    }
-
-    pub(super) fn restore_view(
-        &mut self,
-        mode: Option<ViewMode>,
-        zoom_step: i8,
-        fine_zoom_steps: bool,
-    ) {
-        if let Some(mode) = mode {
-            self.view_mode = mode;
-        }
-        self.zoom_step = restored_zoom_step(self.view_mode, zoom_step, fine_zoom_steps);
-    }
-
     pub(super) fn new(
-        tabs: Vec<BrowserTab>,
-        active_tab: usize,
+        navigation: PaneNavigation,
         window: &mut Window,
         cx: &mut Context<App>,
     ) -> Self {
         let id = Uuid::new_v4();
         let view = &cx.global::<ActivePreferences>().0.view;
         let view_mode = view.view_mode;
-        let show_hidden = tabs[active_tab].show_hidden;
+        let show_hidden = navigation.show_hidden;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径或搜索文件"));
         cx.observe(&search, move |app, search, cx| {
             let query = search.read(cx).value().to_string();
@@ -176,8 +149,8 @@ impl BrowserPane {
             measured_size: None,
             folder_drop_hovered: Rc::default(),
             split_drop_hover: Default::default(),
-            tabs,
-            active_tab,
+            navigation,
+            terminal: PaneTerminal::default(),
             navigation_revision: 0,
             search,
             search_open: false,
@@ -205,48 +178,57 @@ impl App {
     pub(super) fn with_pane<R>(&mut self, id: Uuid, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let index = self.pane_index(id)?;
         let previous = self.pane().id;
-        let active = self.panes[self.active_pane].id;
+        let active = self.tab().focused_pane().id;
         self.pane_target = index;
         let result = f(self);
         // 布局变更可能移动或删除旧窗格；回调主动切换焦点时保留新目标。
-        self.pane_target = if self.panes[self.active_pane].id == active {
-            self.pane_index(previous).unwrap_or(self.active_pane)
+        self.pane_target = if self.tab().focused_pane().id == active {
+            self.pane_index(previous).unwrap_or(self.tab().active_pane)
         } else {
-            self.active_pane
+            self.tab().active_pane
         };
         Some(result)
     }
 
-    pub(super) fn pane(&self) -> &BrowserPane {
-        &self.panes[self.pane_target]
+    pub(super) fn pane_mut(&mut self) -> &mut BrowserPane {
+        &mut self.tabs[self.active_tab].panes[self.pane_target]
     }
 
-    pub(super) fn visible_thumbnail_tabs(&self) -> Vec<Uuid> {
-        std::iter::once(&self.panes[self.active_pane])
+    pub(super) fn pane(&self) -> &BrowserPane {
+        &self.tab().panes[self.pane_target]
+    }
+
+    pub(super) fn is_active_split_pane(&self) -> bool {
+        self.tab().panes.len() > 1 && self.pane_target == self.tab().active_pane
+    }
+
+    pub(super) fn visible_thumbnail_panes(&self) -> Vec<Uuid> {
+        std::iter::once(self.tab().focused_pane())
             .chain(
-                self.panes
+                self.tab()
+                    .panes
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, pane)| (index != self.active_pane).then_some(pane)),
+                    .filter_map(|(index, pane)| (index != self.tab().active_pane).then_some(pane)),
             )
             .filter(|pane| pane.view_mode == ViewMode::Grid)
-            .map(BrowserPane::active_tab_id)
+            .map(|pane| pane.id)
             .collect()
     }
 
     pub(super) fn ordered_panes(&self) -> impl Iterator<Item = &BrowserPane> {
-        self.panes.iter()
+        self.tab().panes.iter()
     }
 
     pub(super) fn pane_index(&self, id: Uuid) -> Option<usize> {
-        self.panes.iter().position(|pane| pane.id == id)
+        self.tab().panes.iter().position(|pane| pane.id == id)
     }
 
     pub(super) fn select_pane(&mut self, index: usize) {
-        for pane in &mut self.panes {
+        for pane in &mut self.tabs[self.active_tab].panes {
             pane.browser.finish_selection_drag();
         }
-        self.active_pane = index;
+        self.tabs[self.active_tab].active_pane = index;
         self.pane_target = index;
     }
 
@@ -267,12 +249,15 @@ impl App {
     }
 
     pub(super) fn can_split(&self, layout: SplitLayout) -> bool {
-        self.pane_layout.can_split(self.active_pane, layout)
+        self.tab()
+            .pane_layout
+            .can_split(self.tab().active_pane, layout)
     }
 
     pub(super) fn can_open_in_split(&self) -> bool {
         self.pane_changes_allowed()
             && self
+                .tab()
                 .pane_layout
                 .open_split_layout(self.pane_target)
                 .is_some()
@@ -287,23 +272,27 @@ impl App {
         if !self.pane_changes_allowed() {
             return;
         }
-        let Some(layout) = self.pane_layout.open_split_layout(self.pane_target) else {
+        let Some(layout) = self.tab().pane_layout.open_split_layout(self.pane_target) else {
             return;
         };
-        let index = self
-            .pane_layout
-            .split_adjacent(self.pane_target, layout, true);
+        let index =
+            self.tabs[self.active_tab]
+                .pane_layout
+                .split_adjacent(self.pane_target, layout, true);
         self.insert_split_pane(index, Some(Location::directory(path)), None, window, cx);
     }
 
     pub(super) fn can_merge_vertical(&self) -> bool {
-        self.pane_layout.columns[self.pane_layout.pane_column(self.active_pane).0].rows == 2
+        let tab = self.tab();
+        let (column, _) = tab.pane_layout.pane_column(tab.active_pane);
+        tab.pane_layout.columns[column].rows == 2
     }
 
     pub(super) fn can_merge_horizontal(&self) -> bool {
-        let (column, row, _) = self.pane_layout.pane_row(self.active_pane);
-        let current = &self.pane_layout.columns[column];
-        current.row_panes[row] > 1 || self.pane_layout.columns.len() > 1
+        let tab = self.tab();
+        let (column, row, _) = tab.pane_layout.pane_row(tab.active_pane);
+        let columns = &tab.pane_layout.columns;
+        columns[column].row_panes[row] > 1 || columns.len() > 1
     }
 
     pub(super) fn open_split(
@@ -316,7 +305,8 @@ impl App {
         if !self.pane_changes_allowed() || !self.can_split(layout) {
             return;
         }
-        let index = self.pane_layout.split(self.active_pane, layout, forward);
+        let tab = &mut self.tabs[self.active_tab];
+        let index = tab.pane_layout.split(tab.active_pane, layout, forward);
         self.insert_split_pane(index, self.current_location().cloned(), None, window, cx);
     }
 
@@ -328,12 +318,11 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = BrowserTab::new(Uuid::new_v4(), location);
-        let pane = BrowserPane::new(vec![tab], 0, window, cx);
-        self.panes.insert(index, pane);
+        let pane = BrowserPane::new(PaneNavigation::new(location), window, cx);
+        self.tabs[self.active_tab].panes.insert(index, pane);
         self.select_pane(index);
         self.load_directory(window, cx);
-        let browser = &mut self.panes[index].browser;
+        let browser = &mut self.pane_mut().browser;
         if let Some(path) = reveal {
             let visible = browser.visible_entry_index(&path).is_some();
             browser.pending_selection = Some(PendingSelection::reveal(
@@ -348,75 +337,70 @@ impl App {
         self.save_workspace(cx);
     }
 
-    pub(super) fn restore_split(
-        &mut self,
-        grid: Option<GridSession>,
-        fine_zoom_steps: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(grid) = grid else { return };
-        let Some(layout) = PaneLayout::restore(grid.columns, grid.panes.len() + 1) else {
-            // 布局异常时，仍可在主窗格打开保存的标签。
-            for pane in grid.panes {
-                let (tabs, _) = restore_tab_items(
-                    &pane.tabs,
-                    pane.active,
-                    self.tag_state.read(cx).loaded_tags(),
-                    None,
-                );
-                self.panes[self.pane_target].tabs.extend(tabs);
-            }
-            return;
-        };
-        self.pane_layout = layout;
-        for pane in grid.panes {
-            let (tabs, selected) = restore_tab_items(
-                &pane.tabs,
-                pane.active,
-                self.tag_state.read(cx).loaded_tags(),
-                self.home().map(ToOwned::to_owned),
-            );
-            let mut restored = BrowserPane::new(tabs, selected, window, cx);
-            restored.restore_view(pane.view_mode, pane.zoom_step, fine_zoom_steps);
-            self.panes.push(restored);
-        }
-        let inactive: Vec<_> = self
-            .panes
-            .iter()
-            .filter(|pane| pane.id != self.panes[self.active_pane].id)
-            .map(|pane| pane.id)
-            .collect();
-        for id in inactive {
-            self.with_pane(id, |app| app.load_directory(window, cx));
-        }
-        self.select_pane(grid.active_index.min(self.panes.len() - 1));
-    }
-
     pub(super) fn focus_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index != self.active_pane && self.pane_changes_allowed() {
+        if index != self.tab().active_pane && self.pane_changes_allowed() {
             self.select_pane(index);
             window.focus(&self.focus, cx);
             self.save_workspace(cx);
         }
     }
 
-    fn merge_neighbor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pane_changes_allowed() {
+    pub(super) fn close_current_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close_pane(self.tab().active_pane, window, cx);
+    }
+
+    fn request_close_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pane_changes_allowed() || self.tab().panes.len() == 1 || window.has_active_prompt()
+        {
             return;
         }
-        let id = self.ordered_panes().nth(index).expect("相邻窗格存在").id;
-        self.with_pane(id, |app| app.remember_active_tab(cx));
-        let (column, row, _) = self.pane_layout.pane_row(index);
-        self.pane_layout.remove_pane(column, row);
-        let mut pane = self.panes.remove(index);
-        self.select_pane(self.active_pane - usize::from(index < self.active_pane));
-        let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
-        for tab in &mut pane.tabs {
-            self.thumbnails.release_tab(tab.id);
-            tab.release_resident_view(remember);
+        let tab = self.tab();
+        let target = &tab.panes[index];
+        if !target.terminal.is_running(cx) {
+            self.remove_pane(index, window, cx);
+            return;
         }
-        self.panes[self.pane_target].tabs.extend(pane.tabs);
+        let focused = tab.focused_pane().id;
+        let target_id = target.id;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "关闭窗格和终端？",
+            Some("此窗格中的终端仍在运行，关闭后可能中断其中的任务。"),
+            &[
+                PromptButton::cancel("取消"),
+                PromptButton::new("关闭窗格和终端"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |owner, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = owner.update_in(cx, |app, window, cx| {
+                // 等待确认期间可能切换标签或改变布局，不能关闭新出现的窗格。
+                if app.pane_changes_allowed()
+                    && app.tab().focused_pane().id == focused
+                    && app
+                        .tab()
+                        .panes
+                        .get(index)
+                        .is_some_and(|pane| pane.id == target_id)
+                {
+                    app.remove_pane(index, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn remove_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.active_tab];
+        let Some(active) = tab.pane_layout.close_pane(index, tab.active_pane) else {
+            return;
+        };
+        let pane = tab.panes.remove(index);
+        self.select_pane(active);
+        self.thumbnails.release_pane(pane.id);
         window.focus(&self.focus, cx);
         self.save_workspace(cx);
     }
@@ -426,81 +410,26 @@ impl App {
             .neighbor(SplitLayout::Stacked, true)
             .or_else(|| self.neighbor(SplitLayout::Stacked, false))
         {
-            self.merge_neighbor(index, window, cx);
+            self.request_close_pane(index, window, cx);
         }
     }
 
     pub(super) fn merge_horizontal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (column, row, start) = self.pane_layout.pane_row(self.active_pane);
-        let count = self.pane_layout.columns[column].row_panes[row];
+        let (column, row, start) = self.tab().pane_layout.pane_row(self.tab().active_pane);
+        let count = self.tab().pane_layout.columns[column].row_panes[row];
         let index = if count > 1 {
             // 行内有分栏时，先合并同行窗格。
-            if self.active_pane + 1 < start + count {
-                Some(self.active_pane + 1)
+            if self.tab().active_pane + 1 < start + count {
+                Some(self.tab().active_pane + 1)
             } else {
-                Some(self.active_pane - 1)
+                Some(self.tab().active_pane - 1)
             }
         } else {
             self.neighbor(SplitLayout::SideBySide, true)
                 .or_else(|| self.neighbor(SplitLayout::SideBySide, false))
         };
         if let Some(index) = index {
-            self.merge_neighbor(index, window, cx);
-        }
-    }
-
-    pub(super) fn close_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pane_changes_allowed() || self.panes.len() == 1 {
-            return;
-        }
-        let inactive: Vec<_> = self
-            .panes
-            .iter()
-            .filter(|pane| pane.id != self.panes[self.active_pane].id)
-            .map(|pane| pane.id)
-            .collect();
-        for id in inactive {
-            self.with_pane(id, |app| app.remember_active_tab(cx));
-        }
-        let mut active = self.panes.remove(self.active_pane);
-        let remember = cx.global::<ActivePreferences>().0.view.remember_tab_state;
-        for mut pane in self.panes.drain(..) {
-            for tab in &mut pane.tabs {
-                self.thumbnails.release_tab(tab.id);
-                tab.release_resident_view(remember);
-            }
-            active.tabs.extend(pane.tabs);
-        }
-        self.panes.push(active);
-        self.select_pane(0);
-        self.pane_layout = PaneLayout::default();
-        window.focus(&self.focus, cx);
-        self.save_workspace(cx);
-    }
-
-    pub(super) fn close_empty_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.len() > 1 && self.pane_changes_allowed() {
-            let (column, row, start) = self.pane_layout.pane_row(self.active_pane);
-            let layout = self.pane_layout.columns[column];
-            let index = if layout.row_panes[row] > 1 {
-                self.active_pane.min(start + layout.row_panes[row] - 2)
-            } else if layout.rows == 2 {
-                if row == 0 {
-                    start
-                } else {
-                    start - layout.row_panes[0]
-                }
-            } else {
-                self.active_pane.min(self.panes.len() - 2)
-            };
-            self.pane_layout.remove_pane(column, row);
-            let pane = self.panes.remove(self.active_pane);
-            for tab in &pane.tabs {
-                self.thumbnails.release_tab(tab.id);
-            }
-            self.select_pane(index);
-            window.focus(&self.focus, cx);
-            self.save_workspace(cx);
+            self.request_close_pane(index, window, cx);
         }
     }
 
@@ -512,9 +441,10 @@ impl App {
     ) {
         self.sync_tag_change(event, window, cx);
         let inactive: Vec<_> = self
+            .tab()
             .panes
             .iter()
-            .filter(|pane| pane.id != self.panes[self.active_pane].id)
+            .filter(|pane| pane.id != self.tab().focused_pane().id)
             .map(|pane| pane.id)
             .collect();
         for id in inactive {
@@ -536,7 +466,9 @@ impl App {
     }
 
     fn neighbor(&self, layout: SplitLayout, forward: bool) -> Option<usize> {
-        self.pane_layout.neighbor(self.active_pane, layout, forward)
+        self.tab()
+            .pane_layout
+            .neighbor(self.tab().active_pane, layout, forward)
     }
 
     // 行、列和单行窗格数量均由分屏上限约束，可精确转换为布局比例。
@@ -550,15 +482,14 @@ impl App {
     ) -> AnyElement {
         let width = available.width.max(px(0.));
         let height = (available.height - TITLE_BAR_HEIGHT - border_width * 2.).max(px(0.));
-        if self.panes.len() == 1 {
+        if self.tab().panes.len() == 1 {
             return self
-                .browser_pane(size(width, height), false, true, window, cx)
+                .browser_pane(size(width, height), false, window, cx)
                 .into_any_element();
         }
 
-        let active = self.panes[self.pane_target].id;
         let ids: Vec<_> = self.ordered_panes().map(|pane| pane.id).collect();
-        let columns = self.pane_layout.columns.clone();
+        let columns = self.tab().pane_layout.columns.clone();
         let widths = column_extents(width, &columns);
         let column_minimum = MIN_COLUMN_WIDTH.min(width / columns.len() as f32);
         let structure: Vec<_> = columns
@@ -594,13 +525,7 @@ impl App {
                 for (position, &id) in row_ids.iter().enumerate() {
                     let pane = self
                         .with_pane(id, |app| {
-                            app.browser_pane(
-                                size(widths[position], height),
-                                true,
-                                id == active,
-                                window,
-                                cx,
-                            )
+                            app.browser_pane(size(widths[position], height), true, window, cx)
                         })
                         .expect("窗格存在");
                     line = line.child(
@@ -693,6 +618,8 @@ impl App {
         cx: &Context<Self>,
     ) -> ResizablePanelGroup {
         let owner = cx.weak_entity();
+        let tab_id = self.tab().id;
+        let pane_ids: Vec<_> = self.tab().panes.iter().map(|pane| pane.id).collect();
         group.on_resize(move |state, _, cx| {
             let sizes = state.read(cx).sizes().clone();
             let total: Pixels = sizes.iter().copied().sum();
@@ -700,17 +627,28 @@ impl App {
                 return;
             }
             let _ = owner.update(cx, |app, cx| {
+                let tab = &mut app.tabs[app.active_tab];
+                // 延迟到达的尺寸不能写入另一个标签或已重排的窗格。
+                if tab.id != tab_id
+                    || !tab
+                        .panes
+                        .iter()
+                        .map(|pane| pane.id)
+                        .eq(pane_ids.iter().copied())
+                {
+                    return;
+                }
                 match target {
                     SplitGroup::Columns => {
-                        for (column, size) in app.pane_layout.columns.iter_mut().zip(&sizes) {
+                        for (column, size) in tab.pane_layout.columns.iter_mut().zip(&sizes) {
                             column.width_ratio = *size / total;
                         }
                     }
                     SplitGroup::Rows(column) => {
-                        app.pane_layout.columns[column].top_ratio = sizes[0] / total;
+                        tab.pane_layout.columns[column].top_ratio = sizes[0] / total;
                     }
                     SplitGroup::RowPanes(column, row) => {
-                        let ratios = &mut app.pane_layout.columns[column].row_ratios[row];
+                        let ratios = &mut tab.pane_layout.columns[column].row_ratios[row];
                         for (ratio, size) in ratios.iter_mut().zip(&sizes) {
                             *ratio = *size / total;
                         }
@@ -726,19 +664,14 @@ impl App {
         &mut self,
         size: Size<Pixels>,
         split: bool,
-        active: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let pane = &self.panes[self.pane_target];
+        let pane = self.pane();
         let id = pane.id;
         let measured_size = pane.measured_size;
         let size = measured_size.filter(|_| split).unwrap_or(size);
         let owner = cx.weak_entity();
-        let theme = cx.theme();
-        let top_border = if active { theme.primary } else { theme.border };
-        let tab_bar_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
-        let mouse_down_tab_bounds = tab_bar_bounds.clone();
         v_flex()
             .id(SharedString::from(id.to_string()))
             .min_w_0()
@@ -750,35 +683,18 @@ impl App {
                         if measured_size == Some(bounds.size) {
                             return;
                         }
-                        // 网格列数和标签宽度使用组件实际分配的尺寸。
+                        // 网格列数使用组件实际分配的尺寸。
                         let owner = owner.clone();
                         window.defer(cx, move |_, cx| {
                             let _ = owner.update(cx, |app, cx| {
                                 if let Some(index) = app.pane_index(id) {
-                                    app.panes[index].measured_size = Some(bounds.size);
+                                    app.tabs[app.active_tab].panes[index].measured_size =
+                                        Some(bounds.size);
                                     cx.notify();
                                 }
                             });
                         });
                     })
-                    .child(
-                        div()
-                            .id("pane-drag-handle")
-                            .h(px(8.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .cursor(CursorStyle::OpenHand)
-                            .on_drag(
-                                PageDrag {
-                                    pane: id,
-                                    tab: None,
-                                },
-                                Self::page_drag_preview("分栏".into(), cx),
-                            )
-                            .child(div().w(px(32.)).h(px(3.)).rounded_full().bg(top_border)),
-                    )
                     .capture_any_mouse_down(cx.listener(
                         move |app, event: &MouseDownEvent, window, cx| {
                             if let MouseButton::Navigate(button) = event.button
@@ -791,16 +707,12 @@ impl App {
                                 return;
                             }
                             if let Some(index) = app.pane_index(id)
-                                && index != app.active_pane
+                                && index != app.tab().active_pane
                             {
-                                if !app.pane_changes_allowed() {
-                                    cx.stop_propagation();
-                                } else if event.button != MouseButton::Left
-                                    || !mouse_down_tab_bounds
-                                        .get()
-                                        .is_some_and(|bounds| bounds.contains(&event.position))
-                                {
+                                if app.pane_changes_allowed() {
                                     app.focus_pane(index, window, cx);
+                                } else {
+                                    cx.stop_propagation();
                                 }
                             }
                         },
@@ -808,19 +720,10 @@ impl App {
             })
             .when(!split, Styled::flex_1)
             .on_drag_move::<TerminalResize>(cx.listener(move |app, event, window, cx| {
-                if app.panes[app.pane_target].id == id {
+                if app.pane().id == id {
                     app.resize_embedded_terminal(event, window, cx);
                 }
             }))
-            .when(split || self.show_tab_bar(), |pane| {
-                // 标签栏的左键点击同时选择窗格和标签，按下时不用先高亮旧标签。
-                pane.child(
-                    self.tab_bar(size.width, cx)
-                        .on_prepaint(move |bounds, _, _| {
-                            tab_bar_bounds.set(Some(bounds));
-                        }),
-                )
-            })
             .child(self.file_area(size.width, window, cx))
             .children(self.embedded_terminal_panel(size.height))
     }
@@ -864,25 +767,8 @@ fn pane_extents(extent: Pixels, minimum: Pixels, count: usize, ratios: [f32; 3])
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewMode, pane_extents, restored_zoom_step, zoom_icon_size};
+    use super::pane_extents;
     use gpui_kit::px;
-
-    #[test]
-    fn zoom_restore_keeps_legacy_sizes_and_preserves_fine_steps() {
-        for (mode, legacy_sizes) in [
-            (ViewMode::Grid, &[48., 64., 96., 168., 256.][..]),
-            (ViewMode::List, &[16., 32., 64.][..]),
-        ] {
-            let default_index = i8::try_from(legacy_sizes.len() / 2).unwrap();
-            for (index, &expected) in legacy_sizes.iter().enumerate() {
-                let step =
-                    restored_zoom_step(mode, i8::try_from(index).unwrap() - default_index, false);
-                assert_eq!(zoom_icon_size(mode, step), px(expected));
-            }
-            assert_eq!(restored_zoom_step(mode, -1, true), -1);
-            assert_eq!(restored_zoom_step(mode, 1, true), 1);
-        }
-    }
 
     #[test]
     fn three_panes_share_space_equally_including_narrow_windows() {

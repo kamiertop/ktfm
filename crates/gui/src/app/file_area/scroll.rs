@@ -85,7 +85,7 @@ impl App {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let browser = &pane.browser;
         if browser.visible.is_empty() || layout.grid != (pane.view_mode == ViewMode::Grid) {
             return;
@@ -160,7 +160,7 @@ impl App {
     }
 
     fn zoom_file_view(&mut self, steps: i8, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let step = clamp_zoom_step(pane.view_mode, pane.zoom_step.saturating_add(steps));
         if pane.zoom_step != step {
             if pane.view_mode == ViewMode::List {
@@ -180,7 +180,7 @@ impl App {
             return;
         }
         cx.stop_propagation();
-        let scroll = &mut self.panes[self.pane_target].zoom_scroll;
+        let scroll = &mut self.pane_mut().zoom_scroll;
         let steps = wheel_zoom_steps(scroll, Instant::now(), delta);
         if steps != 0 {
             self.zoom_file_view(steps, cx);

@@ -172,23 +172,17 @@ impl App {
         }
         let mut menu_entry = None;
         if let Some(target) = menu_target {
-            if target.pane_id != self.panes[self.pane_target].id
-                || target.navigation_revision != self.panes[self.pane_target].navigation_revision
+            if target.pane_id != self.pane().id
+                || target.navigation_revision != self.pane().navigation_revision
             {
                 return;
             }
             if let Some(path) = &target.path {
-                let Some(index) = self.panes[self.pane_target]
-                    .browser
-                    .visible_entry_index(path)
-                else {
+                let Some(index) = self.pane().browser.visible_entry_index(path) else {
                     return;
                 };
                 menu_entry = Some(index);
-                if self.panes[self.pane_target]
-                    .browser
-                    .select_for_context_menu(index)
-                {
+                if self.pane_mut().browser.select_for_context_menu(index) {
                     cx.notify();
                 }
             }
@@ -231,7 +225,7 @@ impl App {
                 }
             }
             FileAction::SelectAll => {
-                self.panes[self.pane_target].browser.select_all();
+                self.pane_mut().browser.select_all();
                 cx.notify();
             }
             FileAction::Properties => {
@@ -282,7 +276,8 @@ impl App {
             }
             FileAction::Rename => self.edit_rename(window, cx),
             FileAction::Cut | FileAction::Copy | FileAction::Trash => {
-                let paths: Vec<_> = self.panes[self.pane_target]
+                let paths: Vec<_> = self
+                    .pane()
                     .browser
                     .selected_entries()
                     .filter(|entry| entry.kind != EntryKind::Missing)
@@ -361,8 +356,7 @@ impl App {
     }
 
     fn show_destination_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        self.panes[self.pane_target].browser.action_error =
-            Some(format!("无法选择目标文件夹：{error}"));
+        self.pane_mut().browser.action_error = Some(format!("无法选择目标文件夹：{error}"));
         cx.notify();
     }
 }

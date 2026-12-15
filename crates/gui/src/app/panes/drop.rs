@@ -254,7 +254,7 @@ pub(in crate::app) fn folder_drop_feedback(
             let Some(index) = app.pane_index(pane_id) else {
                 return false;
             };
-            let pane = &app.panes[index];
+            let pane = &app.tab().panes[index];
             if pane.browser.snapshot_revision != revision {
                 return false;
             }
@@ -389,9 +389,9 @@ impl App {
         };
         SplitEdge::ALL.into_iter().filter_map(move |edge| {
             let index = pane_index?;
-            let pane = &self.panes[index];
+            let pane = &self.tab().panes[index];
             let hover = &pane.split_drop_hover[edge as usize];
-            if !can_accept || !self.pane_layout.can_split(index, edge.layout().0) {
+            if !can_accept || !self.tab().pane_layout.can_split(index, edge.layout().0) {
                 hover.set(None);
                 return None;
             }
@@ -504,7 +504,7 @@ impl App {
         };
         if !path.is_absolute()
             || !self.pane_changes_allowed()
-            || !self.pane_layout.can_split(target, layout)
+            || !self.tab().pane_layout.can_split(target, layout)
         {
             return;
         }
@@ -514,7 +514,9 @@ impl App {
             let Some(parent) = path.parent() else { return };
             (parent.to_owned(), Some(path.to_owned()))
         };
-        let index = self.pane_layout.split_adjacent(target, layout, forward);
+        let index = self.tabs[self.active_tab]
+            .pane_layout
+            .split_adjacent(target, layout, forward);
         self.insert_split_pane(
             index,
             Some(Location::directory(directory)),
