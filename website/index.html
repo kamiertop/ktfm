@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ktfm · Linux 文件管理器</title>
+<style>
+html,body{margin:0;height:100%;background:#12223c;color:white;font:16px system-ui}
+main{position:absolute;inset:40% 0 auto;text-align:center}
+body:has(canvas) main{display:none}
+</style>
+<main>正在加载 ktfm…<noscript>请启用 JavaScript。</noscript></main>
+<script type="module">
+try {
+  const {default: init} = await import('./ktfm-web.js');
+  await init();
+} catch (error) {
+  document.querySelector('main').textContent = '加载失败，请检查浏览器是否支持 WebGPU 或 WebGL2。';
+  console.error(error);
+}
+</script>
+</html>
