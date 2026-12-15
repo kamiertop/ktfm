@@ -1,0 +1,27 @@
+name: 功能建议
+description: 提议新功能，或改进现有操作和界面。
+body:
+  - type: markdown
+    attributes:
+      value: 请先搜索已有 Issue。如果已有类似建议，可以在原讨论中补充你的使用场景。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景和遇到的问题
+      description: 你想完成什么任务？目前哪一步不方便？
+      placeholder: 同时打开三个分栏整理文件时，我经常只想关闭其中一个，保留另外两个。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望 ktfm 如何改进？
+      description: 请描述期望的操作和结果，也可以附上草图或示例。
+      placeholder: 希望有一个快捷键只关闭当前窗格，并把焦点移到相邻窗格。只剩一个窗格时不执行任何操作。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 现有做法或其他方案
+      description: 你现在如何完成这项任务？有哪些值得参考的操作方式？

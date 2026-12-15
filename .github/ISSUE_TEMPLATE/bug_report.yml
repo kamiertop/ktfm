@@ -1,0 +1,54 @@
+name: 问题反馈
+description: 报告 ktfm 的崩溃、界面异常或功能故障。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有 Issue。如果问题涉及删除、覆盖或移动文件，请用临时文件复现，避免丢失数据。
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么？
+      description: 请描述异常现象、出现频率和相关报错。
+      placeholder: 缩小窗口后，打开多个标签页，标题栏右侧的按钮就看不见了。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 如果无法稳定复现，请描述问题出现前的操作。
+      placeholder: |
+        1. 将窗口缩到屏幕左上角。
+        2. 按 Ctrl+T 新建三个标签页。
+        3. 切换到最后一个标签页。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      placeholder: 窗口按钮保持可见，标签页可以横向滚动。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ktfm 版本
+      description: 请填写版本号或 Git 提交号。自行编译时可在源码目录运行 git rev-parse --short HEAD。
+      placeholder: 版本号、提交号或「未知」
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 请注明操作系统和安装方式。界面问题请补充桌面环境、显示协议和缩放比例，文件操作问题请注明涉及的磁盘或文件系统。
+      placeholder: Fedora，GNOME，Wayland，125% 缩放，源码编译
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 截图、录屏或日志
+      description: 可直接拖入附件。公开提交前请遮盖用户名、私人路径、文件内容和密钥等敏感信息。
