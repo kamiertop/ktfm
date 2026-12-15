@@ -82,10 +82,7 @@ impl App {
         };
 
         entity.update(cx, |app, cx| {
-            if app.panes[app.pane_target]
-                .browser
-                .select_for_context_menu(index)
-            {
+            if app.pane_mut().browser.select_for_context_menu(index) {
                 cx.notify();
             }
         });
@@ -335,15 +332,12 @@ impl App {
         owner: &WeakEntity<Self>,
         cx: &gpui_kit::App,
     ) -> PopupMenu {
-        if !matches!(
-            self.panes[self.pane_target].browser.state,
-            DirectoryState::Ready(_)
-        ) {
+        if !matches!(self.pane().browser.state, DirectoryState::Ready(_)) {
             return menu;
         }
         let target = FileMenuTarget {
-            pane_id: self.panes[self.pane_target].id,
-            navigation_revision: self.panes[self.pane_target].navigation_revision,
+            pane_id: self.pane().id,
+            navigation_revision: self.pane().navigation_revision,
             path: None,
         };
         let directory = self.location();
@@ -377,7 +371,7 @@ impl App {
                 );
             }
         }
-        if !self.panes[self.pane_target].browser.visible.is_empty() {
+        if !self.pane().browser.visible.is_empty() {
             entries = entries.item(
                 MenuItem::SelectAll,
                 file_menu_item("全选", FileAction::SelectAll, target.clone(), false, owner),

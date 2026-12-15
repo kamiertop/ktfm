@@ -43,9 +43,9 @@ impl App {
                     let Some(path) = path.as_deref() else { return };
                     if let Some(text) = path.to_str() {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                        this.panes[this.pane_target].browser.action_error = None;
+                        this.pane_mut().browser.action_error = None;
                     } else {
-                        this.panes[this.pane_target].browser.action_error =
+                        this.pane_mut().browser.action_error =
                             Some("无法复制路径：文件名不是有效的 UTF-8 文本".into());
                     }
                     cx.notify();
@@ -200,8 +200,12 @@ impl App {
                         )
                         .content(move |_, _, cx| {
                             let Some(mode) = owner.upgrade().and_then(|app| {
-                                let pane =
-                                    app.read(cx).panes.iter().find(|pane| pane.id == pane_id)?;
+                                let pane = app
+                                    .read(cx)
+                                    .tab()
+                                    .panes
+                                    .iter()
+                                    .find(|pane| pane.id == pane_id)?;
                                 Some(pane.view_mode)
                             }) else {
                                 return v_flex();

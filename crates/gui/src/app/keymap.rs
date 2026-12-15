@@ -30,6 +30,8 @@ actions!(
     browser,
     [
         NewTab,
+        NextTab,
+        PreviousTab,
         CloseTab,
         NavigateBack,
         NavigateForward,
@@ -54,7 +56,7 @@ actions!(
         PaneRight,
         PaneUp,
         PaneDown,
-        ClosePane,
+        CloseCurrentPane,
         SelectFileUp,
         SelectFileDown,
         SelectFileLeft,
@@ -248,6 +250,8 @@ macro_rules! shortcut_entries {
 shortcut_entries! {
     // 标签页与分栏
     (NewTab, new_tab, ShortcutGroup::Tabs, "新建标签页", ShortcutScope::FileArea),
+    (NextTab, next_tab, ShortcutGroup::Tabs, "下一个标签页", ShortcutScope::FileArea),
+    (PreviousTab, previous_tab, ShortcutGroup::Tabs, "上一个标签页", ShortcutScope::FileArea),
     (CloseTab, close_tab, ShortcutGroup::Tabs, "关闭标签页", ShortcutScope::FileArea),
     (SplitPane, split_pane, ShortcutGroup::Tabs, "向右分栏", ShortcutScope::FileArea),
     (SplitDown, split_down, ShortcutGroup::Tabs, "向下分栏", ShortcutScope::FileArea),
@@ -257,7 +261,7 @@ shortcut_entries! {
     (PaneRight, pane_right, ShortcutGroup::Tabs, "向右切换活动栏", ShortcutScope::FileArea),
     (PaneUp, pane_up, ShortcutGroup::Tabs, "向上切换活动栏", ShortcutScope::FileArea),
     (PaneDown, pane_down, ShortcutGroup::Tabs, "向下切换活动栏", ShortcutScope::FileArea),
-    (ClosePane, close_pane, ShortcutGroup::Tabs, "关闭分栏", ShortcutScope::FileArea),
+    (CloseCurrentPane, close_current_pane, ShortcutGroup::Tabs, "关闭当前窗格", ShortcutScope::FileArea),
     // 导航
     (NavigateBack, navigate_back, ShortcutGroup::Navigation, "后退", ShortcutScope::FileArea, optional),
     (NavigateForward, navigate_forward, ShortcutGroup::Navigation, "前进", ShortcutScope::FileArea, optional),

@@ -8,8 +8,8 @@ use gpui_kit::component::{ActiveTheme, TitleBar, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AppContext, Decorations, Entity, FocusHandle, Global, MouseButton, MouseDownEvent,
-    NavigationDirection, Result, Task, Window, WindowBackgroundAppearance, WindowDecorations,
-    WindowHandle, WindowOptions, px, size,
+    NavigationDirection, Result, ScrollHandle, Task, Window, WindowBackgroundAppearance,
+    WindowDecorations, WindowHandle, WindowOptions, px, size,
 };
 use settings::config::AppConfig;
 use settings::config::bookmark::{BookmarkKind, Bookmarks};
@@ -26,14 +26,14 @@ use super::file_operations::{
 use super::io_queue::IoQueue;
 use super::keymap;
 use super::keymap::{
-    ClosePane, CloseTab, NewTab, OpenPreferences, OpenTerminal, PaneDown, PaneLeft, PaneRight,
-    PaneUp, SplitDown, SplitLeft, SplitPane, SplitUp,
+    CloseCurrentPane, CloseTab, NewTab, OpenPreferences, OpenTerminal, PaneDown, PaneLeft,
+    PaneRight, PaneUp, SplitDown, SplitLeft, SplitPane, SplitUp,
 };
-use super::panes::{BrowserPane, PaneLayout};
+
 use super::preferences::{ActivePreferences, Preferences};
 #[cfg(target_os = "linux")]
 use super::quick_preview::QuickPreview;
-use super::tabs::{BrowserTab, restore_tabs};
+use super::tabs::{BrowserTab, TabSeed, restore_tabs};
 use super::tags::{TagEditor, TagState};
 use super::thumbnails::Thumbnails;
 use super::trash::{TrashConfirmation, TrashFailurePrompt};
@@ -50,13 +50,15 @@ use settings::config::view::ViewMode;
 
 /// 文件管理器主视图，持有导航历史、搜索输入和显示设置。
 pub struct App {
+    pub(super) tab_scroll: ScrollHandle,
+    pub(super) tab_hover: Option<(uuid::Uuid, Task<()>)>,
     pub(super) page_drag: Option<super::tabs::PageDrag>,
-    pub(super) panes: Vec<BrowserPane>,
+    pub(super) tabs: Vec<BrowserTab>,
+    pub(super) active_tab: usize,
     pub(super) thumbnails: Thumbnails,
     pub(super) recent_directories: RecentDirectories,
     pub(super) pane_target: usize,
-    pub(super) active_pane: usize,
-    pub(super) pane_layout: PaneLayout,
+
     pub(super) sidebar_width: gpui_kit::Pixels,
     pub(super) sidebar_resizable_state: Entity<ResizableState>,
     pub(super) focus: FocusHandle,
@@ -74,6 +76,7 @@ pub struct App {
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
     pub(super) persist_session: bool,
+    pub(super) session_save: Option<Task<()>>,
     pub(super) tag_state: Entity<TagState>,
     pub(super) tag_error: Option<String>,
     pub(super) workspace_writable: bool,
@@ -91,9 +94,7 @@ struct SharedTags(Entity<TagState>);
 impl Global for SharedTags {}
 
 struct WindowTarget {
-    tabs: Vec<BrowserTab>,
-    active_tab: usize,
-    view: Option<(ViewMode, i8)>,
+    tab: TabSeed,
     bookmarks: Entity<Bookmarks>,
 }
 
@@ -162,33 +163,7 @@ impl App {
     }
 
     pub(super) fn open_new_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.open_tab_window(
-            vec![BrowserTab::new(
-                uuid::Uuid::new_v4(),
-                Some(Location::directory(path)),
-            )],
-            0,
-            None,
-            cx,
-        );
-    }
-
-    pub(super) fn open_tab_window(
-        &self,
-        tabs: Vec<BrowserTab>,
-        active_tab: usize,
-        view: Option<(ViewMode, i8)>,
-        cx: &mut Context<Self>,
-    ) {
-        let request = Self::open_window_at(
-            cx,
-            Some(WindowTarget {
-                tabs,
-                active_tab,
-                view,
-                bookmarks: self.bookmarks.clone(),
-            }),
-        );
+        let request = self.open_tab_window(TabSeed::single(Some(Location::directory(path))), cx);
         cx.spawn(async move |owner, cx| {
             if let Err(error) = request.await {
                 let _ = owner.update(cx, |this, cx| {
@@ -198,6 +173,20 @@ impl App {
             }
         })
         .detach();
+    }
+
+    pub(super) fn open_tab_window(
+        &self,
+        tab: TabSeed,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WindowHandle<Self>>> {
+        Self::open_window_at(
+            cx,
+            Some(WindowTarget {
+                tab,
+                bookmarks: self.bookmarks.clone(),
+            }),
+        )
     }
 
     fn new(
@@ -284,9 +273,8 @@ impl App {
                     crate::style::SIDEBAR_MAX_WIDTH,
                 )
             });
-        let view = target.as_ref().and_then(|target| target.view);
         let (tabs, active_tab, bookmarks) = if let Some(target) = target {
-            (target.tabs, target.active_tab, target.bookmarks)
+            (vec![target.tab], 0, target.bookmarks)
         } else {
             let (tabs, active_tab) =
                 match &cx.global::<ActivePreferences>().0.general.startup_behavior {
@@ -303,13 +291,7 @@ impl App {
                             }
                             _ => home.clone(),
                         };
-                        (
-                            vec![BrowserTab::new(
-                                uuid::Uuid::new_v4(),
-                                path.map(Location::directory),
-                            )],
-                            0,
-                        )
+                        (vec![TabSeed::single(path.map(Location::directory))], 0)
                     }
                 };
             let bookmarks = cx.new(|_| std::mem::take(&mut workspace.bookmarks));
@@ -318,17 +300,14 @@ impl App {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut pane = BrowserPane::new(tabs, active_tab, window, cx);
-        let (mode, zoom, fine_zoom_steps) = view.map_or(
-            (
-                workspace.session.view_mode,
-                workspace.session.zoom_step,
-                workspace.session.fine_zoom_steps,
-            ),
-            |(mode, zoom)| (Some(mode), zoom, true),
-        );
-        pane.restore_view(mode, zoom, fine_zoom_steps);
+        let tabs = tabs
+            .into_iter()
+            .map(|seed| seed.build(window, cx))
+            .collect();
+
         let mut app = Self {
+            tab_scroll: ScrollHandle::new(),
+            tab_hover: None,
             page_drag: None,
             focus,
             file_jobs: Vec::new(),
@@ -341,7 +320,8 @@ impl App {
             open_with: None,
             #[cfg(target_os = "linux")]
             preview: QuickPreview::default(),
-            panes: vec![pane],
+            tabs,
+            active_tab,
             thumbnails: Thumbnails::new(
                 cx.global::<ActivePreferences>()
                     .0
@@ -350,14 +330,14 @@ impl App {
             ),
             recent_directories: RecentDirectories::default(),
             pane_target: 0,
-            active_pane: 0,
-            pane_layout: PaneLayout::default(),
+
             sidebar_width,
             sidebar_resizable_state: cx.new(|_| ResizableState::default()),
             bookmarks,
             bookmark_rename: None,
             bookmark_properties: None,
             persist_session,
+            session_save: None,
             tag_state,
             tag_error: None,
             workspace_writable: workspace_error.is_none(),
@@ -387,8 +367,8 @@ impl App {
         })
         .detach();
         cx.observe_global::<super::workspace::Recent>(|this, cx| {
-            for index in 0..this.panes.len() {
-                this.with_pane(this.panes[index].id, |app| {
+            for index in 0..this.tab().panes.len() {
+                this.with_pane(this.tab().panes[index].id, |app| {
                     if app.current_location() == Some(&Location::Recent) {
                         app.refresh_directory(cx);
                     }
@@ -401,9 +381,16 @@ impl App {
             .detach();
         cx.observe(&app.bookmarks, |_, _, cx| cx.notify()).detach();
         if persist_session {
-            cx.global::<WorkspaceWriter>()
-                .clone()
-                .watch_bookmarks(&app.bookmarks, cx);
+            let writer = cx.global::<WorkspaceWriter>().clone();
+            writer.watch_bookmarks(&app.bookmarks, cx);
+            let release_writer = writer.clone();
+            cx.on_release(move |app, _| app.flush_session(&release_writer))
+                .detach();
+            cx.on_app_quit(move |app, _| {
+                app.flush_session(&writer);
+                std::future::ready(())
+            })
+            .detach();
         }
         cx.subscribe_in(&app.tag_state, window, |this, _, event, window, cx| {
             this.sync_tags_in_panes(event, window, cx);
@@ -419,23 +406,7 @@ impl App {
         )
         .detach();
         GeometrySaver::observe(window, cx);
-        app.load_directory(window, cx);
-        if persist_session
-            && matches!(
-                cx.global::<ActivePreferences>().0.general.startup_behavior,
-                StartupBehavior::RestoreLastDir
-            )
-        {
-            app.restore_split(
-                workspace
-                    .session
-                    .grid
-                    .or_else(|| workspace.session.split.map(Into::into)),
-                workspace.session.fine_zoom_steps,
-                window,
-                cx,
-            );
-        }
+        app.activate_tab(window, cx);
         app
     }
 }
@@ -461,6 +432,7 @@ impl Render for App {
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
                 if event.button == MouseButton::Left {
                     this.page_drag = None;
+                    this.tab_hover = None;
                 }
             }))
             .capture_any_mouse_up(cx.listener(Self::finish_page_drag))
@@ -522,7 +494,7 @@ impl Render for App {
                 this.file_shortcut(*action, window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::FocusSearch, window, cx| {
-                let pane_id = this.panes[this.active_pane].id;
+                let pane_id = this.tab().focused_pane().id;
                 this.with_pane(pane_id, |this| this.focus_search(window, cx));
             }))
             .on_action(cx.listener(|this, _: &keymap::CancelSearch, window, cx| {
@@ -553,13 +525,21 @@ impl Render for App {
                     this.open_new_tab(window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &keymap::NextTab, window, cx| {
+                    this.cycle_tab(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::PreviousTab, window, cx| {
+                this.cycle_tab(false, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if this.file_name_editor.is_none()
                     && this.file_properties.is_none()
                     && this.tag_editor.is_none()
                     && this.volume_unlock.is_none()
                 {
-                    this.close_tab(this.panes[this.pane_target].active_tab, window, cx);
+                    this.close_tab(this.active_tab, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
@@ -620,8 +600,8 @@ impl Render for App {
                     this.move_file_selection(FileSelectionDirection::Right, true, window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
-                this.close_split(window, cx);
+            .on_action(cx.listener(|this, _: &CloseCurrentPane, window, cx| {
+                this.close_current_pane(window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &keymap::OpenSelectedEntry, window, cx| {

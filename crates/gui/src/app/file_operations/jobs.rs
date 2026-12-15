@@ -59,7 +59,7 @@ pub(in crate::app) struct RunningFileJob {
     pub(in crate::app) id: u64,
     pub(in crate::app) name: Option<String>,
     pub(in crate::app) kind: JobKind,
-    pub(in crate::app) tab_id: Uuid,
+    pub(in crate::app) pane_id: Uuid,
     pub(in crate::app) control: Arc<JobControl>,
     pub(in crate::app) show_progress: bool,
     pub(in crate::app) copy_conflict: Option<PendingCopyConflict>,
@@ -74,7 +74,7 @@ pub(in crate::app) struct FileOperationNotice {
 
 struct JobOrigin {
     pane: Uuid,
-    tab: Uuid,
+
     navigation_revision: u64,
     selection_revision: u64,
     deletion: Option<PendingSelection>,
@@ -97,7 +97,7 @@ impl JobOrigin {
         };
         Self {
             pane: pane.id,
-            tab: pane.active_tab_id(),
+
             navigation_revision: pane.navigation_revision,
             selection_revision: pane.browser.selection_revision,
             deletion,
@@ -118,9 +118,7 @@ impl JobOrigin {
 
     fn is_current(&self, app: &App) -> bool {
         let pane = app.pane();
-        pane.id == self.pane
-            && pane.active_tab_id() == self.tab
-            && pane.navigation_revision == self.navigation_revision
+        pane.id == self.pane && pane.navigation_revision == self.navigation_revision
     }
 }
 
@@ -205,7 +203,7 @@ impl App {
             if pasted {
                 cx.global_mut::<FileClipboard>().pasting = false;
             }
-            self.panes[self.pane_target].browser.action_error = Some("请等待撤销操作完成".into());
+            self.pane_mut().browser.action_error = Some("请等待撤销操作完成".into());
             cx.notify();
             return;
         }
@@ -221,7 +219,7 @@ impl App {
         self.file_jobs.push(RunningFileJob {
             id: job_id,
             kind,
-            tab_id: origin.tab,
+            pane_id: origin.pane,
             name,
             control: control.clone(),
             show_progress: false,
@@ -229,7 +227,7 @@ impl App {
         });
         self.watch_file_job(job_id, control.clone(), cx);
         let clipboard_revision = cx.global::<FileClipboard>().revision;
-        self.panes[self.pane_target].browser.action_error = None;
+        self.pane_mut().browser.action_error = None;
         if matches!(kind, JobKind::Create | JobKind::Rename) {
             self.set_editor_error(None, window, cx);
         }
@@ -328,7 +326,7 @@ impl App {
         let pane = if self.pane_index(origin.pane).is_some() {
             origin.pane
         } else {
-            self.panes[self.active_pane].id
+            self.tab().focused_pane().id
         };
         self.with_pane(pane, |app| {
             let still_here = origin.is_current(app);
@@ -377,7 +375,7 @@ impl App {
                 return;
             }
 
-            let browser = &mut app.panes[app.pane_target].browser;
+            let browser = &mut app.pane_mut().browser;
             if changed && browser.selection_revision == origin.selection_revision {
                 if let Some(deletion) = origin.deletion {
                     browser.pending_selection = Some(deletion);
@@ -411,8 +409,8 @@ impl App {
             .items
             .iter()
             .flat_map(|item| item.source.iter().chain(&item.target));
-        for index in 0..self.panes.len() {
-            let pane = &self.panes[index];
+        for index in 0..self.tab().panes.len() {
+            let pane = &self.tab().panes[index];
             self.with_pane(pane.id, |this| {
                 if origin.is_current(this) {
                     return;

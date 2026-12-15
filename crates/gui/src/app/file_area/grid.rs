@@ -300,8 +300,8 @@ impl App {
     ) {
         let show_source = self.show_entry_location();
         let size = DesktopThumbnailSize::for_scale(scale);
-        let pane = &mut self.panes[self.pane_target];
-        let tab_id = pane.active_tab_id();
+        let pane = &mut self.tabs[self.active_tab].panes[self.pane_target];
+        let pane_id = pane.id;
         let browser = &mut pane.browser;
         let DirectoryState::Ready(snapshot) = &browser.state else {
             return;
@@ -316,7 +316,7 @@ impl App {
         let revision = (browser.snapshot_revision, size.pixels());
         if bindings.resident_revision != Some(revision) {
             self.thumbnails
-                .retain_tab_files(tab_id, |key| key.belongs_to(snapshot, size.pixels()));
+                .retain_pane_files(pane_id, |key| key.belongs_to(snapshot, size.pixels()));
             bindings.resident_revision = Some(revision);
         }
         let preference_revision = self.thumbnails.preference_revision();
@@ -363,18 +363,18 @@ impl App {
             {
                 priorities.insert(key.clone(), priority);
                 self.thumbnails
-                    .request(key, size, tab_id, Some(&cell.preview), cx);
+                    .request(key, size, pane_id, Some(&cell.preview), cx);
             } else if entry_appearance(entry.kind, entry.display_path().unwrap_or(&entry.path)).2
                 && let Some(key) = ThumbnailKey::new(entry)
             {
                 let key = key.at_resolution(size.pixels());
-                self.thumbnails.request(&key, size, tab_id, None, cx);
+                self.thumbnails.request(&key, size, pane_id, None, cx);
                 priorities.insert(key, priority);
             }
         }
         tracing::trace!(target: "ktfm_perf", first = visible.start, last = visible.end, ahead = nearby.end, "缩略图视口更新");
-        self.thumbnails.update_viewport(tab_id, priorities);
-        self.thumbnails.pump(&self.visible_thumbnail_tabs(), cx);
+        self.thumbnails.update_viewport(pane_id, priorities);
+        self.thumbnails.pump(&self.visible_thumbnail_panes(), cx);
     }
 
     pub(super) fn grid_viewport_observer(
@@ -385,15 +385,13 @@ impl App {
     ) -> Rc<impl Fn(&mut gpui_kit::App) + use<>> {
         let pane = self.pane();
         let pane_id = pane.id;
-        let tab_id = pane.active_tab_id();
         let revision = pane.browser.snapshot_revision;
         let owner = cx.weak_entity();
         Rc::new(move |cx: &mut gpui_kit::App| {
             let _ = owner.update(cx, |app, cx| {
                 app.with_pane(pane_id, |app| {
                     let pane = app.pane();
-                    if pane.active_tab_id() == tab_id
-                        && pane.browser.snapshot_revision == revision
+                    if pane.browser.snapshot_revision == revision
                         && pane.view_mode == ViewMode::Grid
                     {
                         app.schedule_grid_viewport(layout, scale, cx);
@@ -409,22 +407,19 @@ impl App {
         scale: f32,
         cx: &mut Context<Self>,
     ) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = &mut self.tabs[self.active_tab].panes[self.pane_target];
         if std::mem::replace(&mut pane.browser.grid_bindings.viewport_pending, true) {
             return;
         }
         let pane_id = pane.id;
-        let tab_id = pane.active_tab_id();
         let revision = pane.browser.snapshot_revision;
         // 一轮布局中新绑定的行只提交一次预取，保留行仅平移时无需新建任务。
         let owner = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = owner.update(cx, |app, cx| {
                 app.with_pane(pane_id, |app| {
-                    let pane = &mut app.panes[app.pane_target];
-                    if pane.active_tab_id() != tab_id {
-                        return;
-                    }
+                    let pane = app.pane_mut();
+
                     pane.browser.grid_bindings.viewport_pending = false;
                     if pane.browser.snapshot_revision != revision
                         || pane.view_mode != ViewMode::Grid
@@ -454,7 +449,7 @@ impl App {
     ) -> impl IntoElement + use<> {
         self.schedule_grid_viewport(layout, window.scale_factor(), cx);
         let start = row * layout.columns;
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         let end = (start + layout.columns).min(browser.visible.len());
         h_flex()
             .id(("file-row", row))
@@ -464,7 +459,7 @@ impl App {
             .gap(layout.grid_gap)
             .pb(layout.grid_gap)
             .children((start..end).filter_map(|position| {
-                let index = self.panes[self.pane_target].browser.visible[position];
+                let index = self.pane().browser.visible[position];
                 let entry = self.file_entry(position, index, layout, window, cx)?;
                 // 等宽列槽铺满视口，卡片居中；两侧空白由文件区处理点击。
                 Some(
@@ -486,7 +481,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let show_source = self.show_entry_location();
-        let pane = &mut self.panes[self.pane_target];
+        let pane = &mut self.tabs[self.active_tab].panes[self.pane_target];
         let DirectoryState::Ready(directory) = &pane.browser.state else {
             return None;
         };

@@ -736,7 +736,7 @@ impl App {
             .0
             .view
             .file_date_format;
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let sort = pane.browser.sort();
         let table = if let Some(table) = &pane.file_table {
             table.clone()
@@ -798,7 +798,7 @@ impl App {
             .any(|column| column.column == FileColumn::Size);
         let pane_id = pane.id;
         self.update_child_count_scope(rows, count_visible, cx);
-        let pane = &self.panes[self.pane_target];
+        let pane = self.pane();
         let scroll = pane.browser.scroll.clone();
         let row_count = pane.browser.visible.len();
         let show_scrollbar =

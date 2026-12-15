@@ -185,10 +185,7 @@ impl App {
             && !clipboard.pasting
             && !cx.global::<FileJobs>().undo_running
             && !self.has_regular_file_job()
-            && matches!(
-                self.panes[self.pane_target].browser.state,
-                DirectoryState::Ready(_)
-            )
+            && matches!(self.pane().browser.state, DirectoryState::Ready(_))
     }
 
     fn paste_directory(&self, entry: Option<usize>) -> Option<PathBuf> {
@@ -235,7 +232,7 @@ impl App {
         } else {
             TransferMode::Copy
         };
-        self.panes[self.pane_target].browser.action_error = action_error;
+        self.pane_mut().browser.action_error = action_error;
         cx.notify();
     }
 

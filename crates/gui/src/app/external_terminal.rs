@@ -40,7 +40,7 @@ impl App {
             .terminal
             .external_program
             .clone();
-        self.panes[self.pane_target].browser.action_error = None;
+        self.pane_mut().browser.action_error = None;
         let pane_id = self.pane().id;
         let revision = self.pane().navigation_revision;
         let launch =
@@ -57,7 +57,7 @@ impl App {
                     let _ = this.update(cx, |this, cx| {
                         this.with_pane(pane_id, |this| {
                             if this.pane().navigation_revision == revision {
-                                this.panes[this.pane_target].browser.action_error =
+                                this.pane_mut().browser.action_error =
                                     Some(format!("无法启动外部终端：{error}"));
                                 cx.notify();
                             }

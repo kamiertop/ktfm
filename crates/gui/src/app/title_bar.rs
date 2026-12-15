@@ -3,10 +3,12 @@ use settings::config::general::ThemePreference;
 use settings::config::tab::SplitLayout;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, h_flex, v_flex};
-use gpui_kit::{Anchor, Context, IntoElement, ParentElement, Styled, Window, px};
+use gpui_kit::{Anchor, Context, IntoElement, ParentElement, Styled, Window, div, px};
 
 use super::preferences::{ActivePreferences, save_theme_preference};
 use crate::app::App;
@@ -143,9 +145,9 @@ impl App {
             ));
         let show_hidden = self.pane().browser.show_hidden;
         let (hidden_icon, hidden_label) = if show_hidden {
-            (IconName::Eye, "在当前标签页关闭隐藏文件显示")
+            (IconName::Eye, "在当前窗格关闭隐藏文件显示")
         } else {
-            (IconName::EyeOff, "在当前标签页显示隐藏文件")
+            (IconName::EyeOff, "在当前窗格显示隐藏文件")
         };
         let hidden_files = with_tooltip(
             title_icon_button("toggle-hidden-files", hidden_icon, hidden_label)
@@ -160,11 +162,45 @@ impl App {
             hidden_label,
         );
 
-        // 两处拖拽区独立记录按下状态，区外点击只清除对应区域的状态。
-        let title_drag = window.use_state(cx, |_, _| false);
-        let toolbar_drag = window.use_state(cx, |_, _| false);
+        let tabs = self.show_tab_bar().then(|| {
+            let scroll = self.tab_scroll.clone();
+            let active = self.active_tab;
+            // 仅在可用宽度变化时重新定位，避免重绘打断手动滚动。
+            div()
+                .relative()
+                .flex_1()
+                .min_w(px(112.))
+                .h_7()
+                .on_prepaint(move |bounds, _, _| {
+                    if bounds.size.width != scroll.bounds().size.width {
+                        scroll.scroll_to_item(active);
+                    }
+                })
+                .child(self.tab_bar(cx).absolute().inset_0().rounded_md())
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(5.))
+                        .child(
+                            Scrollbar::horizontal(&self.tab_scroll)
+                                .id("tabs-scrollbar")
+                                .viewport_from_layout()
+                                .mode(ScrollbarMode::Hover)
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| track.width(px(5.)))
+                                        .thumb(|thumb| thumb.width(px(2.)).inset(px(1.5)))
+                                        .thumb_active(|thumb| thumb.width(px(3.)).inset(px(1.)))
+                                }),
+                        ),
+                )
+        });
         title_bar(
             navigation,
+            tabs,
             h_flex()
                 .flex_shrink_0()
                 .gap_2()
@@ -179,7 +215,6 @@ impl App {
                 .unwrap_or(self.sidebar_width),
             cx.listener(|this, _, _, cx| this.open_preferences(cx)),
             window,
-            [title_drag, toolbar_drag],
             cx,
         )
     }

@@ -49,6 +49,8 @@ impl From<&str> for ShortcutBindings {
 #[serde(default)]
 pub struct ShortcutConfig {
     pub new_tab: ShortcutBindings,
+    pub next_tab: ShortcutBindings,
+    pub previous_tab: ShortcutBindings,
     pub close_tab: ShortcutBindings,
     pub split_pane: ShortcutBindings,
     pub split_down: ShortcutBindings,
@@ -58,7 +60,7 @@ pub struct ShortcutConfig {
     pub pane_right: ShortcutBindings,
     pub pane_up: ShortcutBindings,
     pub pane_down: ShortcutBindings,
-    pub close_pane: ShortcutBindings,
+    pub close_current_pane: ShortcutBindings,
     pub open_terminal: ShortcutBindings,
     pub open_preferences: ShortcutBindings,
     /// 返回当前标签页的上一条目录历史。
@@ -112,6 +114,8 @@ impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
             new_tab: "ctrl-t".into(),
+            next_tab: "ctrl-tab".into(),
+            previous_tab: "ctrl-shift-tab".into(),
             close_tab: "ctrl-w".into(),
             split_pane: "ctrl-right".into(),
             split_down: "ctrl-down".into(),
@@ -121,7 +125,7 @@ impl Default for ShortcutConfig {
             pane_right: "alt-right".into(),
             pane_up: "alt-up".into(),
             pane_down: "alt-down".into(),
-            close_pane: "shift-f3".into(),
+            close_current_pane: "ctrl-shift-w".into(),
             open_terminal: "ctrl-`".into(),
             open_preferences: "ctrl-p".into(),
             navigate_back: Some(ShortcutBindings::Multiple(vec![

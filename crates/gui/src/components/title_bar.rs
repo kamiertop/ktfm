@@ -24,13 +24,17 @@ pub fn title_icon_button(id: &'static str, icon: IconName, label: &'static str) 
 
 pub fn title_bar(
     navigation: impl IntoElement,
+    tabs: Option<impl IntoElement>,
     toolbar_controls: impl IntoElement,
     sidebar_width: Pixels,
     toggle_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    window: &Window,
-    [title_drag, toolbar_drag]: [Entity<bool>; 2],
-    cx: &App,
-) -> impl IntoElement {
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    // 两处拖拽区独立记录按下状态，区外点击只清除对应区域的状态。
+    let title_drag = window.use_state(cx, |_, _| false);
+    let toolbar_drag = window.use_state(cx, |_, _| false);
+    let has_tabs = tabs.is_some();
     let client = matches!(window.window_decorations(), Decorations::Client { .. });
 
     let theme = cx.theme();
@@ -41,7 +45,8 @@ pub fn title_bar(
             h_flex()
                 .w(sidebar_width)
                 .h_full()
-                .flex_shrink_0()
+                // 窗口较窄时允许左侧标题区收缩，为标签和按钮留出空间。
+                .when(!has_tabs, Styled::flex_shrink_0)
                 .px(WINDOW_RADIUS)
                 .gap_2()
                 .border_r_1()
@@ -62,14 +67,18 @@ pub fn title_bar(
             h_flex()
                 .h_full()
                 .flex_1()
-                .min_w_0()
+                .when(!has_tabs, Styled::min_w_0)
                 .bg(theme.background)
                 .pl(NAVIGATION_LEFT_INSET)
                 .pr_2()
                 .gap_2()
                 .child(navigation)
+                .children(tabs)
                 .child(drag_region(
-                    div().h_full().flex_1().min_w(px(24.)),
+                    div()
+                        .h_full()
+                        .min_w(px(24.))
+                        .when(!has_tabs, Styled::flex_1),
                     "toolbar-drag",
                     window,
                     &toolbar_drag,

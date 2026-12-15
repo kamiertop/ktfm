@@ -1,0 +1,302 @@
+use super::{App, BrowserPane, BrowserTab, PaneLayout, PaneNavigation};
+use crate::app::panes::clamp_zoom_step;
+use crate::app::workspace::WorkspaceWriter;
+use gpui_kit::Window;
+use gpui_kit::prelude::*;
+use settings::config::tab::{Location, PaneSession, Session, TabSession};
+use settings::config::view::ViewMode;
+use settings::config::workspace::Workspace;
+use settings::tag::Tag;
+use std::path::PathBuf;
+use std::time::Duration;
+use uuid::Uuid;
+
+struct PaneSeed {
+    navigation: PaneNavigation,
+    mode: Option<ViewMode>,
+    zoom: i8,
+}
+
+pub(in crate::app) struct TabSeed {
+    id: Uuid,
+    panes: Vec<PaneSeed>,
+    active_pane: usize,
+    layout: PaneLayout,
+}
+
+impl TabSeed {
+    pub(in crate::app) fn single(location: Option<Location>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            panes: vec![PaneSeed {
+                navigation: PaneNavigation::new(location),
+                mode: None,
+                zoom: 0,
+            }],
+            active_pane: 0,
+            layout: PaneLayout::default(),
+        }
+    }
+
+    pub(super) fn new_in_view(location: Option<Location>, pane: &BrowserPane) -> Self {
+        let mut seed = Self::single(location);
+        seed.panes[0].mode = Some(pane.view_mode);
+        seed.panes[0].zoom = pane.zoom_step;
+        seed
+    }
+
+    pub(super) fn from_pane(pane: &BrowserPane) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            panes: vec![Self::copy_pane(pane)],
+            active_pane: 0,
+            layout: PaneLayout::default(),
+        }
+    }
+
+    fn copy_pane(pane: &BrowserPane) -> PaneSeed {
+        let mut navigation = pane.navigation.copy_for_window();
+        navigation
+            .browse_state
+            .get_or_insert_with(|| pane.browser.copy_browse_state());
+        PaneSeed {
+            navigation,
+            mode: Some(pane.view_mode),
+            zoom: pane.zoom_step,
+        }
+    }
+
+    pub(in crate::app) fn build(self, window: &mut Window, cx: &mut Context<App>) -> BrowserTab {
+        let panes = self
+            .panes
+            .into_iter()
+            .map(
+                |PaneSeed {
+                     navigation,
+                     mode,
+                     zoom,
+                 }| {
+                    let mut pane = BrowserPane::new(navigation, window, cx);
+                    pane.view_mode = mode.unwrap_or(pane.view_mode);
+                    pane.zoom_step = clamp_zoom_step(pane.view_mode, zoom);
+                    pane
+                },
+            )
+            .collect();
+        BrowserTab {
+            id: self.id,
+            panes,
+            active_pane: self.active_pane,
+            pane_layout: self.layout,
+        }
+    }
+}
+
+impl BrowserTab {
+    pub(super) fn copy_for_window(&self) -> TabSeed {
+        TabSeed {
+            id: Uuid::new_v4(),
+            panes: self.panes.iter().map(TabSeed::copy_pane).collect(),
+            active_pane: self.active_pane,
+            layout: PaneLayout {
+                columns: self.pane_layout.columns.clone(),
+            },
+        }
+    }
+
+    fn snapshot(&self) -> Option<TabSession> {
+        Some(TabSession {
+            id: self.id,
+            columns: self.pane_layout.columns.clone(),
+            active_pane: self.active_pane,
+            panes: self
+                .panes
+                .iter()
+                .map(|pane| {
+                    Some(PaneSession {
+                        location: pane.navigation.location()?.clone(),
+                        show_hidden: pane.navigation.show_hidden,
+                        view_mode: Some(pane.view_mode),
+                        zoom_step: pane.zoom_step,
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+pub(in crate::app) fn restore_tabs(
+    workspace: &Workspace,
+    tags: Option<&Tag>,
+    home: Option<PathBuf>,
+) -> (Vec<TabSeed>, usize) {
+    let mut tabs = Vec::new();
+    for item in &workspace.session.tabs {
+        let Some(layout) = PaneLayout::restore(item.columns.clone(), item.panes.len()) else {
+            continue;
+        };
+        if tabs.iter().any(|tab: &TabSeed| tab.id == item.id) {
+            continue;
+        }
+        let panes = item
+            .panes
+            .iter()
+            .map(|pane| {
+                let valid = match &pane.location {
+                    Location::Directory { path } => path.0.is_absolute(),
+                    Location::Tag { id } => tags.is_none_or(|tags| tags.get(*id).is_some()),
+                    Location::Recent => true,
+                    Location::Trash => cfg!(target_os = "linux"),
+                    Location::TrashFolder { root, relative, .. } => {
+                        cfg!(target_os = "linux")
+                            && root.0.is_absolute()
+                            && relative.0.is_relative()
+                    }
+                };
+                let location = if valid {
+                    Some(pane.location.clone())
+                } else {
+                    home.clone().map(Location::directory)
+                };
+                let mut nav = PaneNavigation::new(location);
+                nav.show_hidden = pane.show_hidden;
+                PaneSeed {
+                    navigation: nav,
+                    mode: pane.view_mode,
+                    zoom: pane.zoom_step,
+                }
+            })
+            .collect();
+        tabs.push(TabSeed {
+            id: item.id,
+            layout,
+            panes,
+            active_pane: item.active_pane.min(item.panes.len() - 1),
+        });
+    }
+    if tabs.is_empty() {
+        tabs.push(TabSeed::single(home.map(Location::directory)))
+    }
+    let active = tabs
+        .iter()
+        .position(|tab| Some(tab.id) == workspace.session.active)
+        .unwrap_or(0);
+    (tabs, active)
+}
+
+impl App {
+    fn session_snapshot(&self) -> Session {
+        Session {
+            tabs: self.tabs.iter().filter_map(BrowserTab::snapshot).collect(),
+            active: Some(self.tab().id),
+        }
+    }
+
+    pub(in crate::app) fn save_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.persist_session && self.workspace_writable {
+            // 先合并连续切换和拖动，再构造包含所有窗格的快照。
+            let timer = cx.background_executor().timer(Duration::from_millis(250));
+            self.session_save = Some(cx.spawn(async move |owner, cx| {
+                timer.await;
+                let _ = owner.update(cx, |app, cx| {
+                    app.session_save = None;
+                    cx.global::<WorkspaceWriter>()
+                        .clone()
+                        .save_session(app.session_snapshot(), cx);
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn flush_session(&mut self, writer: &WorkspaceWriter) {
+        // 关闭主窗口和退出应用都可能先于定时器，最后一次变更只提交一次。
+        if self.session_save.take().is_some() {
+            writer.save_final_session(self.session_snapshot());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Location, PaneSession, TabSession, Tag, Uuid, Workspace, restore_tabs};
+    #[test]
+    fn restore_keeps_independent_layouts_and_active_panes() {
+        use settings::config::tab::PaneColumn;
+        let mut workspace = Workspace::default();
+        let pane = |dir: &str| PaneSession {
+            location: Location::directory(dir.into()),
+            show_hidden: false,
+            view_mode: None,
+            zoom_step: 0,
+        };
+        let single = TabSession {
+            id: Uuid::new_v4(),
+            columns: vec![PaneColumn::default()],
+            panes: vec![pane("/one")],
+            active_pane: 0,
+        };
+        let split = TabSession {
+            id: Uuid::new_v4(),
+            columns: vec![
+                PaneColumn {
+                    width_ratio: 0.25,
+                    ..Default::default()
+                },
+                PaneColumn {
+                    width_ratio: 0.75,
+                    ..Default::default()
+                },
+            ],
+            panes: vec![pane("/left"), pane("/right")],
+            active_pane: 1,
+        };
+        workspace.session.active = Some(split.id);
+        workspace.session.tabs = vec![single, split];
+        let (tabs, active) = restore_tabs(&workspace, None, None);
+        assert_eq!(active, 1);
+        assert_eq!(tabs[0].panes.len(), 1);
+        assert_eq!(tabs[0].active_pane, 0);
+        assert_eq!(tabs[1].active_pane, 1);
+        assert_eq!(
+            tabs[1].panes[1].navigation.location(),
+            Some(&Location::directory("/right".into()))
+        );
+        assert!((tabs[1].layout.columns[0].width_ratio - 0.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn restores_valid_tabs_and_falls_back_when_the_active_tag_is_missing() {
+        let id = Uuid::new_v4();
+        let mut workspace = Workspace::default();
+        workspace.session.active = Some(id);
+        workspace.session.tabs = vec![TabSession {
+            id,
+            columns: vec![settings::config::tab::PaneColumn {
+                rows: 2,
+                ..Default::default()
+            }],
+            panes: [
+                Location::directory("/tmp".into()),
+                Location::Tag { id: Uuid::new_v4() },
+            ]
+            .into_iter()
+            .map(|location| PaneSession {
+                location,
+                show_hidden: true,
+                view_mode: None,
+                zoom_step: 0,
+            })
+            .collect(),
+            active_pane: 1,
+        }];
+        let (tabs, active) = restore_tabs(&workspace, Some(&Tag::default()), Some("/".into()));
+        assert_eq!(active, 0);
+        assert_eq!(tabs[0].active_pane, 1);
+        assert_eq!(
+            tabs[0].panes[1].navigation.location(),
+            Some(&Location::directory("/".into()))
+        );
+        assert!(tabs[0].panes[0].navigation.show_hidden);
+    }
+}

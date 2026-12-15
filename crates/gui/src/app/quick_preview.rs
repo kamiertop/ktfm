@@ -56,7 +56,7 @@ impl App {
             None
         };
         self.preview.pending = true;
-        self.panes[self.pane_target].browser.action_error = None;
+        self.pane_mut().browser.action_error = None;
         cx.notify();
 
         cx.spawn(async move |owner, cx| {
@@ -85,7 +85,7 @@ impl App {
                 if let Err(error) = result {
                     this.with_pane(pane, |this| {
                         if this.pane().navigation_revision == revision {
-                            this.panes[this.pane_target].browser.action_error =
+                            this.pane_mut().browser.action_error =
                                 Some(format!("无法快速预览：{error}"));
                             cx.notify();
                         }

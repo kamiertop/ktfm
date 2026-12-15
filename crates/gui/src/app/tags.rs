@@ -174,11 +174,11 @@ impl App {
         match *change {
             TagChange::Details => {}
             TagChange::Loaded => {
-                let navigation = self.panes[self.pane_target].navigation_revision;
+                let navigation = self.pane().navigation_revision;
                 if self.tag_state.read(cx).loaded_tags().is_some() {
                     self.forget_missing_tags(window, cx);
                 }
-                if self.panes[self.pane_target].navigation_revision == navigation
+                if self.pane().navigation_revision == navigation
                     && matches!(self.current_location(), Some(Location::Tag { .. }))
                 {
                     self.load_directory(window, cx);

@@ -225,8 +225,8 @@ pub(super) struct RowRestore {
     pub(super) offset_in_item: Pixels,
 }
 
-#[derive(Default)]
-pub(super) struct TabBrowseState {
+#[derive(Clone, Default)]
+pub(super) struct PaneBrowseState {
     pub(super) search: String,
     pub(super) search_options: SearchOptions,
     pub(super) position: BrowsePosition,
@@ -239,7 +239,7 @@ pub(super) struct BrowsePosition {
     pub(super) scroll: Option<ScrollAnchor>,
 }
 
-impl TabBrowseState {
+impl PaneBrowseState {
     pub(super) fn from_position(position: BrowsePosition) -> Self {
         Self {
             position,
@@ -322,7 +322,7 @@ pub(super) struct Browser {
     search_base: Option<search::BrowseBeforeSearch>,
     search_origin: Option<BrowsePosition>,
     pub(super) restore_row: Option<RowRestore>,
-    pub(super) tab_restore: Option<TabBrowseState>,
+    pub(super) pane_restore: Option<PaneBrowseState>,
     pub(super) action_error: Option<String>,
     pub(super) filtering: FilterPhase,
     pub(super) snapshot_revision: u64,
@@ -386,7 +386,7 @@ impl Browser {
     }
 
     pub(super) fn restore_snapshot_position(&mut self) {
-        if let Some(saved) = self.tab_restore.take() {
+        if let Some(saved) = self.pane_restore.take() {
             self.selection = saved.position.selection;
             self.prune_selection(true);
             if let Some(anchor) = saved.position.scroll {
@@ -421,7 +421,7 @@ impl Browser {
             && self.directory_watch.is_some()
     }
 
-    pub(super) fn empty_for_tab(&self) -> Self {
+    pub(super) fn empty_for_pane(&self) -> Self {
         let mut next = Self::new(self.show_hidden);
         next.sort = self.sort;
         next.sort_scope = self.sort_scope;
@@ -455,7 +455,7 @@ impl Browser {
         if !remember {
             self.clear_selection();
             self.restore_row = None;
-            self.tab_restore = None;
+            self.pane_restore = None;
             self.scroll = UniformListScrollHandle::new();
             self.grid_scroll.scroll_to(ListOffset::default());
         }
@@ -468,8 +468,18 @@ impl Browser {
         })
     }
 
-    pub(super) fn take_tab_browse_state(&mut self, search: String) -> TabBrowseState {
-        TabBrowseState {
+    // 新窗口初始化失败时，原窗格仍须保留选区和搜索前的位置。
+    pub(super) fn copy_browse_state(&self) -> PaneBrowseState {
+        PaneBrowseState {
+            search: self.query.clone(),
+            search_options: self.search_options,
+            position: self.history_position(),
+            before_search: self.search_origin.clone(),
+        }
+    }
+
+    pub(super) fn take_pane_browse_state(&mut self, search: String) -> PaneBrowseState {
+        PaneBrowseState {
             search,
             search_options: self.search_options,
             position: self.take_browse_position(),
@@ -478,7 +488,7 @@ impl Browser {
     }
 
     pub(super) fn history_position(&self) -> BrowsePosition {
-        self.tab_restore.as_ref().map_or_else(
+        self.pane_restore.as_ref().map_or_else(
             || BrowsePosition {
                 scroll: self.scroll_anchor(),
                 selection: self.selection.clone(),
@@ -490,7 +500,7 @@ impl Browser {
     fn take_browse_position(&mut self) -> BrowsePosition {
         self.selection_drag = None;
         // 快速切换时，保留还没应用到视图的选区和滚动位置。
-        if let Some(saved) = self.tab_restore.take() {
+        if let Some(saved) = self.pane_restore.take() {
             return saved.position;
         }
         BrowsePosition {
@@ -684,7 +694,7 @@ impl Browser {
             search_base: None,
             search_origin: None,
             restore_row: None,
-            tab_restore: None,
+            pane_restore: None,
             action_error: None,
             filtering: FilterPhase::Idle,
             snapshot_revision: 0,
@@ -704,7 +714,7 @@ impl Browser {
 impl App {
     pub(super) fn sort_directory(&mut self, sort: FileSort, cx: &mut Context<Self>) {
         let searching = self.recursive_search();
-        let browser = &mut self.panes[self.pane_target].browser;
+        let browser = &mut self.pane_mut().browser;
         browser.sort = sort;
         // 扫描期间按批追加，结束后按最新选择排序。
         if !searching || browser.read_task.is_none() {
@@ -719,7 +729,7 @@ impl App {
         size_visible: bool,
         cx: &mut Context<Self>,
     ) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let pane_id = pane.id;
         let browser = &mut pane.browser;
         let scope = if browser.filtering != FilterPhase::Idle || browser.visible.is_empty() {
@@ -805,7 +815,7 @@ impl App {
                     let applied = this
                         .update(cx, |this, cx| {
                             this.with_pane(pane_id, |this| {
-                                let browser = &mut this.panes[this.pane_target].browser;
+                                let browser = &mut this.pane_mut().browser;
                                 // 滚动、筛选或切换目录后，旧任务不能覆盖新范围。
                                 if task_cancelled.load(Relaxed)
                                     || browser.snapshot_revision != revision
@@ -838,7 +848,7 @@ impl App {
     }
 
     pub(super) fn refresh_selected_size(&mut self, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         let browser = &mut pane.browser;
         let Some(entry) = browser.single_selected_entry() else {
             browser.size_read = None;
@@ -868,7 +878,10 @@ impl App {
                 Err(_) => SelectedSize::Unavailable,
             };
             let _ = app.update(cx, |app, cx| {
-                if let Some(pane) = app.panes.iter_mut().find(|pane| pane.id == pane_id)
+                if let Some(pane) = app.tabs[app.active_tab]
+                    .panes
+                    .iter_mut()
+                    .find(|pane| pane.id == pane_id)
                     && let Some(read) = &mut pane.browser.size_read
                     && read
                         .task
@@ -893,11 +906,11 @@ impl App {
     }
 
     pub(super) fn set_show_hidden_files(&mut self, show: bool, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[self.pane_target];
+        let pane = self.pane_mut();
         if pane.browser.show_hidden == show {
             return;
         }
-        pane.tabs[pane.active_tab].show_hidden = show;
+        pane.navigation.show_hidden = show;
         pane.browser.set_hidden_visibility(show);
         pane.browser.selection_revision += 1;
         self.save_workspace(cx);
@@ -914,8 +927,8 @@ impl App {
 
     fn filter_directory(&mut self, debounce: bool, preserve_scroll: bool, cx: &mut Context<Self>) {
         let recursive = self.recursive_search();
-        let pane_id = self.panes[self.pane_target].id;
-        let browser = &mut self.panes[self.pane_target].browser;
+        let pane_id = self.pane().id;
+        let browser = &mut self.pane_mut().browser;
         let DirectoryState::Ready(directory) = &browser.state else {
             return;
         };
@@ -966,7 +979,7 @@ impl App {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.with_pane(pane_id, |this| {
-                    let browser = &mut this.panes[this.pane_target].browser;
+                    let browser = &mut this.pane_mut().browser;
                     if obsolete.load(Relaxed) || browser.snapshot_revision != snapshot_revision {
                         return;
                     }
@@ -1003,7 +1016,8 @@ impl App {
             cx.propagate();
             return;
         }
-        let pane = &mut self.panes[self.active_pane];
+        let tab = &mut self.tabs[self.active_tab];
+        let pane = &mut tab.panes[tab.active_pane];
         let columns = (pane.view_mode == settings::config::view::ViewMode::Grid).then(|| {
             pane.browser
                 .grid_layout
@@ -1020,7 +1034,7 @@ impl App {
             cx.propagate();
             return;
         }
-        let pane_id = self.panes[self.active_pane].id;
+        let pane_id = self.tab().focused_pane().id;
         self.with_pane(pane_id, |this| {
             let Some(entry) = this.pane().browser.single_selected_entry() else {
                 return;
@@ -1037,7 +1051,7 @@ impl App {
     }
 
     pub(super) fn entry_target(&self, index: usize) -> Option<(PathBuf, EntryKind)> {
-        let entry = self.panes[self.pane_target].browser.entry(index)?;
+        let entry = self.pane().browser.entry(index)?;
         Some((entry.path.clone(), entry.kind))
     }
 
@@ -1053,9 +1067,7 @@ impl App {
             return;
         };
         if modifiers.shift || modifiers.control {
-            self.panes[self.pane_target]
-                .browser
-                .select_entry(index, modifiers);
+            self.pane_mut().browser.select_entry(index, modifiers);
             cx.notify();
             return;
         }
@@ -1069,9 +1081,7 @@ impl App {
             self.open_directory_entry(path, window, cx);
             return;
         }
-        self.panes[self.pane_target]
-            .browser
-            .select_entry(index, modifiers);
+        self.pane_mut().browser.select_entry(index, modifiers);
         cx.notify();
         if click_count != clicks || !matches!(kind, EntryKind::File | EntryKind::Symlink) {
             return;
@@ -1150,11 +1160,11 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane_id = self.panes[self.pane_target].id;
-        let navigation_revision = self.panes[self.pane_target].navigation_revision;
+        let pane_id = self.pane().id;
+        let navigation_revision = self.pane().navigation_revision;
         let navigate_directory_link = !self.in_trash();
         let recent_path = path.clone();
-        self.panes[self.pane_target].browser.action_error = None;
+        self.pane_mut().browser.action_error = None;
         cx.notify();
         let open = cx.background_spawn(async move {
             if kind == EntryKind::Symlink {
@@ -1174,7 +1184,7 @@ impl App {
             let result = open.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.with_pane(pane_id, |this| {
-                    if this.panes[this.pane_target].navigation_revision != navigation_revision {
+                    if this.pane().navigation_revision != navigation_revision {
                         return;
                     }
                     match result {
@@ -1185,7 +1195,7 @@ impl App {
                             }
                         }
                         Err(error) => {
-                            this.panes[this.pane_target].browser.action_error =
+                            this.pane_mut().browser.action_error =
                                 Some(format!("无法打开：{error}"));
                             cx.notify();
                         }
@@ -1258,6 +1268,41 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_pane_preserves_search_and_both_positions_without_consuming_them() {
+        let mut browser = browser_with_entries();
+        browser.select_entry(2, Modifiers::default());
+        browser.restore_row = Some(super::RowRestore {
+            position: 1,
+            offset_in_item: px(6.),
+        });
+        browser.search_origin = Some(browser.take_browse_position());
+        browser.query = "query".into();
+        browser.search_options.case_sensitive = true;
+        browser.search_options.regex = true;
+        browser.select_entry(5, Modifiers::default());
+        browser.restore_row = Some(super::RowRestore {
+            position: 2,
+            offset_in_item: px(4.),
+        });
+        let saved = browser.copy_browse_state();
+        assert_eq!(saved.search, "query");
+        assert!(saved.search_options.case_sensitive && saved.search_options.regex);
+        assert_eq!(
+            saved.position.selection.paths.first().unwrap(),
+            Path::new("/5")
+        );
+        assert_eq!(saved.position.scroll.unwrap().offset_in_item, px(4.));
+        let before = saved.before_search.unwrap();
+        assert_eq!(before.selection.paths.first().unwrap(), Path::new("/2"));
+        assert_eq!(before.scroll.unwrap().offset_in_item, px(6.));
+        assert!(browser.search_origin.is_some());
+        assert_eq!(
+            browser.history_position().scroll.unwrap().path,
+            Path::new("/5")
+        );
+    }
+
+    #[test]
     fn tab_switch_keeps_search_and_pre_search_positions_separate() {
         let mut browser = browser_with_entries();
         browser.visible = vec![0, 2, 5, 8];
@@ -1273,7 +1318,7 @@ mod tests {
             offset_in_item: px(0.),
         });
 
-        let state = browser.take_tab_browse_state("query".into());
+        let state = browser.take_pane_browse_state("query".into());
         assert_eq!(state.search, "query");
         assert_eq!(
             state.position.selection.paths.first().unwrap(),

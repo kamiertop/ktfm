@@ -170,6 +170,10 @@ pub fn sidebar_divider_color(mode: ThemeMode) -> Hsla {
     .into()
 }
 
+pub fn pane_focus_color(mode: ThemeMode) -> Hsla {
+    rgb(if mode.is_dark() { 0x75aff5 } else { 0x367ac9 }).into()
+}
+
 pub fn toolbar_border_color(theme: &Theme) -> Hsla {
     if theme.mode.is_dark() {
         theme.border.blend(theme.foreground.opacity(0.32))

@@ -18,6 +18,7 @@ const FILE_NAME: &str = "workspace.toml";
 pub struct Workspace {
     #[serde(alias = "stars")]
     pub bookmarks: Bookmarks,
+    #[serde(rename = "tab_session")]
     pub session: Session,
     pub recent: Vec<RecentEntry>,
     pub file_list_columns: FileListColumns,
@@ -143,7 +144,7 @@ impl std::borrow::Borrow<Path> for SavedPath {
 mod tests {
     use super::*;
     use crate::config::bookmark::BookmarkKind;
-    use crate::config::tab::{Location, SplitLayout, TabItem};
+    use crate::config::tab::{Location, PaneColumn, PaneSession, TabSession};
 
     use uuid::Uuid;
 
@@ -239,36 +240,41 @@ mod tests {
             workspace.bookmarks.rename(bookmark, Some("封面".into()));
             let tag = Uuid::new_v4();
             let id = Uuid::new_v4();
-            workspace.session.tabs = vec![
-                TabItem {
-                    id: Uuid::new_v4(),
-                    show_hidden: true,
-                    location: Location::directory(directory.clone()),
-                },
-                TabItem {
-                    id,
-                    show_hidden: false,
-                    location: Location::Tag { id: tag },
-                },
-                TabItem {
-                    id: Uuid::new_v4(),
-                    show_hidden: false,
-                    location: Location::Trash,
-                },
-            ];
+            workspace.session.tabs = [
+                Location::directory(directory.clone()),
+                Location::Tag { id: tag },
+                Location::Trash,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, location)| TabSession {
+                id: if i == 1 { id } else { Uuid::new_v4() },
+                columns: vec![PaneColumn::default()],
+                active_pane: 0,
+                panes: vec![PaneSession {
+                    location,
+                    show_hidden: i == 0,
+                    view_mode: None,
+                    zoom_step: 0,
+                }],
+            })
+            .collect();
             workspace.session.active = Some(id);
             workspace.save_to(&file)?;
 
             let restored = Workspace::load_from(&file)?;
-            assert!(restored.session.tabs[0].show_hidden);
-            assert!(!restored.session.tabs[1].show_hidden);
+            assert!(restored.session.tabs[0].panes[0].show_hidden);
+            assert!(!restored.session.tabs[1].panes[0].show_hidden);
             assert_eq!(restored.bookmarks.find(&directory).unwrap().id, favorite);
             let file_bookmark = restored.bookmarks.find(&file_path).unwrap();
             assert_eq!(file_bookmark.kind, BookmarkKind::File);
             assert_eq!(file_bookmark.label.as_deref(), Some("封面"));
             assert_eq!(restored.session.active, Some(id));
-            assert_eq!(restored.session.tabs[1].location, Location::Tag { id: tag });
-            assert_eq!(restored.session.tabs[2].location, Location::Trash);
+            assert_eq!(
+                restored.session.tabs[1].panes[0].location,
+                Location::Tag { id: tag }
+            );
+            assert_eq!(restored.session.tabs[2].panes[0].location, Location::Trash);
             Ok(())
         })();
         fs::remove_dir_all(dir)?;
@@ -276,63 +282,24 @@ mod tests {
     }
 
     #[test]
-    fn restores_third_pane_and_its_active_position() -> Result<()> {
-        let id = Uuid::new_v4();
-        let content = format!(
-            "[session.split]\ntabs = []\nright_active = true\nratio = 0.3\nlayout = \"stacked\"\n\n\
-             [session.split.third]\nactive = \"{id}\"\nactive_index = 2\nmiddle_ratio = 0.4\n\n\
-             [[session.split.third.tabs]]\nid = \"{id}\"\nlocation = {{ kind = \"directory\", path = \"/tmp\" }}\n",
-        );
-        let workspace: Workspace = toml::from_str(&content)?;
-        let restored: Workspace = toml::from_str(&toml::to_string_pretty(&workspace)?)?;
-        assert_eq!(restored.session.view_mode, None);
-        let split = restored.session.split.unwrap();
-        assert!(
-            crate::config::tab::GridSession::from(split.clone())
-                .panes
-                .iter()
-                .all(|pane| pane.view_mode.is_none())
-        );
-        assert_eq!(split.layout, SplitLayout::Stacked);
-        assert_eq!(split.ratio, 0.3);
-        let third = split.third.unwrap();
-        assert!(!third.tabs[0].show_hidden);
-        assert_eq!(third.active, Some(id));
-        assert_eq!(third.active_index, 2);
-        assert_eq!(third.middle_ratio, 0.4);
-        assert_eq!(third.tabs[0].location, Location::directory("/tmp".into()));
-        Ok(())
-    }
-
-    #[test]
     fn restores_six_panes_with_independent_column_splits() -> Result<()> {
-        use crate::config::tab::{GridSession, PaneColumn, PaneSession};
         use crate::config::view::ViewMode;
 
-        let pane = |index: i8| {
-            let id = Uuid::new_v4();
-            PaneSession {
-                tabs: vec![TabItem {
-                    id,
-                    show_hidden: false,
-                    location: Location::directory(format!("/pane/{index}").into()),
-                }],
-                active: Some(id),
-                zoom_step: (index - 2).min(1),
-                view_mode: Some(if index == 0 {
-                    ViewMode::Grid
-                } else {
-                    ViewMode::List
-                }),
-            }
+        let pane = |index: i8| PaneSession {
+            show_hidden: false,
+            location: Location::directory(format!("/pane/{index}").into()),
+            zoom_step: (index - 2).min(1),
+            view_mode: Some(if index == 0 {
+                ViewMode::Grid
+            } else {
+                ViewMode::List
+            }),
         };
-        let first = pane(0);
         let mut workspace = Workspace::default();
-        workspace.session.tabs = first.tabs;
-        workspace.session.active = first.active;
-        workspace.session.view_mode = first.view_mode;
-        workspace.session.zoom_step = first.zoom_step;
-        workspace.session.grid = Some(GridSession {
+        let id = Uuid::new_v4();
+        workspace.session.active = Some(id);
+        workspace.session.tabs.push(TabSession {
+            id,
             columns: [(2, [2, 1], 0.35), (2, [1, 1], 0.5), (1, [1, 1], 0.75)]
                 .into_iter()
                 .map(|(rows, row_panes, top_ratio)| PaneColumn {
@@ -343,16 +310,16 @@ mod tests {
                     ..PaneColumn::default()
                 })
                 .collect(),
-            panes: (1..6).map(pane).collect(),
-            active_index: 5,
+            panes: (0..6).map(pane).collect(),
+            active_pane: 5,
         });
 
         let restored: Workspace = toml::from_str(&toml::to_string_pretty(&workspace)?)?;
-        assert_eq!(restored.session.active, first.active);
-        assert_eq!(restored.session.view_mode, Some(ViewMode::Grid));
-        assert_eq!(restored.session.zoom_step, -2);
-        let grid = restored.session.grid.unwrap();
-        assert_eq!(grid.active_index, 5);
+        assert_eq!(restored.session.active, Some(id));
+        let grid = &restored.session.tabs[0];
+        assert_eq!(grid.active_pane, 5);
+        assert_eq!(grid.panes[0].view_mode, Some(ViewMode::Grid));
+        assert_eq!(grid.panes[0].zoom_step, -2);
         assert_eq!(
             grid.columns
                 .iter()
@@ -362,11 +329,11 @@ mod tests {
         );
         assert_eq!(grid.columns[0].row_panes, [2, 1]);
         assert_eq!(grid.columns[0].pane_count(), 3);
-        assert_eq!(grid.panes.len(), 5);
-        assert_eq!(grid.panes[4].view_mode, Some(ViewMode::List));
-        assert_eq!(grid.panes[4].zoom_step, 1);
+        assert_eq!(grid.panes.len(), 6);
+        assert_eq!(grid.panes[5].view_mode, Some(ViewMode::List));
+        assert_eq!(grid.panes[5].zoom_step, 1);
         assert_eq!(
-            grid.panes[4].tabs[0].location,
+            grid.panes[5].location,
             Location::directory("/pane/5".into())
         );
         Ok(())

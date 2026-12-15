@@ -8,15 +8,16 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Pixels, Role, ScrollHandle, SharedString, Window, div, point, px};
+use gpui_kit::{CursorStyle, Pixels, Role, ScrollHandle, SharedString, Window, div, point, px};
 use settings::config::tab::Location;
 use settings::config::workspace::SavedPath;
 
 use super::browser::{SearchOptions, is_navigation_path};
 use super::file_icon::{entry_icon_fallback, file_icon};
+use super::tabs::PageDrag;
 use crate::app::App;
 use crate::components::{icon_button, with_anchored_tooltip};
-use crate::style::{NAVIGATION_LEFT_INSET, toolbar_border_color};
+use crate::style::{NAVIGATION_LEFT_INSET, pane_focus_color, toolbar_border_color};
 
 const SCROLLBAR_HEIGHT: Pixels = px(6.);
 
@@ -56,9 +57,13 @@ impl App {
         let searching = self.pane().search_visible();
         let compact = width < px(190.);
         let tight = width < px(150.);
-        let foreground = cx.theme().muted_foreground;
-        let field_background = cx.theme().muted.opacity(0.35);
-        let field_border = toolbar_border_color(cx.theme());
+        let theme = cx.theme();
+        let foreground = theme.muted_foreground;
+        let (field_background, field_border) = if self.is_active_split_pane() {
+            (theme.sidebar_accent, pane_focus_color(theme.mode))
+        } else {
+            (theme.muted.opacity(0.35), toolbar_border_color(theme))
+        };
         let field = if searching {
             let (scope, _) = self.location_appearance(self.current_location(), cx);
             let path_input = !self.pane().browser.search_options.content()
@@ -162,7 +167,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let pane = &mut self.panes[self.pane_target];
+        let split = self.tab().panes.len() > 1;
+        let pane = self.pane_mut();
+        let pane_id = pane.id;
         let selected_path = pane
             .browser
             .single_selected_entry()
@@ -310,7 +317,22 @@ impl App {
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
                     .gap_0p5() // IconName::ChevronRight 的左侧间距
-                    .children(segments),
+                    .children(segments)
+                    // 拖拽仅绑定路径末尾的空白，单击仍由路径栏进入编辑模式。
+                    .when(split, |strip| {
+                        strip.child(
+                            div()
+                                .id("pane-drag-handle")
+                                .flex_1()
+                                .min_w(px(18.))
+                                .h_full()
+                                .cursor(CursorStyle::OpenHand)
+                                .on_drag(
+                                    PageDrag::Pane(pane_id),
+                                    Self::page_drag_preview("分栏".into(), cx),
+                                ),
+                        )
+                    }),
             )
             .child(
                 div()
