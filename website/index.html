@@ -11,7 +11,7 @@ body:has(canvas) main{display:none}
 <main>正在加载 ktfm…<noscript>请启用 JavaScript。</noscript></main>
 <script type="module">
 try {
-  const {default: init} = await import('./ktfm-web.js');
+  const {default: init} = await import('./website.js');
   await init();
 } catch (error) {
   document.querySelector('main').textContent = '加载失败，请检查浏览器是否支持 WebGPU 或 WebGL2。';
