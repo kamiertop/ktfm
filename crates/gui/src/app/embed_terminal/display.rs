@@ -186,7 +186,7 @@ impl Metrics {
                 }
             }
             if !text.is_empty() {
-                cells.push((self.origin(column, row), foreground, text, flags));
+                cells.push((column, row, foreground, text, flags));
             }
         }
         let show_cursor = running && content.display_offset == 0;
@@ -195,18 +195,23 @@ impl Metrics {
         if base_background != rgb(self.background).into() {
             window.paint_quad(fill(self.bounds, base_background));
         }
+        let grid_bounds = |start, end, row, window: &Window| {
+            snapped_bounds(self.origin(start, row), self.origin(end, row + 1), |p| {
+                window.pixel_snap_point(p)
+            })
+        };
         for run in backgrounds {
-            let bounds = Bounds::from_corners(
-                self.origin(run.start, run.row),
-                self.origin(run.end, run.row + 1),
-            );
+            let bounds = grid_bounds(run.start, run.end, run.row, window);
             window.paint_quad(fill(bounds, run.color));
         }
-        for (origin, foreground, text, flags) in cells {
-            if let Some(path) = powerline_path(&text, Bounds::new(origin, self.cell)) {
+        for (column, row, foreground, text, flags) in cells {
+            if let Some(path) =
+                powerline_path(&text, || grid_bounds(column, column + 1, row, window))
+            {
                 window.paint_path(path, foreground);
                 continue;
             }
+            let origin = self.origin(column, row);
             let mut font = self.font.clone();
             if flags.contains(Flags::BOLD) {
                 font.weight = FontWeight::BOLD;
@@ -295,10 +300,19 @@ impl Metrics {
     }
 }
 
+// GPUI 只会自动对齐矩形。路径和色带都按网格的两个端点取整，避免分隔符边缘露出底色。
+fn snapped_bounds(
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    snap: impl Fn(Point<Pixels>) -> Point<Pixels>,
+) -> Bounds<Pixels> {
+    Bounds::from_corners(snap(start), snap(end))
+}
+
 // Powerline 的实心分隔符贴合整个单元格，背景色带不会受字体基线或字宽影响。
 // 圆角控制点的 y 坐标按 (1 ∓ K) / 2 成对出现，范围都在 0..=1，保持对称写法而不拆成 midpoint。
 #[allow(clippy::manual_midpoint)]
-fn powerline_path(text: &str, bounds: Bounds<Pixels>) -> Option<Path> {
+fn powerline_path(text: &str, bounds: impl FnOnce() -> Bounds<Pixels>) -> Option<Path> {
     let (mirrored, rounded) = match text {
         "\u{e0b0}" => (false, false),
         "\u{e0b2}" => (true, false),
@@ -307,6 +321,7 @@ fn powerline_path(text: &str, bounds: Bounds<Pixels>) -> Option<Path> {
         _ => return None,
     };
 
+    let bounds = bounds();
     let at = |x, y: f32| {
         let x = if mirrored { 1. - x } else { x };
         bounds.origin + point(bounds.size.width * x, bounds.size.height * y)
@@ -382,7 +397,7 @@ pub(super) fn palette(index: usize, colors: &Colors, background: u32) -> Rgb {
 
 #[cfg(test)]
 mod tests {
-    use super::{Colors, NamedColor, palette, powerline_path, preferred_font};
+    use super::{Colors, NamedColor, palette, powerline_path, preferred_font, snapped_bounds};
 
     #[test]
     fn light_background_switches_default_text_and_preserves_ansi_colors() {
@@ -395,7 +410,7 @@ mod tests {
         let background = palette(NamedColor::Background as usize, &colors, 0xfafafa);
         assert_eq!([background.r, background.g, background.b], [250; 3]);
     }
-    use gpui_kit::{Bounds, point, px, size};
+    use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
     #[test]
     fn prefers_patched_monospace_and_keeps_an_existing_nerd_font() {
@@ -415,11 +430,24 @@ mod tests {
     }
 
     #[test]
+    fn separator_shares_both_edges_with_adjacent_backgrounds() {
+        let snap = |p: Point<Pixels>| p.map(|v| (v * 1.25).round() / 1.25);
+        let at = |col: usize, row: usize| point(px(0.3) + px(8.3) * col, px(18.) * row);
+        let left = snapped_bounds(at(0, 0), at(1, 1), snap);
+        let separator = snapped_bounds(at(1, 0), at(2, 1), snap);
+        let right = snapped_bounds(at(2, 0), at(6, 1), snap);
+        assert_eq!(left.right(), separator.left());
+        assert_eq!(separator.right(), right.left());
+        assert_eq!(separator.left(), px(11.) / 1.25);
+        assert_eq!(separator.right(), px(21.) / 1.25);
+    }
+
+    #[test]
     fn powerline_separators_build_paths() {
         let cell = Bounds::new(point(px(8.), px(12.)), size(px(8.), px(18.)));
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
-            assert!(powerline_path(glyph, cell).is_some());
+            assert!(powerline_path(glyph, || cell).is_some());
         }
-        assert!(powerline_path("\u{f43a}", cell).is_none());
+        assert!(powerline_path("\u{f43a}", || cell).is_none());
     }
 }
