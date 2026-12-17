@@ -1,21 +1,635 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ktfm · Linux 文件管理器</title>
-<style>
-html,body{margin:0;height:100%;background:#12223c;color:white;font:16px system-ui}
-main{position:absolute;inset:40% 0 auto;text-align:center}
-body:has(canvas) main{display:none}
-</style>
-<main>正在加载 ktfm…<noscript>请启用 JavaScript。</noscript></main>
-<script type="module">
-try {
-  const {default: init} = await import('./website.js');
-  await init();
-} catch (error) {
-  document.querySelector('main').textContent = '加载失败，请检查浏览器是否支持 WebGPU 或 WebGL2。';
-  console.error(error);
-}
-</script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ktfm · 基于 Rust 与 GPUI 的 Linux 文件管理器</title>
+  <meta name="description" content="ktfm 是一款使用 Rust 与 GPUI 构建的 Linux 原生文件管理器，支持单标签最多六窗格分栏、内置 ripgrep 全文搜索、嵌入式终端、批量重命名、命名工作区、彩色标签与自定义脚本。">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23185cc0'/%3E%3Cpath d='M7 10.5A2.5 2.5 0 0 1 9.5 8h4.2l2.1 2.2H22.5A2.5 2.5 0 0 1 25 12.7v8.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 7 21.5v-11Z' fill='%23fff' fill-opacity='.95'/%3E%3Cpath d='M16 12.5v10' stroke='%23185cc0' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("ktfm-theme");
+        const dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) document.documentElement.dataset.theme = "dark";
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <div class="page-bg" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="ktfm 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" fill="none">
+            <rect width="28" height="28" rx="7" fill="currentColor" fill-opacity="0.12"/>
+            <path d="M5.5 9.2A2.2 2.2 0 0 1 7.7 7h3.9l1.9 2h6.8a2.2 2.2 0 0 1 2.2 2.2v7.6A2.2 2.2 0 0 1 20.3 21H7.7a2.2 2.2 0 0 1-2.2-2.2V9.2Z" fill="currentColor"/>
+            <path d="M14 11.2v8.2" stroke="var(--surface)" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-name">ktfm</span>
+        <span class="brand-tag">Linux</span>
+      </a>
+
+      <nav class="site-nav" aria-label="主导航">
+        <a href="#screenshots">界面截图</a>
+        <a href="#features">全部功能</a>
+        <a href="#demo-section">在线体验</a>
+        <a href="#shortcuts">快捷键</a>
+        <a href="#architecture">架构与配置</a>
+        <a href="#build">Linux 构建</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题" title="切换网站深浅色主题">
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M2.5 10h2M15.5 10h2M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16.2 12.1A6.5 6.5 0 0 1 7.9 3.8a6.6 6.6 0 1 0 8.3 8.3Z"/>
+          </svg>
+        </button>
+        <a class="nav-github" href="https://github.com/kamiertop/ktfm" target="_blank" rel="noreferrer">
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 2a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.42 7.42 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8 8 0 0 0 10 2Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero container">
+      <div class="hero-copy">
+        <div class="eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span>Linux 原生文件管理器 · Rust + GPUI</span>
+        </div>
+        <h1>多目录并行操作，<br><span class="headline-accent">每一处细节尽在掌控</span></h1>
+        <p class="hero-lead">
+          ktfm 是一款使用 Rust 与 GPUI 打造的高性能 Linux 桌面文件管理器。单个标签页最多支持六个独立分栏，原生集成 ripgrep 内容检索、嵌入式终端、批量重命名、命名工作区与自定义脚本，兼顾速度、安全与可定制性。
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#build">
+            <span>Linux 快速构建</span>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 8h9M8.5 4l4 4-4 4"/>
+            </svg>
+          </a>
+          <a class="btn btn-secondary" href="#features">
+            <span>查看全部支持功能</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/kamiertop/ktfm#readme" target="_blank" rel="noreferrer">
+            <span>阅读文档 ↗</span>
+          </a>
+        </div>
+        <ul class="hero-stats" aria-label="核心规格">
+          <li><strong>最多 6 窗格分栏</strong><span>单标签独立左右与上下拆分</span></li>
+          <li><strong>原生 ripgrep 检索</strong><span>内置匹配行预览与编辑器跳行</span></li>
+          <li><strong>嵌入式终端</strong><span>工作目录随动，安全关闭提醒</span></li>
+          <li><strong>高度可配置</strong><span>快捷键、脚本、图标与鼠标策略</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 实机截图展示 -->
+    <section id="screenshots" class="showcase-section container">
+      <div class="showcase-head">
+        <div>
+          <span class="section-tag">实机界面截图</span>
+          <h2>所见即所得的 GPUI 原生界面</h2>
+        </div>
+        <div class="shot-tabs" role="tablist" aria-label="切换界面截图">
+          <button class="shot-tab active" type="button" role="tab" aria-selected="true" data-shot="light">浅色双窗格</button>
+          <button class="shot-tab" type="button" role="tab" aria-selected="false" data-shot="dark">深色三窗格</button>
+          <button class="shot-tab" type="button" role="tab" aria-selected="false" data-shot="ripgrep">ripgrep 全文检索</button>
+          <button class="shot-tab" type="button" role="tab" aria-selected="false" data-shot="terminal">嵌入式终端</button>
+        </div>
+      </div>
+
+      <figure class="shot-stage">
+        <button id="shot-zoom-btn" class="shot-frame" type="button" aria-label="点击查看大图">
+          <img
+            id="shot-main-img"
+            src="screenshots/ktfm-light-split.png"
+            alt="ktfm 浅色主题双窗格分栏实机截图：左侧列表浏览项目代码，右侧网格显示图片缩略图"
+            width="1280"
+            height="800"
+          >
+          <span class="shot-zoom-badge">点击放大查看原图</span>
+        </button>
+        <figcaption class="shot-caption">
+          <div>
+            <strong id="shot-title">浅色主题 · 双窗格混合视图</strong>
+            <p id="shot-desc">左侧列表视图浏览代码目录，右侧网格视图实时展示图片缩略图；顶部统一管理多个标签页，侧栏呈现书签与各磁盘空间占用条。</p>
+          </div>
+          <span id="shot-meta" class="shot-meta">1280 × 800 · 独立示例目录实机截取</span>
+        </figcaption>
+      </figure>
+
+      <div class="shot-thumbs" aria-label="更多实机截图缩略图">
+        <button class="shot-thumb active" type="button" data-shot="light">
+          <img src="screenshots/ktfm-light-split.png" alt="浅色双窗格缩略图" loading="lazy" width="320" height="200">
+          <span>浅色双窗格 · 列表 + 缩略图</span>
+        </button>
+        <button class="shot-thumb" type="button" data-shot="dark">
+          <img src="screenshots/ktfm-dark-multi.png" alt="深色三窗格缩略图" loading="lazy" width="320" height="200">
+          <span>深色三窗格 · 不对称分栏</span>
+        </button>
+        <button class="shot-thumb" type="button" data-shot="ripgrep">
+          <img src="screenshots/ktfm-ripgrep.png" alt="ripgrep 全文检索缩略图" loading="lazy" width="320" height="200">
+          <span>内置 ripgrep · 匹配行高亮预览</span>
+        </button>
+        <button class="shot-thumb" type="button" data-shot="terminal">
+          <img src="screenshots/ktfm-terminal.png" alt="嵌入式终端缩略图" loading="lazy" width="320" height="200">
+          <span>嵌入式终端 · 跟随当前窗格目录</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 完整功能分块清单 -->
+    <section id="features" class="section container">
+      <div class="section-head">
+        <span class="section-tag">功能全景</span>
+        <h2>六大功能模块，清晰了解 ktfm 支持的一切</h2>
+        <p>所有能力均围绕 Linux 日常文件管理与工程开发场景构建，开箱即用且支持深度自定义。</p>
+      </div>
+
+      <div class="feature-modules">
+        <!-- 模块 01 -->
+        <article class="module-card">
+          <header class="module-head">
+            <div class="module-icon ico-bg-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                <path d="M9 4v16M15 4v16M9 12h6"/>
+              </svg>
+            </div>
+            <div>
+              <span class="module-num">01 / 多任务布局</span>
+              <h3>标签页、多窗格分栏与工作区</h3>
+            </div>
+          </header>
+          <ul class="module-list">
+            <li><strong>单标签最多 6 窗格分栏</strong>：每个标签页均可独立进行左右、上下拆分与合并，右键文件夹、书签或设备可直接「在分屏中打开」。</li>
+            <li><strong>顶部统一标签管理</strong>：支持 <kbd>Ctrl+Tab</kbd> 切换、<kbd>Ctrl+W</kbd> 关闭标签页（保留最后一个）、<kbd>Ctrl+Shift+W</kbd> 仅关闭当前窗格。</li>
+            <li><strong>拖拽切换与跨窗口分离</strong>：拖动文件悬停在其他标签页上自动切换；将标签拖出窗口可在新窗口打开整组目录、布局、搜索、选区与滚动位置。</li>
+            <li><strong>标签恢复与命名工作区</strong>：<kbd>Ctrl+Shift+T</kbd> 恢复最近关闭的 10 个标签页及布局；支持将完整布局保存为命名工作区快照并随时切换，启动时可恢复上次会话。</li>
+          </ul>
+        </article>
+
+        <!-- 模块 02 -->
+        <article class="module-card">
+          <header class="module-head">
+            <div class="module-icon ico-bg-teal" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+              </svg>
+            </div>
+            <div>
+              <span class="module-num">02 / 视图与媒体</span>
+              <h3>浏览视图、缩略图与快速预览</h3>
+            </div>
+          </header>
+          <ul class="module-list">
+            <li><strong>网格 / 列表双视图与自定义列</strong>：<kbd>Alt+1</kbd> / <kbd>Alt+2</kbd> 切换；列表模式支持开关「标签」等列、调整列宽与列顺序，状态随工作区持久化。</li>
+            <li><strong>窗格独立状态与返回定位</strong>：标题栏隐藏文件开关仅影响当前窗格；返回上一级目录时自动选中并滚动到刚离开的文件夹。</li>
+            <li><strong>媒体缩略图与共享缓存</strong>：默认调用 Nautilus 同款 GNOME 缩略图工厂，缺失时自动回退 FFmpeg，复用桌面共享缩略图缓存。</li>
+            <li><strong>空格快速预览与自定义图标</strong>：配合 GNOME Sushi 按 <kbd>Space</kbd> 预览 PDF、图片和视频；将 SVG/PNG 放入 <code>~/.config/ktfm/icons/</code> 重启即可生效。</li>
+            <li><strong>可选「最近访问」视图</strong>：在偏好设置中启用（默认关闭），可保留 1–100 条访问记录，按时间倒序浏览，移除记录不删除原文件。</li>
+          </ul>
+        </article>
+
+        <!-- 模块 03 -->
+        <article class="module-card">
+          <header class="module-head">
+            <div class="module-icon ico-bg-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"/>
+                <path d="m20 20-3.5-3.5M8.5 11h5M11 8.5v5"/>
+              </svg>
+            </div>
+            <div>
+              <span class="module-num">03 / 检索与选区</span>
+              <h3>内置 ripgrep 搜索与高效选择</h3>
+            </div>
+          </header>
+          <ul class="module-list">
+            <li><strong>零依赖内置 ripgrep 库</strong>：直接集成 ripgrep Rust 检索引擎，无需安装 <code>rg</code> 命令；<kbd>Ctrl+F</kbd> 打开搜索后按 <kbd>Tab</kbd> 或点 <code>rg</code> 切换全文内容检索。</li>
+            <li><strong>精细过滤控制</strong>：支持区分大小写（<code>Aa</code>）、正则表达式（<code>.*</code>）、按需启用 <code>.gitignore</code>，以及扩展名（如 <code>rs,toml</code>）与目录排除（如 <code>target,node_modules</code>）。</li>
+            <li><strong>匹配行预览与编辑器跳行</strong>：单选结果后在窗格底部预览前 3 条匹配行与高亮片段，点击直接跳转到 VS Code、VSCodium、VS Code Insiders、Kate 或 Zed 对应行。</li>
+            <li><strong>通配符选区与路径复制</strong>：<kbd>Ctrl+G</kbd> 按 <code>*.{rs,toml}</code> 等通配符选择，<kbd>Ctrl+I</kbd> 反选当前可见项；<kbd>Ctrl+Alt+C</kbd> 复制绝对路径，右键还支持相对路径与文件 URI。</li>
+          </ul>
+        </article>
+
+        <!-- 模块 04 -->
+        <article class="module-card">
+          <header class="module-head">
+            <div class="module-icon ico-bg-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7l-8-4Z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+            </div>
+            <div>
+              <span class="module-num">04 / 文件引擎</span>
+              <h3>安全文件操作、批量重命名与归档</h3>
+            </div>
+          </header>
+          <ul class="module-list">
+            <li><strong>批量重命名（模板 + 正则）</strong>：多选按 <kbd>F2</kbd> 支持 <code>旅行_{num:03}</code>、<code>{stem}</code>、步长、正则捕获组 <code>$1</code> 与大小写转换，提供分页预览、冲突拦截及 <kbd>Ctrl+Z</kbd> 一键撤销。</li>
+            <li><strong>磁盘空间预检查</strong>：批量复制、跨盘移动及流式解压前自动统计磁盘块（硬链接只计一次、不跟随符号链接），提前避免写入中途空间耗尽。</li>
+            <li><strong>后台队列、副本与多步撤销</strong>：支持异步传输进度、冲突保留/合并/跳过、<kbd>Ctrl+Z</kbd> 撤销与 <kbd>Ctrl+D</kbd> 保留剪贴板快速创建副本；拖拽到窗格上下边缘自动变速滚动。</li>
+            <li><strong>全格式归档与加密压缩</strong>：基于 <code>libarchive</code> 支持 ZIP、7z（含加密 ZIP/7z）、Tar、Gz/Bz2/Xz/Zst、RAR 解压与创建，默认双击压缩包就地解压。</li>
+          </ul>
+        </article>
+
+        <!-- 模块 05 -->
+        <article class="module-card">
+          <header class="module-head">
+            <div class="module-icon ico-bg-purple" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                <path d="m7 9 3 3-3 3M13 15h4"/>
+              </svg>
+            </div>
+            <div>
+              <span class="module-num">05 / 效率与集成</span>
+              <h3>终端、书签、标签与自定义脚本</h3>
+            </div>
+          </header>
+          <ul class="module-list">
+            <li><strong>嵌入式终端与外部终端</strong>：<kbd>Ctrl+`</kbd> 在当前目录随时呼出内嵌终端（支持字号/背景/光标样式配置）；关闭含运行中终端的窗格或切换工作区前自动确认提醒。</li>
+            <li><strong>书签与彩色标签</strong>：侧栏支持目录/文件书签拖拽排序与自定义名称颜色；为文件打上彩色标签后可在侧栏聚合查看，也可在列表独立列中展示。</li>
+            <li><strong>可视化自定义右键脚本</strong>：在偏好设置中增删改排并校验可执行路径，支持限定文件/目录与扩展名，参数支持 <code>{path}</code>、<code>{parent}</code>、<code>{name}</code>、<code>{stem}</code>，多窗口编辑自动合并。</li>
+            <li><strong>Linux 桌面原生融合</strong>：通过 GIO 查询并启动「打开方式」（<kbd>Ctrl+Enter</kbd>），集成系统回收站，侧栏实时展示可移动存储设备容量条与加密卷解锁。</li>
+          </ul>
+        </article>
+
+        <!-- 模块 06 -->
+        <article class="module-card">
+          <header class="module-head">
+            <div class="module-icon ico-bg-slate" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+              </svg>
+            </div>
+            <div>
+              <span class="module-num">06 / 深度定制</span>
+              <h3>细粒度交互、外观与原子配置</h3>
+            </div>
+          </header>
+          <ul class="module-list">
+            <li><strong>主题与字体自由切换</strong>：支持浅色、深色与跟随系统主题，可分别配置界面字体、等宽字体与字号。</li>
+            <li><strong>鼠标与空白区操作全可配</strong>：可设单击/双击进目录、空白区双击返回上一级或刷新、空白区单击清除选区、中键点击标签页/文件夹动作及 <code>Ctrl+滚轮</code> 缩放。</li>
+            <li><strong>拖拽与删除策略细调</strong>：可指定拖拽放置行为（自动/复制/移动/链接/询问）、冲突策略、悬停自动进目录延迟，以及删除模式与二次确认开关。</li>
+            <li><strong>统一快捷键与可靠持久化</strong>：所有键位走统一注册表并自动检测冲突；所有 TOML 配置文件均采用原子写入与跨窗口文件锁保护。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- 在线交互体验 -->
+    <section id="demo-section" class="section container">
+      <div class="section-head">
+        <span class="section-tag">浏览器交互沙盒</span>
+        <h2>不用安装，直接在网页里试用核心交互</h2>
+        <p>试试点击文件夹、切换网格/列表、体验 <kbd>rg</kbd> 内容搜索、新增分栏（最多 6 窗格）或展开内置终端。演示全部使用虚拟示例数据。</p>
+      </div>
+
+      <div id="demo" class="app-window" aria-label="ktfm 交互界面演示">
+        <div class="win-tabbar">
+          <div class="win-controls" aria-hidden="true">
+            <span class="win-dot"></span>
+            <span class="win-dot"></span>
+            <span class="win-dot"></span>
+          </div>
+          <div id="demo-tabs" class="tab-strip" role="tablist" aria-label="标签页"></div>
+          <button id="demo-new-tab" class="tab-add-btn" type="button" title="新建标签页 (Ctrl+T)" aria-label="新建标签页">+</button>
+          <div class="win-workspace-pill" title="命名工作区快照">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2" y="2.5" width="5" height="11" rx="1.2"/>
+              <rect x="9" y="2.5" width="5" height="5" rx="1.2"/>
+              <rect x="9" y="9.5" width="5" height="4" rx="1.2"/>
+            </svg>
+            <span id="demo-workspace-name">工作区 · 示例空间</span>
+          </div>
+        </div>
+
+        <div class="win-toolbar">
+          <div class="toolbar-group">
+            <button id="demo-back" class="tool-btn" type="button" title="后退">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+            </button>
+            <button id="demo-up" class="tool-btn" type="button" title="上一级目录">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5M4 7.5 8 3.5l4 4"/></svg>
+            </button>
+            <button id="demo-home" class="tool-btn" type="button" title="根目录">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5 8 3l5.5 4.5M4 6.7V13h3V9.8h2V13h3V6.7"/></svg>
+            </button>
+          </div>
+
+          <div class="search-bar" role="search">
+            <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.5"/>
+              <path d="m10.7 10.7 2.8 2.8"/>
+            </svg>
+            <input id="demo-search" type="text" placeholder="筛选当前目录，或点击 rg 搜索文件内容…" autocomplete="off" aria-label="搜索文件或内容">
+            <button id="demo-rg" class="rg-toggle" type="button" aria-pressed="false" title="切换 ripgrep 文件内容搜索 (Tab)">rg</button>
+          </div>
+
+          <div class="toolbar-group toolbar-right">
+            <div class="segmented" role="group" aria-label="分栏控制">
+              <button id="demo-split-h" class="tool-btn" type="button" title="左右分栏 (Ctrl+Right)">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M8 3v10"/></svg>
+                <span>左右分栏</span>
+              </button>
+              <button id="demo-split-v" class="tool-btn" type="button" title="上下分栏 (Ctrl+Down)">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 8h12"/></svg>
+                <span>上下分栏</span>
+              </button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="视图模式">
+              <button id="demo-view-grid" class="tool-btn" type="button" title="网格视图 (Alt+1)" aria-label="网格视图">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg>
+              </button>
+              <button id="demo-view-list" class="tool-btn" type="button" title="列表视图 (Alt+2)" aria-label="列表视图">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg>
+              </button>
+            </div>
+
+            <button id="demo-hidden" class="tool-btn" type="button" title="切换当前窗格隐藏文件" aria-pressed="false">.*</button>
+
+            <button id="demo-terminal-btn" class="tool-btn tool-btn-accent" type="button" title="打开/收起内置终端 (Ctrl+`)" aria-pressed="false">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 5 3 3-3 3M8.5 11h4"/></svg>
+              <span>终端</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="win-body">
+          <aside class="win-sidebar" aria-label="侧边栏">
+            <div class="sb-section">
+              <div class="sb-title">位置</div>
+              <button class="sb-item" data-nav="home" type="button">
+                <span class="sb-ico ico-blue">⌂</span>
+                <span>示例空间</span>
+              </button>
+              <button class="sb-item" data-nav="recent" type="button">
+                <span class="sb-ico ico-teal">◷</span>
+                <span>最近访问</span>
+              </button>
+            </div>
+
+            <div class="sb-section">
+              <div class="sb-title">书签</div>
+              <button class="sb-item" data-nav="Projects" type="button">
+                <span class="sb-ico ico-amber">▸</span>
+                <span>Projects</span>
+              </button>
+              <button class="sb-item" data-nav="Documents" type="button">
+                <span class="sb-ico ico-amber">▸</span>
+                <span>Documents</span>
+              </button>
+              <button class="sb-item" data-nav="Downloads" type="button">
+                <span class="sb-ico ico-teal">▸</span>
+                <span>Downloads</span>
+              </button>
+              <button class="sb-item" data-nav="Pictures" type="button">
+                <span class="sb-ico ico-rose">▸</span>
+                <span>Pictures</span>
+              </button>
+            </div>
+
+            <div class="sb-section">
+              <div class="sb-title">标签</div>
+              <button class="sb-item" data-tag="Rust" type="button">
+                <span class="tag-dot tag-blue"></span>
+                <span>Rust</span>
+              </button>
+              <button class="sb-item" data-tag="重要" type="button">
+                <span class="tag-dot tag-rose"></span>
+                <span>重要</span>
+              </button>
+              <button class="sb-item" data-tag="归档" type="button">
+                <span class="tag-dot tag-amber"></span>
+                <span>归档</span>
+              </button>
+            </div>
+
+            <div class="sb-section">
+              <div class="sb-title">存储设备</div>
+              <div class="sb-volume">
+                <div class="sb-volume-fill" style="width: 58%"></div>
+                <span class="sb-volume-name">系统盘 NVMe</span>
+                <span class="sb-volume-cap">58%</span>
+              </div>
+              <div class="sb-volume">
+                <div class="sb-volume-fill" style="width: 34%"></div>
+                <span class="sb-volume-name">备份硬盘</span>
+                <span class="sb-volume-cap">34%</span>
+              </div>
+            </div>
+          </aside>
+
+          <div class="win-workspace">
+            <div id="demo-panes" class="panes-grid"></div>
+
+            <div id="demo-terminal" class="embedded-terminal" hidden>
+              <div class="term-header">
+                <div class="term-title">
+                  <span class="term-badge">嵌入式终端</span>
+                  <code id="term-cwd">/demo/Projects</code>
+                </div>
+                <div class="term-quick-cmds">
+                  <span>快捷试运行：</span>
+                  <button type="button" data-cmd="ls -la">ls -la</button>
+                  <button type="button" data-cmd="git status -s">git status</button>
+                  <button type="button" data-cmd="cargo check">cargo check</button>
+                </div>
+                <button id="demo-terminal-close" class="term-close" type="button" aria-label="关闭终端">×</button>
+              </div>
+              <div id="term-output" class="term-output" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="win-statusbar">
+          <span id="status-left">2 个窗格 · 就绪</span>
+          <span id="status-right">示例目录演示 · 无本地文件读写</span>
+        </div>
+      </div>
+
+      <noscript>
+        <p class="noscript-note">启用 JavaScript 后可体验多窗格分栏、ripgrep 内容检索与嵌入式终端交互演示。</p>
+      </noscript>
+    </section>
+
+    <!-- 快捷键面板 -->
+    <section id="shortcuts" class="section container">
+      <div class="section-head">
+        <span class="section-tag">键盘优先</span>
+        <h2>统一键位注册表，全项可自定义</h2>
+        <p>所有键盘动作走 GPUI 统一管线，冲突自动校验，随时在「偏好设置 → 快捷键」中按需重绑。</p>
+      </div>
+
+      <div class="shortcut-panel">
+        <div class="shortcut-tabs" role="tablist" aria-label="快捷键分组">
+          <button class="sc-tab active" type="button" role="tab" aria-selected="true" data-sc-group="tabs">标签与分栏</button>
+          <button class="sc-tab" type="button" role="tab" aria-selected="false" data-sc-group="search">搜索与选择</button>
+          <button class="sc-tab" type="button" role="tab" aria-selected="false" data-sc-group="files">文件与预览</button>
+          <button class="sc-tab" type="button" role="tab" aria-selected="false" data-sc-group="view">视图与终端</button>
+        </div>
+
+        <div id="shortcut-grid" class="shortcut-grid" role="tabpanel"></div>
+      </div>
+    </section>
+
+    <!-- 架构与配置 -->
+    <section id="architecture" class="section container">
+      <div class="section-head">
+        <span class="section-tag">工程结构与扩展性</span>
+        <h2>六个独立 Crate 与纯文本 TOML 配置</h2>
+        <p>界面、后台任务、文件系统、桌面集成、归档与配置清晰分层；配置文件均采用原子写入，兼顾手工编辑与图形界面设置。</p>
+      </div>
+
+      <div class="arch-layout">
+        <div class="crate-list" aria-label="Workspace Crate 架构">
+          <div class="crate-item">
+            <div class="crate-head"><code>crates/gui</code><span>GPUI 界面层</span></div>
+            <p>主视图、多标签、六窗格分栏、嵌入式终端、缩略图渲染与偏好设置。</p>
+          </div>
+          <div class="crate-item">
+            <div class="crate-head"><code>crates/daemon</code><span>后台任务引擎</span></div>
+            <p>异步文件队列、冲突处理、多步撤销、ripgrep 内容检索与批量重命名。</p>
+          </div>
+          <div class="crate-item">
+            <div class="crate-head"><code>crates/vfs</code><span>虚拟文件系统</span></div>
+            <p>目录监听、权限访问、本地操作与批量写入前的磁盘空间预检查。</p>
+          </div>
+          <div class="crate-item">
+            <div class="crate-head"><code>crates/sys</code><span>Linux 系统集成</span></div>
+            <p>挂载设备与容量监控、回收站、GIO 应用启动、Sushi 预览与自定义脚本进程。</p>
+          </div>
+          <div class="crate-item">
+            <div class="crate-head"><code>crates/archive</code><span>压缩与归档</span></div>
+            <p>基于 libarchive 的流式解压、ZIP / Tar / Zstd / 7z 打包及加密归档控制。</p>
+          </div>
+          <div class="crate-item">
+            <div class="crate-head"><code>crates/settings</code><span>配置与持久化</span></div>
+            <p>TOML 配置模型、命名工作区、书签与标签存储、跨窗口文件锁与原子写入。</p>
+          </div>
+        </div>
+
+        <div class="config-showcase">
+          <div class="code-card">
+            <div class="code-card-head">
+              <div class="code-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span class="code-path">~/.config/ktfm/config.toml</span>
+              <button class="copy-btn" type="button" data-copy-target="code-custom-actions">复制</button>
+            </div>
+            <pre><code id="code-custom-actions"><span class="tok-comment"># 自定义右键脚本（无 Shell 展开，安全传递参数）</span>
+<span class="tok-section">[[custom_actions]]</span>
+<span class="tok-key">name</span> = <span class="tok-str">"用 VS Code 打开目录"</span>
+<span class="tok-key">command</span> = <span class="tok-str">"code"</span>
+<span class="tok-key">target</span> = <span class="tok-str">"directory"</span>
+<span class="tok-key">args</span> = [<span class="tok-str">"{path}"</span>]
+
+<span class="tok-section">[[custom_actions]]</span>
+<span class="tok-key">name</span> = <span class="tok-str">"用 GIMP 编辑图片"</span>
+<span class="tok-key">command</span> = <span class="tok-str">"gimp"</span>
+<span class="tok-key">target</span> = <span class="tok-str">"file"</span>
+<span class="tok-key">extensions</span> = [<span class="tok-str">"jpg"</span>, <span class="tok-str">"jpeg"</span>, <span class="tok-str">"png"</span>]
+<span class="tok-key">args</span> = [<span class="tok-str">"{path}"</span>]</code></pre>
+          </div>
+
+          <div class="extra-tips">
+            <div class="tip-box">
+              <strong>自定义文件图标</strong>
+              <p>将 SVG 或 PNG 放入 <code>~/.config/ktfm/icons/</code>（如 <code>pdf.svg</code>、<code>tar.zst.png</code>），重启立即生效，无需重新编译。</p>
+            </div>
+            <div class="tip-box">
+              <strong>性能分析日志</strong>
+              <p>使用 <code>RUST_LOG=ktfm_perf=debug</code> 启动可实时观察标签切换、缓存读取与缩略图生成耗时。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Linux 构建 -->
+    <section id="build" class="section container">
+      <div class="build-shell">
+        <div class="build-intro">
+          <span class="section-tag">快速开始</span>
+          <h2>在 Linux 上从源码构建</h2>
+          <p>仓库通过 <code>rust-toolchain.toml</code> 固定 Rust 1.100.0，运行 Cargo 时由 rustup 自动准备工具链。确保系统已安装 GIO（<code>gio-2.0</code>）与 <code>libarchive</code> 开发包即可。</p>
+          <ul class="dep-list">
+            <li><strong>Fedora：</strong><code>sudo dnf install glib2-devel libarchive-devel</code></li>
+            <li><strong>Debian / Ubuntu：</strong><code>sudo apt install libglib2.0-dev libarchive-dev</code></li>
+            <li><strong>可选增强：</strong>安装 <code>gnome-sushi</code> 即可按空格快速预览文件</li>
+          </ul>
+        </div>
+
+        <div class="build-steps">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span class="code-path">克隆并运行开发版</span>
+              <button class="copy-btn" type="button" data-copy-target="cmd-dev">复制</button>
+            </div>
+            <pre><code id="cmd-dev">git clone https://github.com/kamiertop/ktfm.git
+cd ktfm
+cargo run -p gui</code></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-card-head">
+              <span class="code-path">性能优先构建（Fat LTO · 单编译单元）</span>
+              <button class="copy-btn" type="button" data-copy-target="cmd-fast">复制</button>
+            </div>
+            <pre><code id="cmd-fast">cargo build -p gui --profile fast
+./target/fast/gui</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="brand-name">ktfm</span>
+        <p>面向 Linux 桌面的 Rust + GPUI 多窗格文件管理器。</p>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/kamiertop/ktfm#readme" target="_blank" rel="noreferrer">使用文档</a>
+        <a href="https://github.com/kamiertop/ktfm" target="_blank" rel="noreferrer">GitHub 仓库</a>
+        <a href="https://github.com/kamiertop/ktfm/issues" target="_blank" rel="noreferrer">问题反馈</a>
+        <a href="OFL.txt" target="_blank" rel="noreferrer">字体许可 (OFL)</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 截图全屏灯箱 -->
+  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="截图放大预览">
+    <div class="lightbox-backdrop" data-lightbox-close></div>
+    <div class="lightbox-body">
+      <button id="lightbox-close" class="lightbox-close" type="button" aria-label="关闭放大预览">×</button>
+      <img id="lightbox-img" src="" alt="">
+      <p id="lightbox-caption"></p>
+    </div>
+  </div>
+</body>
 </html>
