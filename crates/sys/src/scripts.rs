@@ -25,6 +25,41 @@ pub fn resolve(program: &str) -> io::Result<PathBuf> {
         })
 }
 
+/// 只交给支持行号定位的图形编辑器，避免直接启动带执行权限的搜索结果。
+pub async fn open_at_line(path: &Path, line: u64) -> io::Result<()> {
+    for (program, flag) in [
+        ("code", "--goto"),
+        ("codium", "--goto"),
+        ("code-insiders", "--goto"),
+        ("kate", "--line"),
+        ("zed", ""),
+    ] {
+        let Ok(binary) = resolve(program) else {
+            continue;
+        };
+        let mut command = Command::new(binary);
+        if !flag.is_empty() {
+            command.arg(flag);
+        }
+        if program == "kate" {
+            command.arg(line.to_string()).arg(path);
+        } else {
+            let mut arg = path.as_os_str().to_owned();
+            arg.push(format!(":{line}"));
+            command.arg(arg);
+        }
+        let status = command.stdin(Stdio::null()).status().await?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("{program} 打开失败：{status}")))
+        };
+    }
+    Err(io::Error::other(
+        "未找到支持跳转行号的编辑器，请安装 VS Code、VSCodium、Kate 或 Zed",
+    ))
+}
+
 pub async fn run(program: &str, args: &[String], path: &Path) -> io::Result<()> {
     let mut command = Command::new(resolve(program)?);
     if let Some(parent) = path.parent() {

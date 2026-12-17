@@ -26,15 +26,23 @@ pub enum EntryOrigin {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileIdentity(u64, u64, i64, i64);
 
 impl FileIdentity {
-    #[cfg(unix)]
     pub fn read(path: &Path) -> io::Result<Self> {
+        Self::from_metadata(&fs::symlink_metadata(path)?)
+    }
+
+    #[must_use]
+    pub fn same_inode(self, other: Self) -> bool {
+        (self.0, self.1) == (other.0, other.1)
+    }
+
+    #[cfg(unix)]
+    pub fn from_metadata(metadata: &fs::Metadata) -> io::Result<Self> {
         use std::os::unix::fs::MetadataExt as _;
 
-        let metadata = fs::symlink_metadata(path)?;
         Ok(Self(
             metadata.dev(),
             metadata.ino(),
@@ -44,7 +52,7 @@ impl FileIdentity {
     }
 
     #[cfg(not(unix))]
-    pub fn read(_: &Path) -> io::Result<Self> {
+    pub fn from_metadata(_: &fs::Metadata) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

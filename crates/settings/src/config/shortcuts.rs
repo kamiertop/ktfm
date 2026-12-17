@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_REOPEN_TAB: &str = "ctrl-shift-t";
+pub const DEFAULT_INVERT_SELECTION: &str = "ctrl-i";
+pub const DEFAULT_SELECT_PATTERN: &str = "ctrl-g";
+pub const DEFAULT_COPY_PATH: &str = "ctrl-alt-c";
 pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
 pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
 pub const DEFAULT_DUPLICATE: &str = "ctrl-d";
@@ -48,6 +52,14 @@ impl From<&str> for ShortcutBindings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShortcutConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen_tab: Option<ShortcutBindings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invert_selection: Option<ShortcutBindings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select_pattern: Option<ShortcutBindings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_path: Option<ShortcutBindings>,
     pub new_tab: ShortcutBindings,
     pub next_tab: ShortcutBindings,
     pub previous_tab: ShortcutBindings,
@@ -113,6 +125,10 @@ pub struct ShortcutConfig {
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
+            reopen_tab: Some(DEFAULT_REOPEN_TAB.into()),
+            invert_selection: Some(DEFAULT_INVERT_SELECTION.into()),
+            select_pattern: Some(DEFAULT_SELECT_PATTERN.into()),
+            copy_path: Some(DEFAULT_COPY_PATH.into()),
             new_tab: "ctrl-t".into(),
             next_tab: "ctrl-tab".into(),
             previous_tab: "ctrl-shift-tab".into(),

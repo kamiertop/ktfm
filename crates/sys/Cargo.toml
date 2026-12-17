@@ -26,7 +26,7 @@ png = "0.18"
 futures-lite.workspace = true
 rustix = { workspace = true, features = ["process"] }
 tempfile = "3"
-url = "2"
+url.workspace = true
 wl-clipboard-rs = "0.9.5"
 xdg-mime = "0.4"
 zbus = "6.6.0"

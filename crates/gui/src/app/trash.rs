@@ -227,7 +227,7 @@ impl App {
     pub(super) fn selected_trash_sources(&self) -> Vec<TrashItem> {
         self.pane()
             .browser
-            .selected_entries()
+            .selected_entries_in_display_order()
             .filter_map(TrashItem::from_entry)
             .collect()
     }

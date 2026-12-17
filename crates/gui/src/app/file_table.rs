@@ -82,7 +82,7 @@ fn column_key_and_width(column: FileColumn) -> (&'static str, Pixels) {
     }
 }
 
-fn sort_column(column: FileColumn) -> Option<SortColumn> {
+pub(super) fn sort_column(column: FileColumn) -> Option<SortColumn> {
     Some(match column {
         FileColumn::Tags => return None,
         FileColumn::Name => SortColumn::Name,

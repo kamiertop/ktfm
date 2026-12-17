@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -20,6 +21,7 @@ pub struct Workspace {
     pub bookmarks: Bookmarks,
     #[serde(rename = "tab_session")]
     pub session: Session,
+    pub workspaces: BTreeMap<String, Session>,
     pub recent: Vec<RecentEntry>,
     pub file_list_columns: FileListColumns,
     /// 上次记住的窗口大小，下次启动时恢复
@@ -69,16 +71,24 @@ impl Workspace {
 
     /// 在跨进程锁内读取最新工作区并更新，锁文件本身不会被原子替换。
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<Self> {
+        Self::try_update(|workspace| {
+            change(workspace);
+            Ok(())
+        })
+    }
+
+    /// 在同一把锁内校验并修改，校验失败时不触碰原文件。
+    pub fn try_update(change: impl FnOnce(&mut Self) -> Result<()>) -> Result<Self> {
         Self::update_at(&Self::path()?, change)
     }
 
-    fn update_at(path: &Path, change: impl FnOnce(&mut Self)) -> Result<Self> {
+    fn update_at(path: &Path, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let _lock = crate::file_lock::acquire(&path.with_extension("lock"))?;
         let mut workspace = Self::load_from(path)?;
-        change(&mut workspace);
+        change(&mut workspace)?;
         workspace.save_to(path)?;
         Ok(workspace)
     }
@@ -178,6 +188,24 @@ mod tests {
     }
 
     #[test]
+    fn rejected_update_keeps_file_unchanged() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("ktfm-test-workspace-reject-{}", Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let file = dir.join(FILE_NAME);
+        let original = "# 保留注释\nunknown = 42\n";
+        fs::write(&file, original)?;
+        let result = Workspace::update_at(&file, |workspace| {
+            workspace.session.active = Some(Uuid::new_v4());
+            Err(io::Error::other("工作区已变化").into())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(file)?, original);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn concurrent_workspace_updates_preserve_bookmarks_and_session() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("ktfm-test-workspace-lock-{}", Uuid::new_v4()));
         fs::create_dir(&dir)?;
@@ -192,6 +220,7 @@ mod tests {
                         workspace
                             .bookmarks
                             .add(dir.join("a"), BookmarkKind::Directory);
+                        Ok(())
                     })
                 });
                 start.wait();
@@ -200,6 +229,7 @@ mod tests {
                     workspace
                         .bookmarks
                         .add(dir.join("b"), BookmarkKind::Directory);
+                    Ok(())
                 })?;
                 first.join().expect("工作区写入线程正常结束")?;
                 Ok::<_, Error>(())
@@ -220,7 +250,7 @@ mod tests {
         fs::create_dir(&dir)?;
         let result = (|| {
             let file = dir.join(FILE_NAME);
-            assert!(Workspace::load_from(&file)?.session.tabs.is_empty());
+            assert_eq!(Workspace::load_from(&file)?.session.tabs, []);
 
             let mut workspace = Workspace::default();
             let directory = dir.join("照片");
@@ -252,6 +282,7 @@ mod tests {
                 columns: vec![PaneColumn::default()],
                 active_pane: 0,
                 panes: vec![PaneSession {
+                    sort: None,
                     location,
                     show_hidden: i == 0,
                     view_mode: None,
@@ -260,7 +291,14 @@ mod tests {
             })
             .collect();
             workspace.session.active = Some(id);
+            workspace.session.tabs[0].panes[0].sort =
+                Some((crate::config::file_columns::FileColumn::Size, true));
+            workspace
+                .workspaces
+                .insert("研究.项目".into(), workspace.session.clone());
             workspace.save_to(&file)?;
+            let saved = Workspace::load_from(&file)?;
+            assert_eq!(saved.workspaces["研究.项目"], workspace.session);
 
             let restored = Workspace::load_from(&file)?;
             assert!(restored.session.tabs[0].panes[0].show_hidden);
@@ -286,6 +324,7 @@ mod tests {
         use crate::config::view::ViewMode;
 
         let pane = |index: i8| PaneSession {
+            sort: None,
             show_hidden: false,
             location: Location::directory(format!("/pane/{index}").into()),
             zoom_step: (index - 2).min(1),

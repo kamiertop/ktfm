@@ -135,7 +135,7 @@ impl App {
                             .iter()
                             .any(|pane| pane.terminal.is_running(cx))
                     {
-                        app.close_tab(index, window, cx);
+                        app.remove_tab(index, window, cx);
                     }
                 }
                 Err(error) => {

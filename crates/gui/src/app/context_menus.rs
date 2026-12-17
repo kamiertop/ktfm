@@ -32,6 +32,9 @@ menu_items! {
     OpenWith => ("open_with", "打开方式…", AppWindowMac),
     Cut => ("cut", "剪切", Scissors),
     Duplicate => ("duplicate", "创建副本", Copy),
+    CopyPath => ("copy_path","复制路径",Copy),
+    InvertSelection => ("invert_selection","反选",RefreshCw),
+    SelectPattern => ("select_pattern","按通配符选择",Search),
     Copy => ("copy", "复制", Copy),
     Paste => ("paste", "粘贴", ClipboardPaste),
     Undo => ("undo", "撤销文件操作", Undo2),
@@ -118,28 +121,36 @@ impl MenuScope {
 
     fn groups(self) -> &'static [&'static [MenuItem]] {
         use MenuItem::{
-            Bookmark, Compress, Copy, CopyTo, Cut, Delete, DeleteTag, Duplicate, EditTag,
-            EmptyTrash, Extract, MoveTo, NewDocument, NewFolder, NewSplit, NewTab, NewWindow, Open,
-            OpenWith, Paste, Properties, RemoveBookmark, Rename, Restore, Scripts, SelectAll, Tags,
-            Terminal, Trash, Undo, Unmount,
+            Bookmark, Compress, Copy, CopyPath, CopyTo, Cut, Delete, DeleteTag, Duplicate, EditTag,
+            EmptyTrash, Extract, InvertSelection, MoveTo, NewDocument, NewFolder, NewSplit, NewTab,
+            NewWindow, Open, OpenWith, Paste, Properties, RemoveBookmark, Rename, Restore, Scripts,
+            SelectAll, SelectPattern, Tags, Terminal, Trash, Undo, Unmount,
         };
         match self {
             Self::File => &[
                 &[Open, OpenWith],
-                &[Cut, Copy, Duplicate, Paste],
+                &[Cut, Copy, CopyPath, Duplicate, Paste],
                 &[Rename, Compress, Extract, Bookmark, Tags, Scripts],
                 &[Trash],
                 &[Properties],
             ],
             Self::Folder => &[
                 &[Open, NewTab, NewWindow, NewSplit, Terminal, OpenWith],
-                &[Cut, Copy, Duplicate, Paste],
+                &[Cut, Copy, CopyPath, Duplicate, Paste],
                 &[Rename, Compress, Bookmark, Tags, Scripts],
                 &[Trash],
                 &[Properties],
             ],
             Self::Background => &[
-                &[NewFolder, NewDocument, SelectAll, Paste, Undo],
+                &[
+                    NewFolder,
+                    NewDocument,
+                    SelectAll,
+                    InvertSelection,
+                    SelectPattern,
+                    Paste,
+                    Undo,
+                ],
                 &[Terminal],
                 &[Properties],
             ],
@@ -149,7 +160,14 @@ impl MenuScope {
                 &[Restore, Delete],
                 &[Properties],
             ],
-            Self::TrashBackground => &[&[EmptyTrash, SelectAll, Paste, Undo]],
+            Self::TrashBackground => &[&[
+                EmptyTrash,
+                SelectAll,
+                InvertSelection,
+                SelectPattern,
+                Paste,
+                Undo,
+            ]],
             Self::SidebarBookmark => &[
                 &[Open, NewTab, NewWindow, NewSplit],
                 &[RemoveBookmark, Rename, Properties],

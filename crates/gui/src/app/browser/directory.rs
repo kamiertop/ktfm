@@ -70,7 +70,7 @@ impl App {
                 }),
             },
             query: browser.query.clone(),
-            options: browser.search_options,
+            options: browser.search_options.clone(),
             show_hidden: browser.show_hidden,
             sort: browser.sort,
         };
@@ -486,7 +486,7 @@ impl App {
             && directory_path.is_some();
         let (send, batches) = async_channel::bounded(1);
         let query = browser.query.clone();
-        let options = browser.search_options;
+        let options = browser.search_options.clone();
         let matcher = browser.matcher.as_ref().ok().map(SearchMatcher::name);
         let sort = browser.sort;
         let previous_counts = browser.child_counts_for_sort(sort);

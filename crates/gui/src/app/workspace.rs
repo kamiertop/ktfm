@@ -16,6 +16,9 @@ use vfs::DirectoryWatch;
 use super::App;
 use super::preferences::ActivePreferences;
 
+mod dialog;
+pub(super) use dialog::WorkspaceDialog;
+
 pub(super) struct Recent {
     pub items: Vec<RecentEntry>,
     config: RecentConfig,

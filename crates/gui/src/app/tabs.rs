@@ -3,8 +3,8 @@ mod navigation;
 mod session;
 mod strip;
 
-use gpui_kit::Window;
 use gpui_kit::prelude::*;
+use gpui_kit::{PromptButton, PromptLevel, Window};
 use settings::config::tab::Location;
 use uuid::Uuid;
 
@@ -14,7 +14,7 @@ use super::preferences::ActivePreferences;
 
 pub(super) use drag::PageDrag;
 pub(super) use navigation::PaneNavigation;
-pub(super) use session::{TabSeed, restore_tabs};
+pub(super) use session::{TabSeed, restore_named_tabs, restore_tabs};
 
 fn remaining_tab_index(active: usize, closed: usize, remaining: usize) -> usize {
     (active - usize::from(closed < active)).min(remaining - 1)
@@ -76,7 +76,71 @@ impl App {
         self.activate_tab(window, cx);
     }
 
+    pub(super) fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane_changes_allowed()
+            && let Some(seed) = self.closed_tabs.pop()
+        {
+            self.add_tab(seed, window, cx);
+        }
+    }
+
     pub(super) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() || self.tabs.len() == 1 || !self.pane_changes_allowed() {
+            return;
+        }
+        if window.has_active_prompt() {
+            return;
+        }
+        let tab = &self.tabs[index];
+        if !tab.panes.iter().any(|pane| pane.terminal.is_running(cx)) {
+            self.close_confirmed_tab(index, window, cx);
+            return;
+        }
+        let id = tab.id;
+        let panes: Vec<_> = tab.panes.iter().map(|pane| pane.id).collect();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "关闭标签页和终端？",
+            Some("此标签页中仍有终端在运行，关闭后可能中断其中的任务。"),
+            &[
+                PromptButton::cancel("取消"),
+                PromptButton::new("关闭标签页和终端"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |owner, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = owner.update_in(cx, |app, window, cx| {
+                // 等待期间可能重排标签页或切换到具有相同标签 ID 的工作区。
+                if app.tabs.len() > 1
+                    && app.pane_changes_allowed()
+                    && let Some(index) = app.tabs.iter().position(|tab| {
+                        tab.id == id
+                            && tab
+                                .panes
+                                .iter()
+                                .map(|pane| pane.id)
+                                .eq(panes.iter().copied())
+                    })
+                {
+                    app.close_confirmed_tab(index, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_confirmed_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed_tabs.len() >= 10 {
+            self.closed_tabs.remove(0);
+        }
+        self.closed_tabs.push(self.tabs[index].copy_for_window());
+        self.remove_tab(index, window, cx);
+    }
+
+    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() || self.tabs.len() == 1 || !self.pane_changes_allowed() {
             return;
         }

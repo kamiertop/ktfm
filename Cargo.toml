@@ -13,6 +13,7 @@ members = [
 rust-version = "1.100"
 
 [workspace.dependencies]
+url = "2"
 thiserror = "2"
 anyhow = "1"
 directories = "6.0.0"

@@ -152,7 +152,7 @@ impl App {
                         return;
                     }
                     cx.stop_propagation();
-                    let mut options = this.pane().browser.search_options;
+                    let mut options = this.pane().browser.search_options.clone();
                     options = options.toggled();
                     this.change_search_options(options, window, cx);
                 }),

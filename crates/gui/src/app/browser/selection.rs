@@ -216,6 +216,20 @@ impl Browser {
         snapshot.directory.entries.get(*snapshot.indices.get(path)?)
     }
 
+    pub(in crate::app) fn selected_entries_in_display_order(&self) -> impl Iterator<Item = &Entry> {
+        self.visible
+            .iter()
+            .filter_map(|&index| self.entry(index))
+            .filter(|entry| self.is_selected(&entry.path))
+    }
+
+    /// 批量文件操作跳过最近访问等视图中已失效的条目。
+    pub(in crate::app) fn selected_paths_in_display_order(&self) -> impl Iterator<Item = &Path> {
+        self.selected_entries_in_display_order()
+            .filter(|entry| entry.kind != EntryKind::Missing)
+            .map(|entry| entry.path.as_path())
+    }
+
     pub(in crate::app) fn selected_entries(&self) -> impl Iterator<Item = &Entry> {
         let snapshot = self.snapshot();
         let mut indices = self
@@ -224,7 +238,7 @@ impl Browser {
             .iter()
             .filter_map(|path| snapshot?.indices.get(path).copied())
             .collect::<Vec<_>>();
-        // 批量操作继续按列表顺序执行。
+        // 沿用目录快照顺序，避免为少量选中项扫描整个视图。
         indices.sort_unstable();
         indices
             .into_iter()
@@ -323,18 +337,21 @@ impl Browser {
     }
 
     pub(in crate::app) fn select_all(&mut self) {
+        self.select_matching(|_, _| true);
+    }
+
+    pub(in crate::app) fn select_matching(&mut self, matches: impl Fn(&Entry, bool) -> bool) {
+        let mut paths = BTreeSet::new();
+        let mut anchor = None;
+        for entry in self.visible.iter().filter_map(|&index| self.entry(index)) {
+            if matches(entry, self.is_selected(&entry.path)) {
+                anchor.get_or_insert_with(|| entry.path.clone());
+                paths.insert(entry.path.clone());
+            }
+        }
         self.clear_selection();
         self.pane_restore = None;
-        let paths: BTreeSet<_> = self
-            .visible
-            .iter()
-            .filter_map(|&index| self.entry(index).map(|entry| entry.path.clone()))
-            .collect();
-        self.selection.anchor = self
-            .visible
-            .first()
-            .and_then(|&index| self.entry(index))
-            .map(|entry| entry.path.clone());
+        self.selection.anchor = anchor;
         self.selection.paths = paths;
     }
 
@@ -492,6 +509,26 @@ mod tests {
     use super::super::tests::{browser_with_entries, selected_names};
     use super::super::{Browser, DirectoryState, ScrollAnchor};
     use super::{FileSelectionDirection, PendingSelection};
+    #[test]
+    fn pattern_and_inversion_only_select_visible_rows() {
+        let mut browser = browser_with_entries();
+        browser.visible = vec![5, 3, 1];
+        let matcher = globset::Glob::new("[15]").unwrap().compile_matcher();
+        browser.select_matching(|entry, _| matcher.is_match(&entry.name));
+        assert_eq!(selected_names(&browser), ["1", "5"]);
+        assert_eq!(
+            browser
+                .selected_entries_in_display_order()
+                .map(|e| e.name.to_string_lossy())
+                .collect::<Vec<_>>(),
+            ["5", "1"]
+        );
+        browser.select_matching(|_, selected| !selected);
+        assert_eq!(selected_names(&browser), ["3"]);
+        browser.select_all();
+        browser.select_matching(|_, selected| !selected);
+        assert_eq!(browser.selection_len(), 0);
+    }
 
     fn refresh_entries(browser: &mut Browser, remaining: &[usize]) {
         let entries = remaining

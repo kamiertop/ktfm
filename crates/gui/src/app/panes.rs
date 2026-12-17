@@ -96,6 +96,7 @@ pub(super) struct BrowserPane {
     pub(super) terminal: PaneTerminal,
     pub(super) navigation_revision: u64,
     pub(super) search: Entity<InputState>,
+    pub(super) filters: [Entity<InputState>; 2],
     pub(super) search_open: bool,
     pub(super) browser: Browser,
     pub(super) breadcrumb_scroll: BreadcrumbScroll,
@@ -122,6 +123,25 @@ impl BrowserPane {
         let view_mode = view.view_mode;
         let show_hidden = navigation.show_hidden;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径或搜索文件"));
+        let filters = ["扩展名 rs,toml", "排除目录 target,.git"].map(|hint| {
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+            cx.subscribe(&field, move |app, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    app.with_pane(id, |app| {
+                        let pane = app.pane();
+                        let mut options = pane.browser.search_options.clone();
+                        if options.content() {
+                            options.extensions = pane.filters[0].read(cx).value().to_string();
+                            options.excluded = pane.filters[1].read(cx).value().to_string();
+                            let query = pane.search.read(cx).value();
+                            app.update_search(&query, options, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            field
+        });
         cx.observe(&search, move |app, search, cx| {
             let query = search.read(cx).value().to_string();
             app.with_pane(id, |app| app.search_directory(query, cx));
@@ -153,6 +173,7 @@ impl BrowserPane {
             terminal: PaneTerminal::default(),
             navigation_revision: 0,
             search,
+            filters,
             search_open: false,
             browser: Browser::new(show_hidden),
             breadcrumb_scroll: BreadcrumbScroll::default(),
@@ -237,7 +258,8 @@ impl App {
         if self.open_with.is_some() {
             return false;
         }
-        self.file_name_editor.is_none()
+        self.workspace_dialog.is_none()
+            && self.file_name_editor.is_none()
             && self.file_properties.is_none()
             && self.trash_confirmation.is_none()
             && self.trash_failure_prompt.is_none()

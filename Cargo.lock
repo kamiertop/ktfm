@@ -1511,6 +1511,7 @@ version = "0.1.0"
 dependencies = [
  "archive",
  "async-io",
+ "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "ignore",
@@ -3548,6 +3549,7 @@ dependencies = [
  "daemon",
  "directories",
  "futures-lite",
+ "globset",
  "gpui-kit",
  "hex_color",
  "raw-window-handle",
@@ -3557,6 +3559,7 @@ dependencies = [
  "sys",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "vfs",
  "zeroize",

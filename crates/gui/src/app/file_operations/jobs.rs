@@ -9,7 +9,7 @@ use std::time::Duration;
 use archive::{ArchivePasswordError, ExtractOptions, JobControl};
 use daemon::files::TransferMode;
 use daemon::job::{CopyConflict, CopyResponse, FileJob, JobKind, JobResult, UndoStep};
-use gpui_kit::{Context, FocusHandle, Global, Task, Window};
+use gpui_kit::{Context, EntityId, FocusHandle, Global, Task, Window};
 use settings::config::tab::Location;
 use uuid::Uuid;
 
@@ -73,8 +73,8 @@ pub(in crate::app) struct FileOperationNotice {
 }
 
 struct JobOrigin {
+    editor: Option<EntityId>,
     pane: Uuid,
-
     navigation_revision: u64,
     selection_revision: u64,
     deletion: Option<PendingSelection>,
@@ -96,8 +96,13 @@ impl JobOrigin {
             _ => None,
         };
         Self {
+            editor: match job {
+                FileJob::Create { .. } | FileJob::Rename { .. } => {
+                    app.file_name_editor.as_ref().map(super::FileNameEditor::id)
+                }
+                _ => None,
+            },
             pane: pane.id,
-
             navigation_revision: pane.navigation_revision,
             selection_revision: pane.browser.selection_revision,
             deletion,
@@ -228,7 +233,7 @@ impl App {
         self.watch_file_job(job_id, control.clone(), cx);
         let clipboard_revision = cx.global::<FileClipboard>().revision;
         self.pane_mut().browser.action_error = None;
-        if matches!(kind, JobKind::Create | JobKind::Rename) {
+        if origin.editor.is_some() {
             self.set_editor_error(None, window, cx);
         }
         let app_context = cx.to_async();
@@ -330,7 +335,11 @@ impl App {
         };
         self.with_pane(pane, |app| {
             let still_here = origin.is_current(app);
-            let named_job = matches!(kind, JobKind::Create | JobKind::Rename);
+            let owns_editor = origin.editor.is_some_and(|id| {
+                app.file_name_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.id() == id)
+            });
             if let Some((item, error)) = failure {
                 if still_here
                     && app.pane_changes_allowed()
@@ -358,7 +367,7 @@ impl App {
                     Some(path) => format!("{}：{error}", path.display()),
                     None => error.to_string(),
                 };
-                if named_job && app.file_name_editor.is_some() {
+                if owns_editor {
                     app.set_editor_error(Some(error), window, cx);
                     return;
                 }
@@ -368,7 +377,7 @@ impl App {
                     true,
                     cx,
                 );
-            } else if named_job && app.file_name_editor.is_some() {
+            } else if owns_editor {
                 app.close_file_name(window, cx);
             }
             if !still_here || (!changed && failure.is_none()) {

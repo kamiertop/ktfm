@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 archive = { path = "../archive" }
+globset = "0.4"
+url.workspace = true
 zeroize = "1.9"
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 anyhow.workspace = true
