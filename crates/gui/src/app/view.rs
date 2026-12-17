@@ -54,6 +54,7 @@ pub struct App {
     pub(super) tab_hover: Option<(uuid::Uuid, Task<()>)>,
     pub(super) page_drag: Option<super::tabs::PageDrag>,
     pub(super) tabs: Vec<BrowserTab>,
+    pub(super) closed_tabs: Vec<TabSeed>,
     pub(super) active_tab: usize,
     pub(super) thumbnails: Thumbnails,
     pub(super) recent_directories: RecentDirectories,
@@ -79,6 +80,7 @@ pub struct App {
     pub(super) session_save: Option<Task<()>>,
     pub(super) tag_state: Entity<TagState>,
     pub(super) tag_error: Option<String>,
+    pub(super) workspace_dialog: Option<super::workspace::WorkspaceDialog>,
     pub(super) workspace_writable: bool,
     pub(super) workspace_error: Option<String>,
     pub(super) tag_editor: Option<TagEditor>,
@@ -307,6 +309,7 @@ impl App {
 
         let mut app = Self {
             tab_scroll: ScrollHandle::new(),
+            closed_tabs: Vec::new(),
             tab_hover: None,
             page_drag: None,
             focus,
@@ -340,6 +343,7 @@ impl App {
             session_save: None,
             tag_state,
             tag_error: None,
+            workspace_dialog: None,
             workspace_writable: workspace_error.is_none(),
             workspace_error,
             tag_editor: None,
@@ -533,6 +537,9 @@ impl Render for App {
             .on_action(cx.listener(|this, _: &keymap::PreviousTab, window, cx| {
                 this.cycle_tab(false, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &keymap::ReopenTab, window, cx| {
+                this.reopen_tab(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if this.file_name_editor.is_none()
                     && this.file_properties.is_none()
@@ -638,6 +645,7 @@ impl Render for App {
             )
             .children(self.bookmark_rename_view(cx))
             .children(self.bookmark_properties_dialog(cx))
+            .children(self.workspace_dialog(cx))
             .children(self.file_name_dialog(cx))
             .children(self.file_properties_dialog(cx))
             .children(self.trash_confirmation_dialog(window, cx))

@@ -11,7 +11,7 @@ use vfs::{Directory, EntryKind, EntryOrigin, FileIdentity, PathEntryReader};
 mod counts;
 mod ripgrep;
 mod search;
-pub use ripgrep::{SearchMatcher, SearchMode};
+pub use ripgrep::{ContentFilter, ContentLine, Previews, SearchMatcher, SearchMode};
 mod sort;
 
 pub use counts::{ChildCount, ChildCountMonitor, ChildCountUpdate};
@@ -20,6 +20,7 @@ pub use sort::{FileSort, SortColumn, SortDirection, type_sort_key};
 
 /// 一次浏览读取的结果，以及按路径定位条目的索引。
 pub struct DirectorySnapshot {
+    pub previews: Previews,
     pub directory: Directory,
     pub indices: HashMap<PathBuf, usize>,
 }
@@ -92,7 +93,11 @@ impl DirectorySnapshot {
             .enumerate()
             .map(|(index, entry)| (entry.path.clone(), index))
             .collect();
-        Self { directory, indices }
+        Self {
+            directory,
+            indices,
+            previews: HashMap::new(),
+        }
     }
 
     /// 追加搜索结果，保持已显示条目的索引稳定。

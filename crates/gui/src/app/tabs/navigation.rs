@@ -385,9 +385,18 @@ impl App {
         let browser = &mut pane.browser;
         let mut options = saved
             .as_ref()
-            .map_or(browser.search_options, |state| state.search_options);
+            .map_or(browser.search_options.clone(), |state| {
+                state.search_options.clone()
+            });
         if !directory || saved.is_none() {
             options.reset_mode();
+        }
+        for (field, value) in pane
+            .filters
+            .iter()
+            .zip([&options.extensions, &options.excluded])
+        {
+            field.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
         }
         browser.set_search_pattern(search, options);
         pane.search.update(cx, |input, cx| {

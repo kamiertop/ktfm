@@ -206,6 +206,12 @@ impl App {
                 .gap_2()
                 .child(hidden_files)
                 .child(split_controls)
+                .child(with_tooltip(
+                    title_icon_button("workspaces", IconName::PanelsTopLeft, "工作区").on_click(
+                        cx.listener(|app, _, window, cx| app.open_workspaces(window, cx)),
+                    ),
+                    "工作区",
+                ))
                 .child(self.theme_menu(cx)),
             self.sidebar_resizable_state
                 .read(cx)

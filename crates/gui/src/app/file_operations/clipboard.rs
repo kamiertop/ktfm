@@ -28,13 +28,60 @@ pub(in crate::app) struct FileClipboard {
 
 impl Global for FileClipboard {}
 
+fn path_text(action: FileAction, path: &Path, base: Option<&Path>) -> Result<String, &'static str> {
+    if action == FileAction::CopyUri {
+        return url::Url::from_file_path(path)
+            .map(String::from)
+            .map_err(|()| "无法转换为文件 URI");
+    }
+    let path = if action == FileAction::CopyRelative {
+        base.and_then(|base| path.strip_prefix(base).ok())
+            .ok_or("所选项目不在当前目录中")?
+    } else {
+        path
+    };
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or("路径不是 UTF-8 文本，请使用文件 URI")
+}
+
+impl App {
+    pub(super) fn copy_selected_paths(&mut self, action: FileAction, cx: &mut Context<Self>) {
+        let browser = &self.pane().browser;
+        let lines = browser
+            .selected_entries_in_display_order()
+            .map(|e| path_text(action, &e.path, self.location()))
+            .collect::<Result<Vec<_>, _>>();
+        match lines {
+            Ok(lines) if !lines.is_empty() => {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
+                cx.global_mut::<FileClipboard>().clear_transfer();
+                self.show_file_operation_notice(
+                    format!("已复制 {} 条路径", lines.len()),
+                    false,
+                    cx,
+                );
+            }
+            Ok(_) => {}
+            Err(error) => self.show_file_operation_notice(error.into(), true, cx),
+        }
+    }
+}
+
 impl FileClipboard {
     pub(in crate::app) fn cancellable_mode(&self) -> Option<TransferMode> {
         (!self.pasting && !self.paths.is_empty()).then_some(self.transfer_mode)
     }
 
     pub(in crate::app) fn cancel(&mut self) {
-        if self.cancellable_mode().is_some() {
+        if !self.pasting {
+            self.clear_transfer();
+        }
+    }
+
+    fn clear_transfer(&mut self) {
+        // 已启动的粘贴任务持有独立的源路径，等待它自己结束。
+        if !self.paths.is_empty() {
             self.paths = Arc::default();
             self.trash_sources = None;
             self.transfer_mode = TransferMode::Copy;
@@ -282,6 +329,21 @@ mod tests {
     use daemon::job::{ItemResult, TrashItem};
 
     #[test]
+    fn path_copy_invalidates_cut_even_during_transfer() {
+        let mut state = FileClipboard {
+            paths: [PathBuf::from("/source")].into(),
+            transfer_mode: TransferMode::Move,
+            pasting: true,
+            ..Default::default()
+        };
+        state.clear_transfer();
+        assert!(state.paths.is_empty());
+        assert_eq!(state.revision, 1);
+        assert!(state.pasting);
+        assert_eq!(state.transfer_mode, TransferMode::Copy);
+    }
+
+    #[test]
     fn cancels_cut_or_copy_only_when_not_pasting() {
         for mode in [TransferMode::Copy, TransferMode::Move] {
             let paths: std::sync::Arc<[PathBuf]> = [PathBuf::from("/source")].into();
@@ -470,5 +532,23 @@ mod tests {
         state.pasting = false;
         state.cancel();
         assert!(state.paths.is_empty() && state.trash_sources.is_none());
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::{FileAction, Path, path_text};
+    #[test]
+    fn nested_paths_and_encoded_uris() {
+        let path = Path::new("/tmp/sub/a b#c");
+        assert_eq!(
+            path_text(FileAction::CopyRelative, path, Some(Path::new("/tmp"))).unwrap(),
+            "sub/a b#c"
+        );
+        assert!(path_text(FileAction::CopyRelative, path, Some(Path::new("/tmp/sub2"))).is_err());
+        assert_eq!(
+            path_text(FileAction::CopyUri, path, None).unwrap(),
+            "file:///tmp/sub/a%20b%23c"
+        );
     }
 }

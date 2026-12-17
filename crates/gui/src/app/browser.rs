@@ -73,13 +73,13 @@ impl RecentDirectory {
         &self,
         path: &Path,
         query: &str,
-        options: SearchOptions,
+        options: &SearchOptions,
         show_hidden: bool,
         sort: FileSort,
     ) -> bool {
         self.path == path
             && self.query == query
-            && (query.is_empty() || self.options == options)
+            && (query.is_empty() || &self.options == options)
             && self.show_hidden == show_hidden
             && self.sort == sort
     }
@@ -91,7 +91,7 @@ impl RecentDirectories {
             entry.matches_view(
                 path,
                 &browser.query,
-                browser.search_options,
+                &browser.search_options,
                 browser.show_hidden,
                 browser.sort,
             )
@@ -107,7 +107,7 @@ impl RecentDirectories {
             !cached.matches_view(
                 &entry.path,
                 &entry.query,
-                entry.options,
+                &entry.options,
                 entry.show_hidden,
                 entry.sort,
             )
@@ -426,7 +426,7 @@ impl Browser {
         next.sort = self.sort;
         next.sort_scope = self.sort_scope;
         next.saved_sorts = self.saved_sorts;
-        next.search_options = self.search_options;
+        next.search_options = self.search_options.clone();
         next.snapshot_revision = self.snapshot_revision;
         next
     }
@@ -472,7 +472,7 @@ impl Browser {
     pub(super) fn copy_browse_state(&self) -> PaneBrowseState {
         PaneBrowseState {
             search: self.query.clone(),
-            search_options: self.search_options,
+            search_options: self.search_options.clone(),
             position: self.history_position(),
             before_search: self.search_origin.clone(),
         }
@@ -481,7 +481,7 @@ impl Browser {
     pub(super) fn take_pane_browse_state(&mut self, search: String) -> PaneBrowseState {
         PaneBrowseState {
             search,
-            search_options: self.search_options,
+            search_options: self.search_options.clone(),
             position: self.take_browse_position(),
             before_search: self.search_origin.take(),
         }
@@ -509,7 +509,7 @@ impl Browser {
         }
     }
 
-    fn snapshot(&self) -> Option<&DirectorySnapshot> {
+    pub(super) fn snapshot(&self) -> Option<&DirectorySnapshot> {
         match &self.state {
             DirectoryState::Ready(snapshot) => Some(snapshot),
             _ => None,
@@ -540,6 +540,15 @@ impl Browser {
     pub(super) fn set_hidden_visibility(&mut self, show: bool) {
         self.show_hidden = show;
         self.watch_show_hidden.store(show, Relaxed);
+    }
+
+    pub(super) fn restore_sort(&mut self, location: Option<&Location>, sort: FileSort) {
+        self.sort_scope = match location {
+            Some(Location::Recent) => SortScope::Recent,
+            Some(Location::Trash) => SortScope::Trash,
+            _ => SortScope::Directory,
+        };
+        self.sort = sort;
     }
 
     fn switch_sort_scope(&mut self, scope: SortScope) {
@@ -1350,7 +1359,7 @@ mod tests {
                 watch: None,
             },
             query: browser.query.clone(),
-            options: browser.search_options,
+            options: browser.search_options.clone(),
             show_hidden: browser.show_hidden,
             sort: browser.sort,
         });
@@ -1369,7 +1378,7 @@ mod tests {
             path: path.to_owned(),
             view: cached,
             query: browser.query.clone(),
-            options: browser.search_options,
+            options: browser.search_options.clone(),
             show_hidden: browser.show_hidden,
             sort: browser.sort,
         });

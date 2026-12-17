@@ -8,7 +8,14 @@ use std::{io, thread};
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use vfs::{Directory, EntryKind, PathEntryReader};
 
-use super::NameMatcher;
+use super::{ContentFilter, ContentLine, NameMatcher, Previews};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct Hit {
+    pub lines: Vec<ContentLine>,
+    pub incomplete: bool,
+}
 
 const SEARCH_THREADS: usize = 4;
 const BATCH_SIZE: usize = 256;
@@ -21,17 +28,18 @@ pub fn search_directory(
     matcher: &NameMatcher,
     show_hidden: bool,
     cancelled: &AtomicBool,
-    publish: impl FnMut(Directory) -> bool,
+    mut publish: impl FnMut(Directory) -> bool,
 ) -> io::Result<()> {
     walk_matches(
         root,
         show_hidden,
         cancelled,
+        &ContentFilter::default(),
         || {
             let matcher = matcher.clone();
-            move |entry| Ok(matcher.matches(entry.file_name()))
+            move |entry| Ok(matcher.matches(entry.file_name()).then(Hit::default))
         },
-        publish,
+        |batch, _| publish(batch),
     )
 }
 
@@ -40,11 +48,12 @@ pub(super) fn walk_matches<F>(
     root: &Path,
     show_hidden: bool,
     cancelled: &AtomicBool,
+    filter: &ContentFilter,
     worker: impl Fn() -> F + Sync,
-    mut publish: impl FnMut(Directory) -> bool,
+    mut publish: impl FnMut(Directory, Previews) -> bool,
 ) -> io::Result<()>
 where
-    F: FnMut(&DirEntry) -> io::Result<bool> + Send,
+    F: FnMut(&DirEntry) -> io::Result<Option<Hit>> + Send,
 {
     if cancelled.load(Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
@@ -52,9 +61,19 @@ where
     if !root.metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
+    let excluded = filter.excluded.clone();
     let walk = WalkBuilder::new(root)
         .standard_filters(false)
         .hidden(!show_hidden)
+        .git_ignore(filter.git_ignore)
+        .require_git(false)
+        .filter_entry(move |entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_some_and(|ty| ty.is_dir())
+                || !excluded
+                    .iter()
+                    .any(|name| entry.file_name() == name.as_str())
+        })
         .follow_links(false)
         .skip_stdout(false)
         .threads(SEARCH_THREADS)
@@ -74,8 +93,8 @@ where
                     let hit = match result {
                         Ok(entry) if entry.depth() == 0 => return WalkState::Continue,
                         Ok(entry) => match matches(&entry) {
-                            Ok(true) => Ok(entry.into_path()),
-                            Ok(false) => return WalkState::Continue,
+                            Ok(Some(lines)) => Ok((entry.into_path(), lines)),
+                            Ok(None) => return WalkState::Continue,
                             Err(error) => Err(ignore::Error::Io(error)),
                         },
                         Err(error) => Err(error),
@@ -123,7 +142,9 @@ where
                         entries: Vec::with_capacity(paths.len()),
                         read_errors: std::mem::take(&mut read_errors),
                     };
-                    for path in paths.drain(..) {
+                    let mut previews = HashMap::new();
+                    for (path, Hit { lines, incomplete }) in paths.drain(..) {
+                        batch.read_errors += usize::from(incomplete);
                         if cancelled.load(Relaxed) {
                             return Err(io::ErrorKind::Interrupted.into());
                         }
@@ -131,10 +152,13 @@ where
                         if entry.kind == EntryKind::Missing {
                             batch.read_errors += 1;
                         } else {
+                            if !lines.is_empty() {
+                                previews.insert(entry.path.clone(), lines);
+                            }
                             batch.entries.push(entry);
                         }
                     }
-                    if !publish(batch) {
+                    if !publish(batch, previews) {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
                 }

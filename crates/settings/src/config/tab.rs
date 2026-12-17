@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::file_columns::FileColumn;
 use super::view::ViewMode;
 use super::workspace::SavedPath;
 
@@ -32,7 +33,7 @@ impl Location {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabSession {
     pub id: Uuid,
     pub columns: Vec<PaneColumn>,
@@ -40,7 +41,7 @@ pub struct TabSession {
     pub active_pane: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub tabs: Vec<TabSession>,
@@ -55,8 +56,10 @@ pub enum SplitLayout {
     Stacked,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<(FileColumn, bool)>,
     pub location: Location,
     #[serde(default)]
     pub show_hidden: bool,
@@ -66,7 +69,7 @@ pub struct PaneSession {
     pub zoom_step: i8,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PaneColumn {
     pub rows: usize,
     pub width_ratio: f32,

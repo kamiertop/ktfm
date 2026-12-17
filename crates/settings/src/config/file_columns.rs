@@ -17,7 +17,7 @@ pub enum FileColumn {
 }
 
 impl FileColumn {
-    const ALL: [Self; 11] = [
+    pub const ALL: [Self; 11] = [
         Self::Name,
         Self::Size,
         Self::Kind,

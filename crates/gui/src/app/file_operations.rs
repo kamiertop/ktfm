@@ -32,6 +32,11 @@ pub(super) enum FileAction {
     NewFolder,
     NewDocument,
     SelectAll,
+    SelectPattern,
+    InvertSelection,
+    CopyPath,
+    CopyRelative,
+    CopyUri,
     Properties,
     Rename,
     Compress,
@@ -68,6 +73,11 @@ impl Action for FileAction {
         match self {
             Self::NewFolder => "file_manager::NewFolder",
             Self::NewDocument => "file_manager::NewDocument",
+            Self::SelectPattern => "file_manager::SelectPattern",
+            Self::InvertSelection => "file_manager::InvertSelection",
+            Self::CopyPath => "file_manager::CopyPath",
+            Self::CopyRelative => "file_manager::CopyRelative",
+            Self::CopyUri => "file_manager::CopyUri",
             Self::SelectAll => "file_manager::SelectAll",
             Self::Properties => "file_manager::Properties",
             Self::Rename => "file_manager::Rename",
@@ -161,6 +171,11 @@ impl App {
                 && !matches!(
                     action,
                     FileAction::SelectAll
+                        | FileAction::SelectPattern
+                        | FileAction::InvertSelection
+                        | FileAction::CopyPath
+                        | FileAction::CopyRelative
+                        | FileAction::CopyUri
                         | FileAction::Properties
                         | FileAction::Cut
                         | FileAction::Copy
@@ -208,6 +223,8 @@ impl App {
             && !matches!(
                 action,
                 FileAction::SelectAll
+                    | FileAction::InvertSelection
+                    | FileAction::SelectPattern
                     | FileAction::Cut
                     | FileAction::Copy
                     | FileAction::Properties
@@ -223,6 +240,16 @@ impl App {
                     let steps = cx.global_mut::<FileJobs>().take_undo();
                     self.run_file_job(FileJob::Undo(steps), window, cx);
                 }
+            }
+            FileAction::CopyPath | FileAction::CopyRelative | FileAction::CopyUri => {
+                self.copy_selected_paths(action, cx)
+            }
+            FileAction::SelectPattern => self.edit_pattern(window, cx),
+            FileAction::InvertSelection => {
+                self.pane_mut()
+                    .browser
+                    .select_matching(|_, selected| !selected);
+                cx.notify();
             }
             FileAction::SelectAll => {
                 self.pane_mut().browser.select_all();
@@ -254,12 +281,9 @@ impl App {
                 let sources: Vec<_> = self
                     .pane()
                     .browser
-                    .selected_entries()
-                    .filter(|entry| {
-                        entry.kind != EntryKind::Missing
-                            && entry.path.parent() == Some(directory.as_path())
-                    })
-                    .map(|entry| entry.path.clone())
+                    .selected_paths_in_display_order()
+                    .filter(|path| path.parent() == Some(directory.as_path()))
+                    .map(Path::to_owned)
                     .collect();
                 if !sources.is_empty() {
                     self.run_file_job(
@@ -279,9 +303,8 @@ impl App {
                 let paths: Vec<_> = self
                     .pane()
                     .browser
-                    .selected_entries()
-                    .filter(|entry| entry.kind != EntryKind::Missing)
-                    .map(|entry| entry.path.clone())
+                    .selected_paths_in_display_order()
+                    .map(Path::to_owned)
                     .collect();
                 if paths.is_empty() {
                     return;

@@ -166,6 +166,7 @@ impl App {
         }
 
         let app = entity.read(cx);
+        let relative = app.location().is_some();
         let paste_target = (kind == EntryKind::Directory).then_some(index);
         let paste_label = if paste_target.is_some() {
             "粘贴到此文件夹"
@@ -175,6 +176,7 @@ impl App {
         entries = entries
             .item(MenuItem::Cut, item("剪切", FileAction::Cut, missing))
             .item(MenuItem::Copy, item("复制", FileAction::Copy, missing))
+            .submenu(MenuItem::CopyPath)
             .item(
                 MenuItem::Duplicate,
                 item(
@@ -193,7 +195,15 @@ impl App {
             )
             .item(
                 MenuItem::Rename,
-                item("重命名", FileAction::Rename, unavailable || multiple),
+                item(
+                    if multiple {
+                        "批量重命名…"
+                    } else {
+                        "重命名"
+                    },
+                    FileAction::Rename,
+                    unavailable,
+                ),
             );
 
         if cfg!(target_os = "linux") {
@@ -276,6 +286,32 @@ impl App {
             .item(MenuItem::Properties, properties())
             .finish_with_submenu(menu, scope, &config, |menu, id| {
                 let path = path.clone();
+                if id == MenuItem::CopyPath {
+                    let owner = owner.clone();
+                    let target = target.clone();
+                    return menu.submenu_with_icon(
+                        Some(id.icon()),
+                        "复制路径",
+                        window,
+                        cx,
+                        move |mut menu, _, _| {
+                            for (label, action) in [
+                                ("绝对路径", FileAction::CopyPath),
+                                ("相对路径", FileAction::CopyRelative),
+                                ("文件 URI", FileAction::CopyUri),
+                            ] {
+                                menu = menu.item(file_menu_item(
+                                    label,
+                                    action,
+                                    target.clone(),
+                                    action == FileAction::CopyRelative && !relative,
+                                    &owner,
+                                ));
+                            }
+                            menu
+                        },
+                    );
+                }
                 if id == MenuItem::Scripts {
                     let owner = owner.clone();
                     let scripts = scripts.clone();
@@ -372,6 +408,23 @@ impl App {
             }
         }
         if !self.pane().browser.visible.is_empty() {
+            for (id, label, action) in [
+                (
+                    MenuItem::InvertSelection,
+                    "反选",
+                    FileAction::InvertSelection,
+                ),
+                (
+                    MenuItem::SelectPattern,
+                    "按通配符选择…",
+                    FileAction::SelectPattern,
+                ),
+            ] {
+                entries = entries.item(
+                    id,
+                    file_menu_item(label, action, target.clone(), false, owner),
+                );
+            }
             entries = entries.item(
                 MenuItem::SelectAll,
                 file_menu_item("全选", FileAction::SelectAll, target.clone(), false, owner),

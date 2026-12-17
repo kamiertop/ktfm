@@ -16,8 +16,9 @@ use gpui_kit::{
 use settings::config::AppConfig;
 use settings::config::action::MouseNavigationAction;
 use settings::config::shortcuts::{
-    DEFAULT_DUPLICATE, DEFAULT_FOCUS_SEARCH, DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD,
-    DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES, DEFAULT_UNDO, MOUSE_BACK, MOUSE_FORWARD,
+    DEFAULT_COPY_PATH, DEFAULT_DUPLICATE, DEFAULT_FOCUS_SEARCH, DEFAULT_INVERT_SELECTION,
+    DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD, DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES,
+    DEFAULT_REOPEN_TAB, DEFAULT_SELECT_PATTERN, DEFAULT_UNDO, MOUSE_BACK, MOUSE_FORWARD,
     ShortcutBindings, ShortcutConfig,
 };
 #[cfg(target_os = "linux")]
@@ -33,10 +34,15 @@ actions!(
         NextTab,
         PreviousTab,
         CloseTab,
+        ReopenTab,
         NavigateBack,
         NavigateForward,
         CancelFileClipboard,
         CancelFileName,
+        NextPatternControl,
+        PreviousPatternControl,
+        ActivatePatternButton,
+        CancelWorkspace,
         ToggleRipgrep,
         NextPathSuggestion,
         PreviousPathSuggestion,
@@ -102,6 +108,16 @@ fn open_with_keys() -> [KeyBinding; 3] {
     ]
 }
 
+fn pattern_keys() -> [KeyBinding; 4] {
+    let dialog = Some("PatternDialog || (PatternDialog > Input) || PatternButtons");
+    [
+        KeyBinding::new("tab", NextPatternControl, dialog),
+        KeyBinding::new("shift-tab", PreviousPatternControl, dialog),
+        KeyBinding::new("enter", ActivatePatternButton, Some("PatternButtons")),
+        KeyBinding::new("space", ActivatePatternButton, Some("PatternButtons")),
+    ]
+}
+
 fn trash_confirmation_keys() -> [KeyBinding; 4] {
     let dialog = Some("TrashConfirmation > Dialog");
     [
@@ -122,6 +138,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
                 "(PendingFileCut || (PendingFileCopy && !SearchingDirectory)) && !Input && !EmbeddedTerminal && !FileNameEditor",
             ),
         ),
+        KeyBinding::new("escape", CancelWorkspace, Some("WorkspaceDialog")),
         KeyBinding::new("escape", CancelFileName, Some("FileNameEditor")),
         KeyBinding::new("escape", CancelSearch, Some("SearchField > Input")),
         KeyBinding::new(
@@ -144,6 +161,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new("shift-right", ExtendFileSelectionRight, file_selection),
         KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
+    cx.bind_keys(pattern_keys());
     cx.bind_keys(trash_confirmation_keys());
     #[cfg(target_os = "linux")]
     cx.bind_keys(open_with_keys());
@@ -252,6 +270,7 @@ shortcut_entries! {
     (NewTab, new_tab, ShortcutGroup::Tabs, "新建标签页", ShortcutScope::FileArea),
     (NextTab, next_tab, ShortcutGroup::Tabs, "下一个标签页", ShortcutScope::FileArea),
     (PreviousTab, previous_tab, ShortcutGroup::Tabs, "上一个标签页", ShortcutScope::FileArea),
+    (ReopenTab, reopen_tab, ShortcutGroup::Tabs, "恢复关闭的标签页", ShortcutScope::FileArea, optional),
     (CloseTab, close_tab, ShortcutGroup::Tabs, "关闭标签页", ShortcutScope::FileArea),
     (SplitPane, split_pane, ShortcutGroup::Tabs, "向右分栏", ShortcutScope::FileArea),
     (SplitDown, split_down, ShortcutGroup::Tabs, "向下分栏", ShortcutScope::FileArea),
@@ -271,6 +290,9 @@ shortcut_entries! {
     (OpenFileWith, open_with, ShortcutGroup::Files, "打开方式", ShortcutScope::FileArea, optional),
     #[cfg(target_os = "linux")]
     (QuickPreview, quick_preview, ShortcutGroup::Files, "文件预览 / 文件夹属性", ShortcutScope::FileArea, optional),
+    (FileAction::InvertSelection, invert_selection, ShortcutGroup::Files, "反选", ShortcutScope::FileArea, optional),
+    (FileAction::SelectPattern, select_pattern, ShortcutGroup::Files, "按通配符选择", ShortcutScope::FileArea, optional),
+    (FileAction::CopyPath, copy_path, ShortcutGroup::Files, "复制绝对路径", ShortcutScope::FileArea, optional),
     (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
     (FileAction::Duplicate, duplicate, ShortcutGroup::Files, "创建副本", ShortcutScope::FileArea, optional),
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
@@ -357,6 +379,34 @@ fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
         shortcuts.quick_preview = Some(ShortcutBindings::Multiple(
             (!key.is_empty()).then_some(key).into_iter().collect(),
         ));
+    }
+    if shortcuts.reopen_tab.is_none() {
+        shortcuts.reopen_tab = Some(ShortcutBindings::Single(available_default(
+            shortcuts,
+            DEFAULT_REOPEN_TAB,
+            "恢复关闭的标签页",
+        )));
+    }
+    if shortcuts.invert_selection.is_none() {
+        shortcuts.invert_selection = Some(ShortcutBindings::Single(available_default(
+            shortcuts,
+            DEFAULT_INVERT_SELECTION,
+            "反选",
+        )));
+    }
+    if shortcuts.select_pattern.is_none() {
+        shortcuts.select_pattern = Some(ShortcutBindings::Single(available_default(
+            shortcuts,
+            DEFAULT_SELECT_PATTERN,
+            "按通配符选择",
+        )));
+    }
+    if shortcuts.copy_path.is_none() {
+        shortcuts.copy_path = Some(ShortcutBindings::Single(available_default(
+            shortcuts,
+            DEFAULT_COPY_PATH,
+            "复制绝对路径",
+        )));
     }
     if shortcuts.focus_search.is_none() {
         shortcuts.focus_search = Some(ShortcutBindings::Single(available_default(
@@ -613,6 +663,30 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
 #[cfg(test)]
 mod tests {
     use super::{ShortcutConfig, parse_shortcut, resolve_optional_shortcuts, validate};
+    #[test]
+    fn new_commands_respect_occupied_shortcuts() {
+        let mut config = ShortcutConfig {
+            new_tab: "ctrl-shift-t".into(),
+            copy: "ctrl-alt-c".into(),
+            select_all: "ctrl-i".into(),
+            focus_search: Some("ctrl-g".into()),
+            reopen_tab: None,
+            copy_path: None,
+            invert_selection: None,
+            select_pattern: None,
+            ..Default::default()
+        };
+        resolve_optional_shortcuts(&mut config);
+        validate(&config).unwrap();
+        for binding in [
+            config.reopen_tab,
+            config.copy_path,
+            config.invert_selection,
+            config.select_pattern,
+        ] {
+            assert_eq!(binding, Some("".into()));
+        }
+    }
 
     #[test]
     fn history_defaults_keep_mouse_when_a_keyboard_default_is_occupied() {
@@ -880,6 +954,71 @@ mod tests {
         shortcuts.rename = "f2".into();
         resolve_optional_shortcuts(&mut shortcuts);
         assert_eq!(shortcuts.open_with, Some("".into()));
+    }
+
+    #[test]
+    fn pattern_buttons_capture_activation_only_when_focused() {
+        use super::{ActivatePatternButton, OpenSelectedEntry, pattern_keys};
+        use gpui_kit::{Action as _, KeyBinding, KeyContext, Keymap};
+        let mut keys = Keymap::new(vec![KeyBinding::new(
+            "enter",
+            OpenSelectedEntry,
+            Some("FileManager"),
+        )]);
+        keys.add_bindings(pattern_keys());
+        let buttons = [
+            "FileManager",
+            "FileNameEditor PatternDialog",
+            "PatternButtons",
+        ]
+        .map(|name| KeyContext::parse(name).unwrap());
+        for key in ["enter", "space"] {
+            let key = parse_shortcut(key, "测试").unwrap();
+            assert_eq!(
+                keys.bindings_for_input(&[key], &buttons).0[0]
+                    .action()
+                    .name(),
+                ActivatePatternButton.name()
+            );
+        }
+        assert!(
+            keys.bindings_for_input(&[parse_shortcut("space", "测试").unwrap()], &buttons[..2])
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn pattern_tab_navigation_stays_local_to_the_dialog() {
+        use super::{NextPatternControl, PreviousPatternControl, pattern_keys};
+        use gpui_kit::{Action as _, KeyContext, Keymap};
+        let keys = Keymap::new(pattern_keys().into());
+        for (key, expected) in [
+            ("tab", NextPatternControl.name()),
+            ("shift-tab", PreviousPatternControl.name()),
+        ] {
+            let key = parse_shortcut(key, "测试").unwrap();
+            let action = |names: &[&str]| {
+                let context = names
+                    .iter()
+                    .map(|name| KeyContext::parse(name).unwrap())
+                    .collect::<Vec<_>>();
+                keys.bindings_for_input(std::slice::from_ref(&key), &context)
+                    .0
+                    .first()
+                    .map(|binding| binding.action().name())
+            };
+            assert_eq!(
+                action(&["FileManager", "FileNameEditor PatternDialog", "Input"]),
+                Some(expected)
+            );
+            assert_eq!(
+                action(&["FileManager", "FileNameEditor PatternDialog"]),
+                Some(expected)
+            );
+            assert_eq!(action(&["FileManager", "FileNameEditor", "Input"]), None);
+            assert_eq!(action(&["FileManager", "SearchField", "Input"]), None);
+        }
     }
 
     #[test]

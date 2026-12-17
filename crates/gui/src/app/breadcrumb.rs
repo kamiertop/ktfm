@@ -157,6 +157,41 @@ impl App {
                     .child(self.browser_view_tools(width, cx)),
             )
             .children(actions_below.map(|actions| h_flex().justify_end().child(actions)))
+            .when(
+                searching && self.pane().browser.search_options.content(),
+                |bar| {
+                    let pane = self.pane();
+                    let enabled = pane.browser.search_options.git_ignore;
+                    bar.child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(Input::new(&pane.filters[0]).small()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(Input::new(&pane.filters[1]).small()),
+                            )
+                            .child(
+                                Button::new("respect-gitignore")
+                                    .label(".gitignore")
+                                    .xsmall()
+                                    .toggled(enabled)
+                                    .tooltip("遵循 .gitignore")
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        let mut options = app.pane().browser.search_options.clone();
+                                        options.git_ignore = !options.git_ignore;
+                                        app.change_search_options(options, window, cx);
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when(searching && compact, |bar| {
                 bar.child(h_flex().justify_end().child(self.search_options(cx)))
             })
@@ -358,9 +393,9 @@ impl App {
 
     fn search_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let browser = &self.pane().browser;
-        let options = browser.search_options;
+        let options = browser.search_options.clone();
         let dark = cx.theme().mode.is_dark();
-        let button = |id, label, title, enabled, next| {
+        let button = |id, label, title, enabled, next: SearchOptions| {
             Button::new(id)
                 .ghost()
                 .when(dark && enabled, ButtonVariants::primary)
@@ -372,7 +407,7 @@ impl App {
                 .selected(enabled)
                 .toggled(enabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.change_search_options(next, window, cx);
+                    this.change_search_options(next.clone(), window, cx);
                 }))
         };
         let error = browser.search_error().map(|error| {
@@ -403,7 +438,7 @@ impl App {
                     "rg",
                     "搜索文件内容 (Tab)",
                     options.content(),
-                    options.toggled(),
+                    options.clone().toggled(),
                 ))
             })
             .child(button(
@@ -413,7 +448,7 @@ impl App {
                 options.case_sensitive,
                 SearchOptions {
                     case_sensitive: !options.case_sensitive,
-                    ..options
+                    ..options.clone()
                 },
             ))
             .child(button(
@@ -423,7 +458,7 @@ impl App {
                 options.regex,
                 SearchOptions {
                     regex: !options.regex,
-                    ..options
+                    ..options.clone()
                 },
             ))
     }

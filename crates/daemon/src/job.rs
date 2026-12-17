@@ -11,6 +11,7 @@ use sys::trash::Trash;
 use vfs::{Entry, EntryKind, EntryOrigin, FileIdentity};
 use zeroize::Zeroizing;
 
+pub mod batch;
 mod copy_conflict;
 mod undo;
 pub use copy_conflict::{CopyConflict, CopyDecision, CopyResponse, copy_with_conflicts};
@@ -129,6 +130,7 @@ pub enum FileJob {
         path: PathBuf,
         kind: CreateKind,
     },
+    BatchRename(batch::RenamePlan),
     Rename {
         source: PathBuf,
         target: PathBuf,
@@ -241,7 +243,7 @@ impl FileJob {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::Create { .. } => JobKind::Create,
-            Self::Rename { .. } => JobKind::Rename,
+            Self::Rename { .. } | Self::BatchRename(_) => JobKind::Rename,
             Self::Transfer { mode, .. } => JobKind::Transfer { mode: *mode },
             Self::ExtractArchive { .. } => JobKind::ExtractArchive,
             Self::Compress { .. } => JobKind::Compress,
@@ -282,21 +284,8 @@ impl FileJob {
                 source: None,
                 target: Some(path),
             }],
-            Self::Rename { source, target } => {
-                let original = undo::destination(&source).ok();
-                let fingerprint = undo::fingerprint(&source, false).ok();
-                let result = files::rename(&source, &target);
-                if result.is_ok()
-                    && let Some(original) = original
-                {
-                    undo.extend(UndoStep::rename(original, &target, fingerprint));
-                }
-                vec![ItemResult {
-                    result,
-                    source: Some(source),
-                    target: Some(target),
-                }]
-            }
+            Self::Rename { source, target } => vec![batch::rename_item(source, target, &mut undo)],
+            Self::BatchRename(plan) => plan.run(&mut undo),
             Self::Transfer {
                 sources,
                 directory,

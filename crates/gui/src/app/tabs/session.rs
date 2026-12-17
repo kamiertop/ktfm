@@ -11,7 +11,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::app::file_table::sort_column;
+use daemon::browse::{FileSort, SortDirection};
+use settings::config::file_columns::FileColumn;
+
 struct PaneSeed {
+    sort: FileSort,
     navigation: PaneNavigation,
     mode: Option<ViewMode>,
     zoom: i8,
@@ -29,6 +34,7 @@ impl TabSeed {
         Self {
             id: Uuid::new_v4(),
             panes: vec![PaneSeed {
+                sort: FileSort::default(),
                 navigation: PaneNavigation::new(location),
                 mode: None,
                 zoom: 0,
@@ -60,6 +66,7 @@ impl TabSeed {
             .browse_state
             .get_or_insert_with(|| pane.browser.copy_browse_state());
         PaneSeed {
+            sort: pane.browser.sort(),
             navigation,
             mode: Some(pane.view_mode),
             zoom: pane.zoom_step,
@@ -72,11 +79,13 @@ impl TabSeed {
             .into_iter()
             .map(
                 |PaneSeed {
+                     sort,
                      navigation,
                      mode,
                      zoom,
                  }| {
                     let mut pane = BrowserPane::new(navigation, window, cx);
+                    pane.browser.restore_sort(pane.navigation.location(), sort);
                     pane.view_mode = mode.unwrap_or(pane.view_mode);
                     pane.zoom_step = clamp_zoom_step(pane.view_mode, zoom);
                     pane
@@ -114,6 +123,16 @@ impl BrowserTab {
                 .iter()
                 .map(|pane| {
                     Some(PaneSession {
+                        sort: pane
+                            .browser
+                            .sort()
+                            .selection()
+                            .and_then(|(column, direction)| {
+                                let key = FileColumn::ALL
+                                    .into_iter()
+                                    .find(|key| sort_column(*key) == Some(column))?;
+                                Some((key, direction == SortDirection::Descending))
+                            }),
                         location: pane.navigation.location()?.clone(),
                         show_hidden: pane.navigation.show_hidden,
                         view_mode: Some(pane.view_mode),
@@ -130,8 +149,44 @@ pub(in crate::app) fn restore_tabs(
     tags: Option<&Tag>,
     home: Option<PathBuf>,
 ) -> (Vec<TabSeed>, usize) {
+    let (mut tabs, active) = restore_session(&workspace.session, tags, home.clone());
+    if tabs.is_empty() {
+        tabs.push(TabSeed::single(home.map(Location::directory)));
+    }
+    (tabs, active)
+}
+
+/// 显式切换时不能用启动时的默认标签页掩盖损坏的布局。
+pub(in crate::app) fn restore_named_tabs(
+    session: &Session,
+    tags: Option<&Tag>,
+    home: Option<PathBuf>,
+) -> Option<(Vec<TabSeed>, usize)> {
+    let (tabs, active) = restore_session(session, tags, home);
+    if tabs.is_empty()
+        || tabs.len() != session.tabs.len()
+        || session.active.is_some_and(|id| tabs[active].id != id)
+        || tabs.iter().zip(&session.tabs).any(|(tab, saved)| {
+            tab.active_pane != saved.active_pane
+                || tab
+                    .panes
+                    .iter()
+                    .zip(&saved.panes)
+                    .any(|(pane, original)| pane.navigation.location() != Some(&original.location))
+        })
+    {
+        return None;
+    }
+    Some((tabs, active))
+}
+
+fn restore_session(
+    session: &Session,
+    tags: Option<&Tag>,
+    home: Option<PathBuf>,
+) -> (Vec<TabSeed>, usize) {
     let mut tabs = Vec::new();
-    for item in &workspace.session.tabs {
+    for item in &session.tabs {
         let Some(layout) = PaneLayout::restore(item.columns.clone(), item.panes.len()) else {
             continue;
         };
@@ -161,6 +216,19 @@ pub(in crate::app) fn restore_tabs(
                 let mut nav = PaneNavigation::new(location);
                 nav.show_hidden = pane.show_hidden;
                 PaneSeed {
+                    sort: pane
+                        .sort
+                        .and_then(|(column, descending)| {
+                            Some(FileSort::new(
+                                sort_column(column)?,
+                                if descending {
+                                    SortDirection::Descending
+                                } else {
+                                    SortDirection::Ascending
+                                },
+                            ))
+                        })
+                        .unwrap_or_default(),
                     navigation: nav,
                     mode: pane.view_mode,
                     zoom: pane.zoom_step,
@@ -174,18 +242,15 @@ pub(in crate::app) fn restore_tabs(
             active_pane: item.active_pane.min(item.panes.len() - 1),
         });
     }
-    if tabs.is_empty() {
-        tabs.push(TabSeed::single(home.map(Location::directory)))
-    }
     let active = tabs
         .iter()
-        .position(|tab| Some(tab.id) == workspace.session.active)
+        .position(|tab| Some(tab.id) == session.active)
         .unwrap_or(0);
     (tabs, active)
 }
 
 impl App {
-    fn session_snapshot(&self) -> Session {
+    pub(in crate::app) fn session_snapshot(&self) -> Session {
         Session {
             tabs: self.tabs.iter().filter_map(BrowserTab::snapshot).collect(),
             active: Some(self.tab().id),
@@ -221,10 +286,36 @@ impl App {
 mod tests {
     use super::{Location, PaneSession, TabSession, Tag, Uuid, Workspace, restore_tabs};
     #[test]
+    fn named_workspace_does_not_replace_invalid_layout_with_home() {
+        let mut workspace = Workspace::default();
+        let id = Uuid::new_v4();
+        workspace.session.tabs.push(TabSession {
+            id,
+            columns: vec![settings::config::tab::PaneColumn::default()],
+            panes: vec![PaneSession {
+                sort: None,
+                location: Location::directory("/tmp".into()),
+                show_hidden: false,
+                view_mode: None,
+                zoom_step: 0,
+            }],
+            active_pane: 0,
+        });
+        assert!(super::restore_named_tabs(&workspace.session, None, None).is_some());
+        workspace.session.active = Some(Uuid::new_v4());
+        assert!(super::restore_named_tabs(&workspace.session, None, None).is_none());
+        workspace.session.active = Some(id);
+        workspace.session.tabs[0].columns.clear();
+        assert!(super::restore_named_tabs(&workspace.session, None, None).is_none());
+        assert_eq!(restore_tabs(&workspace, None, None).0.len(), 1);
+    }
+
+    #[test]
     fn restore_keeps_independent_layouts_and_active_panes() {
         use settings::config::tab::PaneColumn;
         let mut workspace = Workspace::default();
         let pane = |dir: &str| PaneSession {
+            sort: None,
             location: Location::directory(dir.into()),
             show_hidden: false,
             view_mode: None,
@@ -253,11 +344,20 @@ mod tests {
         };
         workspace.session.active = Some(split.id);
         workspace.session.tabs = vec![single, split];
+        workspace.session.tabs[1].panes[1].sort = Some((super::FileColumn::Size, true));
         let (tabs, active) = restore_tabs(&workspace, None, None);
         assert_eq!(active, 1);
         assert_eq!(tabs[0].panes.len(), 1);
         assert_eq!(tabs[0].active_pane, 0);
         assert_eq!(tabs[1].active_pane, 1);
+        assert!(tabs[1].panes[0].sort.is_default());
+        assert!(
+            tabs[1].panes[1].sort.selection()
+                == Some((
+                    daemon::browse::SortColumn::Size,
+                    super::SortDirection::Descending
+                ))
+        );
         assert_eq!(
             tabs[1].panes[1].navigation.location(),
             Some(&Location::directory("/right".into()))
@@ -282,6 +382,7 @@ mod tests {
             ]
             .into_iter()
             .map(|location| PaneSession {
+                sort: None,
                 location,
                 show_hidden: true,
                 view_mode: None,

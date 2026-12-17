@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use archive::{ArchivePasswordError, CompressionFormat, ExtractOptions};
+use archive::CompressionFormat;
 use daemon::files::{self, CreateKind};
 use daemon::job::FileJob;
 use gpui_kit::base::{Disableable as _, POPUP_PRIORITY};
@@ -15,18 +15,28 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AppContext, Bounds, Entity, FontWeight, MouseButton, PathPromptOptions, Pixels, Point,
-    Subscription, Window, anchored, canvas, deferred, div, point, px, relative, rgba,
+    Anchor, AppContext, Bounds, Entity, EntityId, FocusHandle, FontWeight, MouseButton, Pixels,
+    Point, Subscription, Window, anchored, canvas, deferred, div, point, px, relative, rgba,
 };
-use vfs::EntryKind;
-use zeroize::Zeroizing;
 
-use super::{App, FileAction, FileJobs};
-use crate::app::browser::DirectoryState;
-use crate::app::keymap::CancelFileName;
+use super::{App, FileJobs};
+
+use crate::app::keymap::{
+    ActivatePatternButton, CancelFileName, NextPatternControl, PreviousPatternControl,
+};
 use crate::components::popup_surface;
 
+mod archive_dialog;
+mod batch;
+mod local;
+mod pattern;
+
 enum NameTarget {
+    Pattern {
+        submit: FocusHandle,
+        cancel: FocusHandle,
+    },
+    Batch(Box<batch::Batch>),
     Create {
         parent: PathBuf,
         kind: CreateKind,
@@ -58,95 +68,13 @@ pub(in crate::app) struct FileNameEditor {
     _enter: Vec<Subscription>,
 }
 
+impl FileNameEditor {
+    pub(super) fn id(&self) -> EntityId {
+        self.input.entity_id()
+    }
+}
+
 impl App {
-    pub(super) fn edit_new_file(
-        &mut self,
-        action: FileAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(self.pane().browser.state, DirectoryState::Ready(_))
-            && let Some(path) = self.location()
-        {
-            let (kind, default_name) = if action == FileAction::NewFolder {
-                (CreateKind::Directory, "新建文件夹")
-            } else {
-                (CreateKind::Document, "新建文档.txt")
-            };
-            self.edit_file_name(
-                NameTarget::Create {
-                    parent: path.to_owned(),
-                    kind,
-                },
-                default_name,
-                window,
-                cx,
-            );
-        }
-    }
-
-    pub(super) fn edit_compression(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(sources) = self.compression_sources() {
-            let name = if let [source] = sources.as_slice() {
-                let file = self
-                    .pane()
-                    .browser
-                    .selected_entries()
-                    .next()
-                    .is_some_and(|entry| entry.kind == EntryKind::File);
-                let basename = if file {
-                    source.file_stem()
-                } else {
-                    source.file_name()
-                };
-                basename.map_or_else(|| "归档".into(), |name| name.to_string_lossy())
-            } else {
-                "归档".into()
-            }
-            .into_owned();
-            let password =
-                cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("密码"));
-            self.edit_file_name(
-                NameTarget::Compress {
-                    sources,
-                    format: CompressionFormat::default(),
-                    password,
-                },
-                &name,
-                window,
-                cx,
-            );
-        }
-    }
-
-    pub(super) fn edit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self
-            .pane()
-            .browser
-            .single_selected_entry()
-            .filter(|entry| entry.kind != EntryKind::Missing)
-        {
-            let path = entry.path.clone();
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let pane = self.pane_mut();
-            let Some(position) = pane.browser.visible_position(&path) else {
-                return;
-            };
-            pane.browser.restore_row = None;
-            pane.browser.reveal_row = Some(position);
-            let target = NameTarget::Rename(RenameTarget {
-                source: path,
-                pane_id: pane.id,
-                bounds: Rc::default(),
-            });
-            self.edit_file_name(target, &name, window, cx);
-        }
-    }
-
     pub(super) fn set_editor_error(
         &mut self,
         error: Option<String>,
@@ -161,100 +89,11 @@ impl App {
         }
     }
 
-    pub(super) fn edit_extraction(
-        &mut self,
-        source: PathBuf,
-        options: ExtractOptions,
-        password_error: Option<&ArchivePasswordError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let directory = options.directory.unwrap_or_else(|| {
-            source
-                .parent()
-                .filter(|path| !path.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .to_owned()
-        });
-        let value = directory.to_string_lossy().into_owned();
-        let password = cx.new(|cx| {
-            let hint = if password_error.is_some() {
-                "密码"
-            } else {
-                "密码（加密归档时填写）"
-            };
-            InputState::new(window, cx).masked(true).placeholder(hint)
-        });
-        self.edit_file_name(
-            NameTarget::Extract {
-                source,
-                directory,
-                password: password.clone(),
-                always_create_folder: options.always_create_folder,
-            },
-            &value,
-            window,
-            cx,
-        );
-        if let Some(password_error) = password_error {
-            password.update(cx, |input, cx| input.focus(window, cx));
-            if let Some(editor) = &mut self.file_name_editor {
-                editor.error = Some(password_error.to_string());
-            }
-        }
-    }
-
-    fn choose_extract_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self
-            .file_name_editor
-            .as_ref()
-            .filter(|editor| matches!(editor.target, NameTarget::Extract { .. }))
-        else {
-            return;
-        };
-        let input = editor.input.clone();
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("选择解压目标文件夹".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = selection.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(editor) = &mut this.file_name_editor else {
-                    return;
-                };
-                if editor.input != input {
-                    return;
-                }
-                let NameTarget::Extract { directory, .. } = &mut editor.target else {
-                    return;
-                };
-                match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            *directory = path;
-                            let value = directory.to_string_lossy().into_owned();
-                            input.update(cx, |input, cx| input.set_value(value, window, cx));
-                            editor.error = None;
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => editor.error = Some(error.to_string()),
-                    Err(error) => editor.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn editor_job_running(&self) -> bool {
         self.file_name_editor.as_ref().is_some_and(|editor| {
             matches!(
                 editor.target,
-                NameTarget::Create { .. } | NameTarget::Rename(_)
+                NameTarget::Create { .. } | NameTarget::Rename(_) | NameTarget::Batch(_)
             ) && self.has_regular_file_job()
         })
     }
@@ -277,6 +116,11 @@ impl App {
         {
             enter.push(cx.subscribe_in(password, window, Self::file_name_input_event));
         }
+        if let NameTarget::Batch(batch) = &target {
+            for field in &batch.fields {
+                enter.push(cx.subscribe_in(field, window, Self::file_name_input_event));
+            }
+        }
         self.file_name_editor = Some(FileNameEditor {
             target,
             input,
@@ -293,6 +137,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(event, InputEvent::Change) {
+            self.preview_batch(cx);
+        }
         if matches!(
             event,
             InputEvent::PressEnter {
@@ -301,37 +148,6 @@ impl App {
             }
         ) {
             self.submit_file_name(window, cx);
-        }
-    }
-
-    fn clear_archive_password(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.file_name_editor else {
-            return;
-        };
-        let (NameTarget::Compress { password, .. } | NameTarget::Extract { password, .. }) =
-            &editor.target
-        else {
-            return;
-        };
-        password.update(cx, |input, cx| input.set_value("", window, cx));
-    }
-
-    fn select_compression_format(
-        &mut self,
-        choice: CompressionFormat,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(editor) = &mut self.file_name_editor
-            && let NameTarget::Compress {
-                format, password, ..
-            } = &mut editor.target
-            && *format != choice
-        {
-            *format = choice;
-            editor.error = None;
-            password.update(cx, |input, cx| input.set_value("", window, cx));
-            cx.notify();
         }
     }
 
@@ -351,7 +167,14 @@ impl App {
         if self.file_name_editor.as_ref().is_some_and(|editor| {
             let path = match &editor.target {
                 NameTarget::Create { parent, .. } => parent,
+                NameTarget::Pattern { .. } => return false,
                 NameTarget::Rename(rename) => &rename.source,
+                NameTarget::Batch(batch) => {
+                    return batch
+                        .sources
+                        .iter()
+                        .any(|(source, _)| source.starts_with(mountpoint));
+                }
                 NameTarget::Extract { source, .. } => source,
                 NameTarget::Compress { sources, .. } => {
                     return sources.iter().any(|source| source.starts_with(mountpoint));
@@ -364,89 +187,61 @@ impl App {
     }
 
     fn submit_file_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.global::<FileJobs>().undo_running {
-            if let Some(editor) = &mut self.file_name_editor {
-                editor.error = Some("请等待撤销操作完成".into());
-                cx.notify();
-            }
-            return;
-        }
         if self.editor_job_running() {
             return;
         }
+        let origin = (self.pane().id, self.pane().navigation_revision);
         let Some(editor) = &mut self.file_name_editor else {
             return;
         };
-        let target = match &editor.target {
+        let target = match &mut editor.target {
+            NameTarget::Pattern { .. } => {
+                self.submit_pattern(window, cx);
+                return;
+            }
+            _ if cx.global::<FileJobs>().undo_running => {
+                editor.error = Some("请等待撤销操作完成".into());
+                cx.notify();
+                return;
+            }
+            NameTarget::Batch(batch) => {
+                if batch.origin != origin {
+                    editor.error = Some("当前目录已经变化，请重新选择文件".into());
+                    batch.plan = None;
+                    cx.notify();
+                    return;
+                }
+                if let Some(plan) = batch.plan.take() {
+                    self.close_file_name(window, cx);
+                    self.run_file_job(FileJob::BatchRename(plan), window, cx);
+                }
+                return;
+            }
             NameTarget::Extract {
                 source,
                 directory,
                 password,
                 always_create_folder,
-            } => {
-                let value = editor.input.read(cx).value();
-                let password = Zeroizing::new(password.read(cx).text().to_string());
-                if value.trim().is_empty() || value.contains('\0') {
-                    Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "请输入目标文件夹",
-                    ))
-                } else if password.contains('\0') {
-                    Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "请输入有效的密码",
-                    ))
-                } else {
-                    let directory = if directory.to_string_lossy() == value.as_str() {
-                        directory.clone()
-                    } else {
-                        source
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(value.as_str())
-                    };
-                    Ok(FileJob::ExtractArchive {
-                        source: source.clone(),
-                        options: ExtractOptions {
-                            directory: Some(directory),
-                            always_create_folder: *always_create_folder,
-                        },
-                        password: (!password.is_empty()).then_some(password),
-                    })
-                }
-            }
-            NameTarget::Create { parent, kind } => {
-                files::named_path(parent, &editor.input.read(cx).value())
-                    .map(|path| FileJob::Create { path, kind: *kind })
-            }
+            } => archive_dialog::extract_job(
+                source,
+                directory,
+                password.read(cx),
+                *always_create_folder,
+                &editor.input.read(cx).value(),
+            ),
             NameTarget::Compress {
                 sources,
                 format,
                 password,
-            } => {
-                let value = editor.input.read(cx).value();
-                let suffix = format!(".{}", format.extension());
-                let name = value.strip_suffix(&suffix).unwrap_or(&value);
-                files::named_path(Path::new(""), name).and_then(|name| {
-                    let password = format
-                        .requires_password()
-                        .then(|| Zeroizing::new(password.read(cx).text().to_string()));
-                    if password
-                        .as_ref()
-                        .is_some_and(|value| value.is_empty() || value.contains('\0'))
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "请输入有效的密码",
-                        ));
-                    }
-                    Ok(FileJob::Compress {
-                        sources: sources.clone(),
-                        name: name.into_os_string(),
-                        format: *format,
-                        password,
-                    })
-                })
+            } => archive_dialog::compress_job(
+                sources,
+                *format,
+                password.read(cx),
+                &editor.input.read(cx).value(),
+            ),
+            NameTarget::Create { parent, kind } => {
+                files::named_path(parent, &editor.input.read(cx).value())
+                    .map(|path| FileJob::Create { path, kind: *kind })
             }
             NameTarget::Rename(RenameTarget { source, .. }) => source
                 .parent()
@@ -479,43 +274,6 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn file_rename_anchor(
-        &self,
-        pane_id: uuid::Uuid,
-        path: &Path,
-    ) -> Option<impl Fn(Bounds<Pixels>, &mut Window, &mut gpui_kit::App) + use<>> {
-        let NameTarget::Rename(rename) = &self.file_name_editor.as_ref()?.target else {
-            return None;
-        };
-        if rename.pane_id != pane_id || rename.source != path {
-            return None;
-        }
-        let bounds = rename.bounds.clone();
-        Some(move |target, _: &mut Window, _: &mut gpui_kit::App| bounds.set(Some(target)))
-    }
-
-    pub(in crate::app) fn close_missing_file_rename(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(editor) = &self.file_name_editor
-            && let NameTarget::Rename(rename) = &editor.target
-            && !self.has_regular_file_job()
-        {
-            let pane = self.tab().focused_pane();
-            let entry = pane
-                .browser
-                .visible_entry_index(&rename.source)
-                .and_then(|index| pane.browser.entry(index));
-            if pane.id != rename.pane_id
-                || entry.is_none_or(|entry| entry.kind == EntryKind::Missing)
-            {
-                self.close_file_name(window, cx);
-            }
-        }
-    }
-
     pub(in crate::app) fn file_name_dialog(
         &self,
         cx: &mut Context<Self>,
@@ -531,11 +289,15 @@ impl App {
                 ..
             } => "新建文档",
             NameTarget::Rename(_) => "重命名",
+            NameTarget::Pattern { .. } => "按通配符选择",
+            NameTarget::Batch(_) => "批量重命名",
             NameTarget::Compress { .. } => "压缩",
             NameTarget::Extract { .. } => "解压",
         };
         let renaming = matches!(&editor.target, NameTarget::Rename(_));
         let running = self.editor_job_running();
+        let can_submit =
+            !running && !matches!(&editor.target, NameTarget::Batch(batch) if batch.plan.is_none());
         let theme = cx.theme();
         let danger = theme.danger;
         let input = Input::new(&editor.input)
@@ -546,7 +308,17 @@ impl App {
                     .opacity(if running { 0.04 } else { 0.08 }))
             });
         let panel = popup_surface("file-name-dialog", cx)
-            .key_context("FileNameEditor")
+            .key_context(if matches!(editor.target, NameTarget::Pattern { .. }) {
+                "FileNameEditor PatternDialog"
+            } else {
+                "FileNameEditor"
+            })
+            .on_action(cx.listener(|app, _: &NextPatternControl, window, cx| {
+                app.cycle_pattern_focus(false, window, cx)
+            }))
+            .on_action(cx.listener(|app, _: &PreviousPatternControl, window, cx| {
+                app.cycle_pattern_focus(true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CancelFileName, window, cx| {
                 if !this.editor_job_running() {
                     this.close_file_name(window, cx);
@@ -690,6 +462,9 @@ impl App {
                             )
                             .child(Input::new(password))
                             .into_any_element(),
+                        NameTarget::Batch(batch) => {
+                            batch.panel(input, running, cx).into_any_element()
+                        }
                         _ => input.into_any_element(),
                     })
                     .when_some(editor.error.clone(), |panel, error| {
@@ -697,10 +472,35 @@ impl App {
                     })
                     .child(
                         h_flex()
+                            .when(matches!(editor.target, NameTarget::Pattern { .. }), |row| {
+                                row.key_context("PatternButtons").on_action(cx.listener(
+                                    |app, _: &ActivatePatternButton, window, cx| {
+                                        let Some(FileNameEditor {
+                                            target: NameTarget::Pattern { submit, cancel },
+                                            ..
+                                        }) = &app.file_name_editor
+                                        else {
+                                            return;
+                                        };
+                                        if submit.is_focused(window) {
+                                            app.submit_file_name(window, cx);
+                                        } else if cancel.is_focused(window) {
+                                            app.close_file_name(window, cx);
+                                        }
+                                        cx.stop_propagation();
+                                    },
+                                ))
+                            })
                             .justify_end()
                             .gap_2()
                             .child(
                                 Button::new("cancel-file-name")
+                                    .map(|button| match &editor.target {
+                                        NameTarget::Pattern { cancel, .. } => {
+                                            button.track_focus(cancel)
+                                        }
+                                        _ => button,
+                                    })
                                     .label("取消")
                                     .disabled(running)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -709,9 +509,15 @@ impl App {
                             )
                             .child(
                                 Button::new("save-file-name")
+                                    .map(|button| match &editor.target {
+                                        NameTarget::Pattern { submit, .. } => {
+                                            button.track_focus(submit)
+                                        }
+                                        _ => button,
+                                    })
                                     .label(label)
                                     .primary()
-                                    .disabled(running)
+                                    .disabled(!can_submit)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_file_name(window, cx)
                                     })),
@@ -769,16 +575,16 @@ impl App {
                     .bg(rgba(0x00000040))
                     .child(
                         panel
-                            .w(px(
-                                if matches!(
-                                    &editor.target,
-                                    NameTarget::Compress { .. } | NameTarget::Extract { .. }
-                                ) {
-                                    420.
-                                } else {
-                                    360.
-                                },
-                            ))
+                            .w(px(if matches!(editor.target, NameTarget::Batch(_)) {
+                                560.
+                            } else if matches!(
+                                &editor.target,
+                                NameTarget::Compress { .. } | NameTarget::Extract { .. }
+                            ) {
+                                420.
+                            } else {
+                                360.
+                            }))
                             .max_w(relative(0.9))
                             .p_5(),
                     ),

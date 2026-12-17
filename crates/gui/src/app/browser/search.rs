@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use daemon::browse::{
-    DirectorySnapshot, FileSort, NameMatcher, SearchMatcher, SearchMode, SortColumn, SortDirection,
+    ContentFilter, DirectorySnapshot, FileSort, NameMatcher, Previews, SearchMatcher, SearchMode,
+    SortColumn, SortDirection,
 };
 use gpui_kit::{Context, UniformListScrollHandle, Window};
 use settings::config::tab::Location;
@@ -35,15 +36,18 @@ pub(super) enum SearchUpdate {
     Refresh,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::app) struct SearchOptions {
     pub case_sensitive: bool,
     pub regex: bool,
     pub mode: SearchMode,
+    pub extensions: String,
+    pub excluded: String,
+    pub git_ignore: bool,
 }
 
 impl SearchOptions {
-    pub(in crate::app) fn content(self) -> bool {
+    pub(in crate::app) fn content(&self) -> bool {
         self.mode == SearchMode::Content
     }
     pub(in crate::app) fn toggled(mut self) -> Self {
@@ -58,7 +62,7 @@ impl SearchOptions {
         self.mode = SearchMode::FileName;
     }
 
-    fn pattern(self, input: &str) -> &str {
+    fn pattern<'a>(&self, input: &'a str) -> &'a str {
         if self.regex || self.content() {
             input
         } else {
@@ -119,7 +123,7 @@ impl App {
         self.pane()
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        let mut options = self.pane().browser.search_options;
+        let mut options = self.pane().browser.search_options.clone();
         options.reset_mode();
         self.update_search("", options, cx);
         window.focus(&self.focus, cx);
@@ -149,7 +153,7 @@ impl App {
     }
 
     pub(in crate::app) fn search_directory(&mut self, query: String, cx: &mut Context<Self>) {
-        self.update_search(&query, self.pane().browser.search_options, cx);
+        self.update_search(&query, self.pane().browser.search_options.clone(), cx);
     }
 
     pub(in crate::app) fn update_search(
@@ -294,7 +298,7 @@ impl App {
             cx.notify();
             return;
         };
-        let options = browser.search_options;
+        let options = browser.search_options.clone();
         let name_matcher = matcher.name();
         let mut provisional = HashSet::new();
         let keep_results = matches!(update, SearchUpdate::Refresh)
@@ -347,18 +351,32 @@ impl App {
             let (send, batches) = async_channel::bounded(2);
             let work = executor.spawn(async move {
                 let mut replacement = keep_results.then(empty_snapshot);
-                let publish = |batch| {
+                let publish = |batch, previews: Previews| {
                     if let Some(snapshot) = &mut replacement {
                         snapshot.append(batch);
+                        snapshot.previews.extend(previews);
                         true
                     } else {
-                        send.send_blocking(batch).is_ok()
+                        send.send_blocking((batch, previews)).is_ok()
                     }
                 };
-                matcher.search(&root, show_hidden, &read_cancelled, publish)?;
+                let split = |value: &str| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                };
+                let filter = ContentFilter {
+                    extensions: split(&options.extensions),
+                    excluded: split(&options.excluded),
+                    git_ignore: options.git_ignore,
+                };
+                matcher.search_filtered(&root, show_hidden, &read_cancelled, &filter, publish)?;
                 Ok::<_, std::io::Error>(replacement)
             });
-            while let Ok(batch) = batches.recv().await {
+            while let Ok((batch, previews)) = batches.recv().await {
                 if request.load(Relaxed) {
                     return;
                 }
@@ -368,7 +386,7 @@ impl App {
                 let applied = app.update(cx, |app, cx| {
                     app.with_pane(pane_id, |app| {
                         let browser = &mut app.pane_mut().browser;
-                        browser.append_search_batch(batch);
+                        browser.append_search_batch(batch, previews);
                         cx.notify();
                     })
                 });
@@ -409,6 +427,7 @@ impl App {
                             );
                             let unchanged = previous_snapshot.is_some_and(|previous| {
                                 previous.directory == read_snapshot.directory
+                                    && previous.previews == read_snapshot.previews
                             });
                             (visible, counts, unchanged)
                         })
@@ -482,7 +501,6 @@ fn empty_snapshot() -> DirectorySnapshot {
 impl Browser {
     pub(in crate::app) fn set_search_pattern(&mut self, input: &str, options: SearchOptions) {
         self.selection_revision += 1;
-        self.search_options = options;
         options.pattern(input).clone_into(&mut self.query);
         self.matcher = SearchMatcher::new(
             options.mode,
@@ -490,6 +508,7 @@ impl Browser {
             options.case_sensitive,
             options.regex,
         );
+        self.search_options = options;
     }
 
     pub(in crate::app) fn search_error(&self) -> Option<&str> {
@@ -546,7 +565,7 @@ impl Browser {
         }
     }
 
-    fn append_search_batch(&mut self, batch: Directory) {
+    fn append_search_batch(&mut self, batch: Directory, previews: Previews) {
         let DirectoryState::Ready(snapshot) = &mut self.state else {
             return;
         };
@@ -554,6 +573,7 @@ impl Browser {
         let snapshot = Arc::get_mut(snapshot).expect("搜索期间快照应由当前窗格独占");
         let start = snapshot.directory.entries.len();
         snapshot.append(batch);
+        snapshot.previews.extend(previews);
         self.visible.extend(start..snapshot.directory.entries.len());
     }
 }
@@ -598,10 +618,13 @@ mod tests {
             read_errors: 0,
         })));
         browser.visible = vec![0, 1];
-        browser.append_search_batch(Directory {
-            entries: vec![entry("/root/hit", 10), entry("/root/child/hit", 20)],
-            read_errors: 0,
-        });
+        browser.append_search_batch(
+            Directory {
+                entries: vec![entry("/root/hit", 10), entry("/root/child/hit", 20)],
+                read_errors: 0,
+            },
+            HashMap::new(),
+        );
         assert_eq!(browser.visible, [0, 1, 2]);
         assert_eq!(browser.entry(1).unwrap().size, Some(10));
 

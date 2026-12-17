@@ -27,6 +27,7 @@ use super::panes::{clamp_zoom_step, zoom_icon_size};
 use super::preferences::ActivePreferences;
 use super::workspace::WorkspaceWriter;
 
+mod content;
 mod grid;
 mod scroll;
 mod status;
@@ -532,6 +533,7 @@ impl App {
                         .into_any_element()
                     }),
             )
+            .children(self.content_preview(cx))
             .child(
                 h_flex()
                     .flex_shrink_0()
