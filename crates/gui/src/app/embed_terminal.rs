@@ -414,6 +414,7 @@ impl Render for TerminalView {
                     this.scroll_remainder += match event.delta {
                         ScrollDelta::Lines(delta) => delta.y * 3.,
                         ScrollDelta::Pixels(delta) => delta.y / metrics.cell.height,
+                        ScrollDelta::Pages(delta) => delta.y * f32::from(metrics.size.rows),
                     };
                     // 整行立即滚动，小数部分留给下一次事件。
                     #[allow(clippy::cast_possible_truncation)]
