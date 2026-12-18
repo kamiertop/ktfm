@@ -24,10 +24,10 @@ export VERSION
 
 # 固定构建目录，避免读取其他目标平台遗留的二进制文件。
 unset CARGO_BUILD_TARGET
-cargo build --locked --release -p gui --target-dir target
+cargo build --locked --profile fast -p gui --target-dir target
 STAGE=$(mktemp -d "$PWD/target/package.XXXXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
-strip -o "$STAGE/ktfm" target/release/gui
+strip -o "$STAGE/ktfm" target/fast/gui
 chmod 755 "$STAGE/ktfm"
 # 从 ELF 符号版本获取运行要求，避免在旧系统上安装后才发现无法启动。
 GLIBC_MIN=$(readelf -V "$STAGE/ktfm" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1 | cut -d_ -f2)

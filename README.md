@@ -147,7 +147,7 @@ GOBIN="$PWD/target/tools" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.4
 bash build/package.sh
 ```
 
-默认一次构建 RPM、DEB 和 Arch Linux 二进制包。只需要一种时，使用 `bash build/package.sh rpm`、`bash build/package.sh deb` 或 `bash build/package.sh arch`。脚本读取 `crates/gui/Cargo.toml` 的版本号，使用锁定依赖的 release 构建。支持在 x86_64 和 aarch64 的 GNU/Linux 主机上原生构建。
+默认一次构建 RPM、DEB 和 Arch Linux 二进制包。只需要一种时，使用 `bash build/package.sh rpm`、`bash build/package.sh deb` 或 `bash build/package.sh arch`。脚本读取 `crates/gui/Cargo.toml` 的版本号，使用锁定依赖的 `fast` 配置构建。支持在 x86_64 和 aarch64 的 GNU/Linux 主机上原生构建。
 
 以 0.1.0 的 x86_64 版本为例，进入 `target/packages/0.1.0/amd64/`，先运行 `sha256sum -c SHA256SUMS`，再按发行版选择安装命令。
 
@@ -159,7 +159,7 @@ bash build/package.sh
 
 安装后可以从应用菜单或运行 `ktfm` 启动。打包脚本会从程序读取最低 glibc 版本并写入依赖。若目标系统的 glibc 较旧，请在较旧的构建环境中重新打包。
 
-GitHub Actions 的 **Linux packages** 工作流支持手动运行，也会在推送与版本号匹配的标签（例如 `v0.1.0`）时构建。工作流在 Ubuntu 24.04 的 x86_64 和 ARM64 原生运行器上分别生成、解包并校验三种安装包，上传到 Actions 构建产物，不自动签名或发布 Release。
+GitHub Actions 的 **Linux packages** 工作流支持手动运行，也会在推送与版本号匹配的标签（例如 `v0.1.0`）时构建。工作流在 Ubuntu 24.04 的 x86_64 和 ARM64 原生运行器上分别生成、解包并校验三种安装包并上传到 Actions 构建产物；标签触发时会在双架构均通过后自动创建或更新对应的 GitHub Release 并附带合并后的 `SHA256SUMS`（不自动 GPG 签名）。
 
 ARM64 主机使用同一条打包命令，产物位于 `target/packages/0.1.0/arm64/`。DEB 使用 `arm64`，RPM 和 Arch Linux ARM 使用 `aarch64`。本地脚本只构建当前主机架构。
 
