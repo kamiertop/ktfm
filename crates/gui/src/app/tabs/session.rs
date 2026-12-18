@@ -16,6 +16,7 @@ use daemon::browse::{FileSort, SortDirection};
 use settings::config::file_columns::FileColumn;
 
 struct PaneSeed {
+    locked: bool,
     sort: FileSort,
     navigation: PaneNavigation,
     mode: Option<ViewMode>,
@@ -23,6 +24,7 @@ struct PaneSeed {
 }
 
 pub(in crate::app) struct TabSeed {
+    pinned: bool,
     id: Uuid,
     panes: Vec<PaneSeed>,
     active_pane: usize,
@@ -30,10 +32,18 @@ pub(in crate::app) struct TabSeed {
 }
 
 impl TabSeed {
+    pub(in crate::app) fn revealing(path: PathBuf, hidden: bool) -> Self {
+        let mut seed = Self::single(Some(Location::directory(path)));
+        seed.panes[0].navigation.show_hidden = hidden;
+        seed
+    }
+
     pub(in crate::app) fn single(location: Option<Location>) -> Self {
         Self {
+            pinned: false,
             id: Uuid::new_v4(),
             panes: vec![PaneSeed {
+                locked: false,
                 sort: FileSort::default(),
                 navigation: PaneNavigation::new(location),
                 mode: None,
@@ -53,6 +63,7 @@ impl TabSeed {
 
     pub(super) fn from_pane(pane: &BrowserPane) -> Self {
         Self {
+            pinned: false,
             id: Uuid::new_v4(),
             panes: vec![Self::copy_pane(pane)],
             active_pane: 0,
@@ -66,6 +77,7 @@ impl TabSeed {
             .browse_state
             .get_or_insert_with(|| pane.browser.copy_browse_state());
         PaneSeed {
+            locked: pane.locked,
             sort: pane.browser.sort(),
             navigation,
             mode: Some(pane.view_mode),
@@ -79,12 +91,14 @@ impl TabSeed {
             .into_iter()
             .map(
                 |PaneSeed {
+                     locked,
                      sort,
                      navigation,
                      mode,
                      zoom,
                  }| {
                     let mut pane = BrowserPane::new(navigation, window, cx);
+                    pane.locked = locked;
                     pane.browser.restore_sort(pane.navigation.location(), sort);
                     pane.view_mode = mode.unwrap_or(pane.view_mode);
                     pane.zoom_step = clamp_zoom_step(pane.view_mode, zoom);
@@ -93,6 +107,7 @@ impl TabSeed {
             )
             .collect();
         BrowserTab {
+            pinned: self.pinned,
             id: self.id,
             panes,
             active_pane: self.active_pane,
@@ -104,6 +119,7 @@ impl TabSeed {
 impl BrowserTab {
     pub(super) fn copy_for_window(&self) -> TabSeed {
         TabSeed {
+            pinned: false,
             id: Uuid::new_v4(),
             panes: self.panes.iter().map(TabSeed::copy_pane).collect(),
             active_pane: self.active_pane,
@@ -115,6 +131,7 @@ impl BrowserTab {
 
     fn snapshot(&self) -> Option<TabSession> {
         Some(TabSession {
+            pinned: self.pinned,
             id: self.id,
             columns: self.pane_layout.columns.clone(),
             active_pane: self.active_pane,
@@ -123,6 +140,7 @@ impl BrowserTab {
                 .iter()
                 .map(|pane| {
                     Some(PaneSession {
+                        locked: pane.locked,
                         sort: pane
                             .browser
                             .sort()
@@ -216,6 +234,7 @@ fn restore_session(
                 let mut nav = PaneNavigation::new(location);
                 nav.show_hidden = pane.show_hidden;
                 PaneSeed {
+                    locked: pane.locked && valid,
                     sort: pane
                         .sort
                         .and_then(|(column, descending)| {
@@ -236,6 +255,7 @@ fn restore_session(
             })
             .collect();
         tabs.push(TabSeed {
+            pinned: item.pinned,
             id: item.id,
             layout,
             panes,
@@ -290,9 +310,11 @@ mod tests {
         let mut workspace = Workspace::default();
         let id = Uuid::new_v4();
         workspace.session.tabs.push(TabSession {
+            pinned: false,
             id,
             columns: vec![settings::config::tab::PaneColumn::default()],
             panes: vec![PaneSession {
+                locked: false,
                 sort: None,
                 location: Location::directory("/tmp".into()),
                 show_hidden: false,
@@ -315,6 +337,7 @@ mod tests {
         use settings::config::tab::PaneColumn;
         let mut workspace = Workspace::default();
         let pane = |dir: &str| PaneSession {
+            locked: false,
             sort: None,
             location: Location::directory(dir.into()),
             show_hidden: false,
@@ -322,12 +345,14 @@ mod tests {
             zoom_step: 0,
         };
         let single = TabSession {
+            pinned: false,
             id: Uuid::new_v4(),
             columns: vec![PaneColumn::default()],
             panes: vec![pane("/one")],
             active_pane: 0,
         };
         let split = TabSession {
+            pinned: false,
             id: Uuid::new_v4(),
             columns: vec![
                 PaneColumn {
@@ -344,9 +369,12 @@ mod tests {
         };
         workspace.session.active = Some(split.id);
         workspace.session.tabs = vec![single, split];
+        workspace.session.tabs[1].pinned = true;
+        workspace.session.tabs[1].panes[1].locked = true;
         workspace.session.tabs[1].panes[1].sort = Some((super::FileColumn::Size, true));
         let (tabs, active) = restore_tabs(&workspace, None, None);
         assert_eq!(active, 1);
+        assert!(tabs[1].pinned && tabs[1].panes[1].locked);
         assert_eq!(tabs[0].panes.len(), 1);
         assert_eq!(tabs[0].active_pane, 0);
         assert_eq!(tabs[1].active_pane, 1);
@@ -371,6 +399,7 @@ mod tests {
         let mut workspace = Workspace::default();
         workspace.session.active = Some(id);
         workspace.session.tabs = vec![TabSession {
+            pinned: false,
             id,
             columns: vec![settings::config::tab::PaneColumn {
                 rows: 2,
@@ -382,6 +411,7 @@ mod tests {
             ]
             .into_iter()
             .map(|location| PaneSession {
+                locked: false,
                 sort: None,
                 location,
                 show_hidden: true,

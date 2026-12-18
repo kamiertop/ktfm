@@ -166,6 +166,7 @@ impl FileClipboard {
                 );
             }
             JobKind::Rename
+            | JobKind::LocalEdit
             | JobKind::Create
             | JobKind::ExtractArchive
             | JobKind::Compress

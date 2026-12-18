@@ -9,7 +9,7 @@ use crate::components::truncated_text;
 
 impl Preferences {
     pub(super) fn startup_preferences(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let behavior = &self.draft.startup_behavior;
+        let behavior = &self.draft.general.startup_behavior;
         let specified_path = match behavior {
             StartupBehavior::OpenSpecifiedDir(path) => Some(path.to_string_lossy().into_owned()),
             _ => None,
@@ -36,7 +36,7 @@ impl Preferences {
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.change(window, cx, |draft| {
-                                    draft.startup_behavior = target.clone();
+                                    draft.general.startup_behavior = target.clone();
                                 });
                             }))
                     })
@@ -88,7 +88,8 @@ impl Preferences {
                     Ok(Ok(paths)) => {
                         if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
                             this.change(window, cx, |draft| {
-                                draft.startup_behavior = StartupBehavior::OpenSpecifiedDir(path);
+                                draft.general.startup_behavior =
+                                    StartupBehavior::OpenSpecifiedDir(path);
                             });
                         }
                     }

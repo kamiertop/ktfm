@@ -152,6 +152,19 @@ impl App {
                         return;
                     }
                     cx.stop_propagation();
+                    let pane = this.pane();
+                    if !pane.browser.search_options.content()
+                        && is_navigation_path(&pane.search.read(cx).value())
+                    {
+                        if let Some(value) = pane
+                            .path_editor
+                            .suggestions
+                            .get(pane.path_editor.selected.unwrap_or(0))
+                        {
+                            fill_path_suggestion(&pane.search, value, window, cx);
+                        }
+                        return;
+                    }
                     let mut options = this.pane().browser.search_options.clone();
                     options = options.toggled();
                     this.change_search_options(options, window, cx);
@@ -420,6 +433,17 @@ mod tests {
         result
     }
 
+    #[test]
+    fn chinese_completion_preserves_spaces_and_unicode() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("ktfm-test-input-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(root.join("设计 文档📁"))?;
+        assert_eq!(
+            path_suggestions("./设计 文", Some(&root), None, false),
+            ["./设计 文档📁/"]
+        );
+        std::fs::remove_dir_all(root)
+    }
     #[test]
     fn completes_only_the_last_component_of_a_path() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("ktfm-test-path-{}", uuid::Uuid::new_v4()));

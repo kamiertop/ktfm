@@ -14,11 +14,21 @@ const PUBLISHING: u8 = 2;
 pub struct JobControl {
     state: AtomicU8,
     estimating: AtomicBool,
+    copied: AtomicU64,
     completed: AtomicU64,
     total: AtomicU64,
 }
 
 impl JobControl {
+    /// 复制子进程累计处理的逻辑字节，独立于按项目计算的进度。
+    pub fn add_copied(&self, bytes: u64) {
+        self.copied.fetch_add(bytes, Relaxed);
+    }
+    #[must_use]
+    pub fn copied_bytes(&self) -> u64 {
+        self.copied.load(Relaxed)
+    }
+
     pub fn is_estimating(&self) -> bool {
         self.estimating.load(Relaxed)
     }

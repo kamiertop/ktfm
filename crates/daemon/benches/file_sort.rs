@@ -209,6 +209,7 @@ fn sample_entries(count: usize) -> Vec<Entry> {
             };
             Entry {
                 origin: vfs::EntryOrigin::Local,
+                identity: None,
                 path: PathBuf::from(&name),
                 name: name.into(),
                 kind: if directory {

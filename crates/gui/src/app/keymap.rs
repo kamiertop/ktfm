@@ -13,16 +13,7 @@ use gpui_kit::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NavigationDirection,
     OperatingSystem, Result, Unbind, actions,
 };
-use settings::config::AppConfig;
-use settings::config::action::MouseNavigationAction;
-use settings::config::shortcuts::{
-    DEFAULT_COPY_PATH, DEFAULT_DUPLICATE, DEFAULT_FOCUS_SEARCH, DEFAULT_INVERT_SELECTION,
-    DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD, DEFAULT_PERMANENT_DELETE, DEFAULT_PROPERTIES,
-    DEFAULT_REOPEN_TAB, DEFAULT_SELECT_PATTERN, DEFAULT_UNDO, MOUSE_BACK, MOUSE_FORWARD,
-    ShortcutBindings, ShortcutConfig,
-};
-#[cfg(target_os = "linux")]
-use settings::config::shortcuts::{DEFAULT_OPEN_WITH, DEFAULT_QUICK_PREVIEW};
+use settings::config::shortcuts::{MOUSE_BACK, MOUSE_FORWARD, ShortcutConfig};
 
 use super::file_operations::FileAction;
 
@@ -30,6 +21,11 @@ use super::file_operations::FileAction;
 actions!(
     browser,
     [
+        Palette,
+        PreviousCommand,
+        NextCommand,
+        CopyAcross,
+        MoveAcross,
         NewTab,
         NextTab,
         PreviousTab,
@@ -108,6 +104,15 @@ fn open_with_keys() -> [KeyBinding; 3] {
     ]
 }
 
+fn palette_keys() -> [KeyBinding; 3] {
+    let context = Some("CommandPalette || (CommandPalette > Input)");
+    [
+        KeyBinding::new("up", PreviousCommand, context),
+        KeyBinding::new("down", NextCommand, context),
+        KeyBinding::new("escape", CancelWorkspace, context),
+    ]
+}
+
 fn pattern_keys() -> [KeyBinding; 4] {
     let dialog = Some("PatternDialog || (PatternDialog > Input) || PatternButtons");
     [
@@ -161,6 +166,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new("shift-right", ExtendFileSelectionRight, file_selection),
         KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
+    cx.bind_keys(palette_keys());
     cx.bind_keys(pattern_keys());
     cx.bind_keys(trash_confirmation_keys());
     #[cfg(target_os = "linux")]
@@ -223,9 +229,10 @@ impl ShortcutGroup {
 
 /// 一条可配置快捷键的全部信息。
 pub(super) struct ShortcutEntry {
+    pub(super) id: &'static str,
     /// 动作构造器：绑定与解绑各需要一个新实例。
     pub(super) action: fn() -> Box<dyn Action>,
-    /// 从配置读取绑定，空列表或空串表示未绑定。
+    /// 从配置读取绑定，空列表表示未绑定。
     pub(super) get: fn(&ShortcutConfig) -> &[String],
     /// 写入偏好设置草稿。
     pub(super) set: fn(&mut ShortcutConfig, Vec<String>),
@@ -237,25 +244,16 @@ pub(super) struct ShortcutEntry {
 }
 
 macro_rules! shortcut_entries {
-    (@get $config:ident, $field:ident) => { $config.$field.as_slice() };
-    (@get $config:ident, $field:ident, optional) => {
-        $config.$field.as_ref().map_or(&[], ShortcutBindings::as_slice)
-    };
-    (@set $config:ident, $field:ident, $values:ident) => {
-        $config.$field = ShortcutBindings::Multiple($values)
-    };
-    (@set $config:ident, $field:ident, $values:ident, optional) => {
-        $config.$field = Some(ShortcutBindings::Multiple($values))
-    };
-    ($($(#[$meta:meta])* ($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr $(, $kind:ident)?)),* $(,)?) => {
+    ($($(#[$meta:meta])* ($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr)),* $(,)?) => {
         /// 全部可配置快捷键，顺序即偏好设置页的展示顺序（按分组排列）。
         pub(super) const SHORTCUTS: &[ShortcutEntry] = &[
             $(
                 $(#[$meta])*
                 ShortcutEntry {
+                    id: stringify!($field),
                     action: || Box::new($action),
-                    get: |config| shortcut_entries!(@get config, $field $(, $kind)?),
-                    set: |config, value| shortcut_entries!(@set config, $field, value $(, $kind)?),
+                    get: |config| &config.$field,
+                    set: |config, value| config.$field = value,
                     label: $label,
                     group: $group,
                     scope: $scope,
@@ -270,7 +268,7 @@ shortcut_entries! {
     (NewTab, new_tab, ShortcutGroup::Tabs, "新建标签页", ShortcutScope::FileArea),
     (NextTab, next_tab, ShortcutGroup::Tabs, "下一个标签页", ShortcutScope::FileArea),
     (PreviousTab, previous_tab, ShortcutGroup::Tabs, "上一个标签页", ShortcutScope::FileArea),
-    (ReopenTab, reopen_tab, ShortcutGroup::Tabs, "恢复关闭的标签页", ShortcutScope::FileArea, optional),
+    (ReopenTab, reopen_tab, ShortcutGroup::Tabs, "恢复关闭的标签页", ShortcutScope::FileArea),
     (CloseTab, close_tab, ShortcutGroup::Tabs, "关闭标签页", ShortcutScope::FileArea),
     (SplitPane, split_pane, ShortcutGroup::Tabs, "向右分栏", ShortcutScope::FileArea),
     (SplitDown, split_down, ShortcutGroup::Tabs, "向下分栏", ShortcutScope::FileArea),
@@ -282,29 +280,29 @@ shortcut_entries! {
     (PaneDown, pane_down, ShortcutGroup::Tabs, "向下切换活动栏", ShortcutScope::FileArea),
     (CloseCurrentPane, close_current_pane, ShortcutGroup::Tabs, "关闭当前窗格", ShortcutScope::FileArea),
     // 导航
-    (NavigateBack, navigate_back, ShortcutGroup::Navigation, "后退", ShortcutScope::FileArea, optional),
-    (NavigateForward, navigate_forward, ShortcutGroup::Navigation, "前进", ShortcutScope::FileArea, optional),
+    (NavigateBack, navigate_back, ShortcutGroup::Navigation, "后退", ShortcutScope::FileArea),
+    (NavigateForward, navigate_forward, ShortcutGroup::Navigation, "前进", ShortcutScope::FileArea),
     // 文件操作
-    (FocusSearch, focus_search, ShortcutGroup::Files, "搜索文件", ShortcutScope::FileArea, optional),
+    (FocusSearch, focus_search, ShortcutGroup::Files, "搜索文件", ShortcutScope::FileArea),
     #[cfg(target_os = "linux")]
-    (OpenFileWith, open_with, ShortcutGroup::Files, "打开方式", ShortcutScope::FileArea, optional),
+    (OpenFileWith, open_with, ShortcutGroup::Files, "打开方式", ShortcutScope::FileArea),
     #[cfg(target_os = "linux")]
-    (QuickPreview, quick_preview, ShortcutGroup::Files, "文件预览 / 文件夹属性", ShortcutScope::FileArea, optional),
-    (FileAction::InvertSelection, invert_selection, ShortcutGroup::Files, "反选", ShortcutScope::FileArea, optional),
-    (FileAction::SelectPattern, select_pattern, ShortcutGroup::Files, "按通配符选择", ShortcutScope::FileArea, optional),
-    (FileAction::CopyPath, copy_path, ShortcutGroup::Files, "复制绝对路径", ShortcutScope::FileArea, optional),
+    (QuickPreview, quick_preview, ShortcutGroup::Files, "文件预览 / 文件夹属性", ShortcutScope::FileArea),
+    (FileAction::InvertSelection, invert_selection, ShortcutGroup::Files, "反选", ShortcutScope::FileArea),
+    (FileAction::SelectPattern, select_pattern, ShortcutGroup::Files, "按通配符选择", ShortcutScope::FileArea),
+    (FileAction::CopyPath, copy_path, ShortcutGroup::Files, "复制绝对路径", ShortcutScope::FileArea),
     (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
-    (FileAction::Duplicate, duplicate, ShortcutGroup::Files, "创建副本", ShortcutScope::FileArea, optional),
+    (FileAction::Duplicate, duplicate, ShortcutGroup::Files, "创建副本", ShortcutScope::FileArea),
     (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
     (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
     (FileAction::Paste, paste, ShortcutGroup::Files, "粘贴", ShortcutScope::FileArea),
-    (FileAction::Undo, undo, ShortcutGroup::Files, "撤销文件操作", ShortcutScope::FileArea, optional),
+    (FileAction::Undo, undo, ShortcutGroup::Files, "撤销文件操作", ShortcutScope::FileArea),
     (FileAction::Rename, rename, ShortcutGroup::Files, "重命名", ShortcutScope::FileArea),
     (FileAction::Trash, trash, ShortcutGroup::Files, "移到回收站", ShortcutScope::FileArea),
-    (FileAction::DeletePermanently, permanent_delete, ShortcutGroup::Files, "永久删除", ShortcutScope::FileArea, optional),
+    (FileAction::DeletePermanently, permanent_delete, ShortcutGroup::Files, "永久删除", ShortcutScope::FileArea),
     (FileAction::NewFolder, new_folder, ShortcutGroup::Files, "新建文件夹", ShortcutScope::FileArea),
     (FileAction::NewDocument, new_document, ShortcutGroup::Files, "新建文档", ShortcutScope::FileArea),
-    (FileAction::Properties, properties, ShortcutGroup::Files, "属性", ShortcutScope::FileArea, optional),
+    (FileAction::Properties, properties, ShortcutGroup::Files, "属性", ShortcutScope::FileArea),
     // 视图
     (ZoomIn, zoom_in, ShortcutGroup::View, "放大文件视图", ShortcutScope::FileArea),
     (ZoomOut, zoom_out, ShortcutGroup::View, "缩小文件视图", ShortcutScope::FileArea),
@@ -315,163 +313,10 @@ shortcut_entries! {
     (TerminalCopy, terminal_copy, ShortcutGroup::Terminal, "内置终端复制", ShortcutScope::Terminal),
     (TerminalPaste, terminal_paste, ShortcutGroup::Terminal, "内置终端粘贴", ShortcutScope::Terminal),
     // 应用
+    (MoveAcross, move_across, ShortcutGroup::App, "移动到其他窗格", ShortcutScope::FileArea),
+    (CopyAcross, copy_across, ShortcutGroup::App, "复制到其他窗格", ShortcutScope::FileArea),
+    (Palette, command_palette, ShortcutGroup::App, "命令面板", ShortcutScope::FileArea),
     (OpenPreferences, open_preferences, ShortcutGroup::App, "偏好设置", ShortcutScope::FileArea),
-}
-
-/// 将旧版导航设置合并为独立绑定，保留用户明确配置的数组。
-pub(super) fn resolve_config_shortcuts(config: &mut AppConfig) {
-    let shortcuts = &mut config.shortcuts;
-    let mouse_enabled = config.actions.mouse_navigation == MouseNavigationAction::History;
-    for direction in [NavigationDirection::Back, NavigationDirection::Forward] {
-        let (bindings, default, label) = match direction {
-            NavigationDirection::Back => (&shortcuts.navigate_back, DEFAULT_NAVIGATE_BACK, "后退"),
-            NavigationDirection::Forward => (
-                &shortcuts.navigate_forward,
-                DEFAULT_NAVIGATE_FORWARD,
-                "前进",
-            ),
-        };
-        let keyboard = match bindings {
-            Some(ShortcutBindings::Multiple(_)) => continue,
-            Some(ShortcutBindings::Single(value)) => value.clone(),
-            None => available_default(shortcuts, default, label),
-        };
-        let mut values = Vec::new();
-        if !keyboard.trim().is_empty() {
-            values.push(keyboard);
-        }
-        if mouse_enabled {
-            let mouse = available_default(shortcuts, mouse_binding(direction), label);
-            if !mouse.is_empty() {
-                values.push(mouse);
-            }
-        }
-        let bindings = match direction {
-            NavigationDirection::Back => &mut shortcuts.navigate_back,
-            NavigationDirection::Forward => &mut shortcuts.navigate_forward,
-        };
-        *bindings = Some(ShortcutBindings::Multiple(values));
-    }
-    resolve_optional_shortcuts(shortcuts);
-}
-
-/// 旧配置缺少新增快捷键时，仅在默认键空闲时补上。
-fn resolve_optional_shortcuts(shortcuts: &mut ShortcutConfig) {
-    #[cfg(target_os = "linux")]
-    if shortcuts.quick_preview.is_none() {
-        // 旧版空格用于属性。迁移时保留同一动作的其他键位。
-        if let Some(properties) = &shortcuts.properties
-            && properties
-                .as_slice()
-                .iter()
-                .any(|key| key.trim().eq_ignore_ascii_case(DEFAULT_QUICK_PREVIEW))
-        {
-            let remaining: Vec<_> = properties
-                .as_slice()
-                .iter()
-                .filter(|key| !key.trim().eq_ignore_ascii_case(DEFAULT_QUICK_PREVIEW))
-                .cloned()
-                .collect();
-            shortcuts.properties =
-                (!remaining.is_empty()).then_some(ShortcutBindings::Multiple(remaining));
-        }
-        let key = available_default(shortcuts, DEFAULT_QUICK_PREVIEW, "文件预览 / 文件夹属性");
-        shortcuts.quick_preview = Some(ShortcutBindings::Multiple(
-            (!key.is_empty()).then_some(key).into_iter().collect(),
-        ));
-    }
-    if shortcuts.reopen_tab.is_none() {
-        shortcuts.reopen_tab = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_REOPEN_TAB,
-            "恢复关闭的标签页",
-        )));
-    }
-    if shortcuts.invert_selection.is_none() {
-        shortcuts.invert_selection = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_INVERT_SELECTION,
-            "反选",
-        )));
-    }
-    if shortcuts.select_pattern.is_none() {
-        shortcuts.select_pattern = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_SELECT_PATTERN,
-            "按通配符选择",
-        )));
-    }
-    if shortcuts.copy_path.is_none() {
-        shortcuts.copy_path = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_COPY_PATH,
-            "复制绝对路径",
-        )));
-    }
-    if shortcuts.focus_search.is_none() {
-        shortcuts.focus_search = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_FOCUS_SEARCH,
-            "搜索文件",
-        )));
-    }
-    #[cfg(target_os = "linux")]
-    if shortcuts.open_with.is_none() {
-        shortcuts.open_with = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_OPEN_WITH,
-            "打开方式",
-        )));
-    }
-    if shortcuts.duplicate.is_none() {
-        shortcuts.duplicate = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_DUPLICATE,
-            "创建副本",
-        )));
-    }
-    if shortcuts.undo.is_none() {
-        shortcuts.undo = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_UNDO,
-            "撤销文件操作",
-        )));
-    }
-    if shortcuts.permanent_delete.is_none() {
-        shortcuts.permanent_delete = Some(ShortcutBindings::Single(available_default(
-            shortcuts,
-            DEFAULT_PERMANENT_DELETE,
-            "永久删除",
-        )));
-    }
-    // 旧版默认写空串，新版主动清除绑定会保存为空数组。
-    if shortcuts.properties.is_none()
-        || matches!(&shortcuts.properties, Some(ShortcutBindings::Single(value)) if value.trim().is_empty())
-    {
-        let key = available_default(shortcuts, DEFAULT_PROPERTIES, "属性");
-        let bindings = if key.is_empty() {
-            Vec::new()
-        } else {
-            vec![key]
-        };
-        shortcuts.properties = Some(ShortcutBindings::Multiple(bindings));
-    }
-}
-
-fn available_default(shortcuts: &ShortcutConfig, binding: &str, label: &str) -> String {
-    let default_key = parse_binding(binding, label).ok();
-    let occupied = SHORTCUTS.iter().any(|entry| {
-        entry.scope.overlaps(ShortcutScope::FileArea)
-            && (entry.get)(shortcuts).iter().any(|value| {
-                parse_binding(value, entry.label)
-                    .is_ok_and(|key| Some(&key) == default_key.as_ref())
-            })
-    });
-    if occupied {
-        String::new()
-    } else {
-        binding.into()
-    }
 }
 
 pub(super) fn mouse_binding(direction: NavigationDirection) -> &'static str {
@@ -504,7 +349,6 @@ pub(super) fn shortcut_tooltip(label: &str, bindings: &[String]) -> String {
         .iter()
         .map(String::as_str)
         .map(str::trim)
-        .filter(|key| !key.is_empty())
         .collect::<Vec<_>>()
         .join(" / ");
     if keys.is_empty() {
@@ -526,8 +370,6 @@ pub(super) fn mouse_history_direction(
     .into_iter()
     .find_map(|(bindings, direction)| {
         bindings
-            .as_ref()?
-            .as_slice()
             .iter()
             .any(|value| mouse_button(value) == Some(button))
             .then_some(direction)
@@ -547,7 +389,7 @@ fn parse_binding(value: &str, label: &str) -> Result<BindingInput, String> {
     )
 }
 
-/// 校验整份快捷键配置：逐条解析非空按键，并检查生效范围相交的重复。
+/// 校验整份快捷键配置：逐条解析按键，并检查生效范围相交的重复。
 pub(super) fn validate(shortcuts: &ShortcutConfig) -> Result<(), String> {
     let mut parsed = vec![(
         ShortcutScope::FileArea,
@@ -555,10 +397,7 @@ pub(super) fn validate(shortcuts: &ShortcutConfig) -> Result<(), String> {
         CANCEL_CLIPBOARD_LABEL,
     )];
     for entry in SHORTCUTS {
-        for value in (entry.get)(shortcuts)
-            .iter()
-            .filter(|value| !value.trim().is_empty())
-        {
+        for value in (entry.get)(shortcuts) {
             let key = parse_binding(value, entry.label)?;
             if matches!(key, BindingInput::Mouse(_)) && entry.group != ShortcutGroup::Navigation {
                 return Err(format!("“{}”不支持鼠标侧键", entry.label));
@@ -598,7 +437,7 @@ pub(super) fn bind_all(shortcuts: &ShortcutConfig, cx: &mut App) -> Result<(), S
 /// 解除一份快捷键配置对应的绑定。重新绑定前先移除旧按键，
 /// 否则同一动作会同时挂着新旧两个键。
 pub(super) fn unbind_all(shortcuts: &ShortcutConfig, cx: &mut App) {
-    // 旧配置在加载或保存时已通过校验，这里的解析失败静默跳过即可。
+    // 配置在加载或保存时已通过校验，这里的解析失败静默跳过即可。
     let app = &*cx;
     let unbind = SHORTCUTS
         .iter()
@@ -620,7 +459,7 @@ fn load_binding(
     scope: ShortcutScope,
     cx: &App,
 ) -> Option<KeyBinding> {
-    if value.trim().is_empty() || mouse_button(value).is_some() {
+    if mouse_button(value).is_some() {
         return None;
     }
     let context = KeyBindingContextPredicate::parse(scope.context()).ok()?;
@@ -640,7 +479,7 @@ pub(super) fn shortcut_os() -> OperatingSystem {
 }
 
 /// 解析单个快捷键。拒绝多键序列与裸字符键（会干扰文本输入），
-/// 允许无修饰的功能键（F2、Delete 等）。空串由调用方过滤。
+/// 允许无修饰的功能键（F2、Delete 等）。
 pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, String> {
     let value = value.trim();
     let key = Keystroke::parse_with_os(value, shortcut_os())
@@ -662,83 +501,28 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{ShortcutConfig, parse_shortcut, resolve_optional_shortcuts, validate};
+    use super::{ShortcutConfig, parse_shortcut, validate};
     #[test]
-    fn new_commands_respect_occupied_shortcuts() {
-        let mut config = ShortcutConfig {
-            new_tab: "ctrl-shift-t".into(),
-            copy: "ctrl-alt-c".into(),
-            select_all: "ctrl-i".into(),
-            focus_search: Some("ctrl-g".into()),
-            reopen_tab: None,
-            copy_path: None,
-            invert_selection: None,
-            select_pattern: None,
-            ..Default::default()
-        };
-        resolve_optional_shortcuts(&mut config);
-        validate(&config).unwrap();
-        for binding in [
-            config.reopen_tab,
-            config.copy_path,
-            config.invert_selection,
-            config.select_pattern,
-        ] {
-            assert_eq!(binding, Some("".into()));
-        }
+    fn favorite_ids_are_unique_and_independent_of_labels() {
+        let ids = super::SHORTCUTS
+            .iter()
+            .map(|s| s.id)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(ids.len(), super::SHORTCUTS.len());
+        assert!(ids.contains("copy") && ids.contains("new_tab"));
     }
-
     #[test]
-    fn history_defaults_keep_mouse_when_a_keyboard_default_is_occupied() {
-        use super::{
-            AppConfig, DEFAULT_NAVIGATE_BACK, DEFAULT_NAVIGATE_FORWARD, MOUSE_BACK, MOUSE_FORWARD,
-            ShortcutBindings, resolve_config_shortcuts,
-        };
-
-        let mut config = AppConfig {
-            shortcuts: ShortcutConfig {
-                navigate_back: None,
-                navigate_forward: None,
-                rename: DEFAULT_NAVIGATE_BACK.into(),
-                ..ShortcutConfig::default()
-            },
-            ..AppConfig::default()
-        };
-        resolve_config_shortcuts(&mut config);
-        assert_eq!(
-            config.shortcuts.navigate_back.unwrap().as_slice(),
-            [MOUSE_BACK]
-        );
-        assert_eq!(
-            config.shortcuts.navigate_forward.unwrap().as_slice(),
-            [DEFAULT_NAVIGATE_FORWARD, MOUSE_FORWARD]
-        );
-
-        config.shortcuts.navigate_back = Some(ShortcutBindings::Multiple(Vec::new()));
-        config.shortcuts.navigate_forward = Some(ShortcutBindings::Single("alt-f3".into()));
-        resolve_config_shortcuts(&mut config);
-        assert!(validate(&config.shortcuts).is_ok());
-        let unbound: &[String] = &[];
-        assert_eq!(config.shortcuts.navigate_back.unwrap().as_slice(), unbound);
-        assert_eq!(
-            config.shortcuts.navigate_forward.unwrap().as_slice(),
-            ["alt-f3", MOUSE_FORWARD]
-        );
+    fn default_shortcuts_are_valid() {
+        validate(&ShortcutConfig::default()).unwrap();
     }
-
     #[test]
     fn mouse_history_bindings_can_be_removed_or_reassigned_and_reject_conflicts() {
-        use super::{
-            AppConfig, MOUSE_BACK, MouseNavigationAction, NavigationDirection, ShortcutBindings,
-            mouse_history_direction, resolve_config_shortcuts,
+        use super::{MOUSE_BACK, NavigationDirection, mouse_history_direction};
+        let shortcuts = &mut ShortcutConfig {
+            navigate_back: vec!["alt-f3".into()],
+            navigate_forward: vec![],
+            ..ShortcutConfig::default()
         };
-
-        let mut config = AppConfig::default();
-        config.actions.mouse_navigation = MouseNavigationAction::None;
-        config.shortcuts.navigate_back = Some(ShortcutBindings::Single("alt-f3".into()));
-        config.shortcuts.navigate_forward = None;
-        resolve_config_shortcuts(&mut config);
-        let shortcuts = &mut config.shortcuts;
         assert_eq!(
             mouse_history_direction(shortcuts, NavigationDirection::Back),
             None
@@ -749,213 +533,47 @@ mod tests {
         );
         assert!(validate(shortcuts).is_ok());
 
-        shortcuts.navigate_forward = Some(ShortcutBindings::Multiple(vec![
-            "alt-f4".into(),
-            MOUSE_BACK.into(),
-        ]));
+        shortcuts.navigate_forward = vec!["alt-f4".into(), MOUSE_BACK.into()];
         assert_eq!(
             mouse_history_direction(shortcuts, NavigationDirection::Back),
             Some(NavigationDirection::Forward)
         );
         assert!(validate(shortcuts).is_ok());
-        shortcuts.navigate_back = Some(ShortcutBindings::Multiple(vec![MOUSE_BACK.into()]));
+        shortcuts.navigate_back = vec![MOUSE_BACK.into()];
         assert!(validate(shortcuts).is_err());
     }
 
     #[test]
-    fn old_configs_get_permanent_delete_on_ctrl_delete_when_available() {
-        use super::{FileAction, SHORTCUTS, ShortcutScope};
-        use gpui_kit::Action as _;
-
-        let entry = SHORTCUTS
-            .iter()
-            .find(|entry| (entry.action)().name() == FileAction::DeletePermanently.name())
-            .unwrap();
-        let mut shortcuts = ShortcutConfig {
-            permanent_delete: None,
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!((entry.get)(&shortcuts), ["ctrl-delete"]);
-        assert_eq!(entry.scope, ShortcutScope::FileArea);
-        assert!(validate(&shortcuts).is_ok());
-
-        let mut occupied = ShortcutConfig {
-            permanent_delete: None,
-            rename: "ctrl-delete".into(),
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut occupied);
-        let unbound: &[String] = &[];
-        assert_eq!((entry.get)(&occupied), unbound);
-        assert!(validate(&occupied).is_ok());
-    }
-
-    #[test]
-    fn duplicate_respects_legacy_shortcuts() {
-        let mut shortcuts = ShortcutConfig {
-            duplicate: None,
-            rename: "ctrl-d".into(),
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.duplicate, Some("".into()));
-        assert!(validate(&shortcuts).is_ok());
-        shortcuts.rename = "f2".into();
-        shortcuts.duplicate = None;
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.duplicate, Some("ctrl-d".into()));
-    }
-
-    #[test]
-    fn undo_default_preserves_existing_and_explicitly_cleared_bindings() {
-        let mut shortcuts = ShortcutConfig {
-            rename: "ctrl-z".into(),
-            undo: None,
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.undo, Some("".into()));
-        assert!(validate(&shortcuts).is_ok());
-
-        shortcuts.rename = "f2".into();
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.undo, Some("".into()));
-
-        shortcuts.undo = None;
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.undo, Some("ctrl-z".into()));
-        assert!(validate(&shortcuts).is_ok());
-    }
-
-    #[test]
-    fn missing_search_shortcut_respects_existing_bindings_and_explicit_unbind() {
-        let mut occupied = ShortcutConfig {
-            focus_search: None,
-            rename: "  CTRL-f  ".into(),
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut occupied);
-        assert_eq!(occupied.focus_search, Some("".into()));
-        assert_eq!(occupied.rename.as_slice(), ["  CTRL-f  "]);
-        assert!(validate(&occupied).is_ok());
-
-        let mut free = ShortcutConfig {
-            focus_search: None,
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut free);
-        assert_eq!(free.focus_search, Some("ctrl-f".into()));
-
-        free.focus_search = Some("".into());
-        resolve_optional_shortcuts(&mut free);
-        assert_eq!(free.focus_search, Some("".into()));
-    }
-
-    #[test]
-    fn default_shortcuts_are_valid() {
-        validate(&ShortcutConfig::default()).expect("默认键位必须能整体通过校验");
-    }
-
-    #[test]
-    fn properties_default_respects_existing_bindings() {
-        use super::{DEFAULT_PROPERTIES, ShortcutBindings};
-
-        for properties in [None, Some("".into())] {
-            let mut shortcuts = ShortcutConfig {
-                properties,
-                ..ShortcutConfig::default()
-            };
-            resolve_optional_shortcuts(&mut shortcuts);
+    fn palette_arrows_override_input_only_inside_the_palette() {
+        use super::{NextCommand, PreviousCommand, SelectFileDown, SelectFileUp, palette_keys};
+        use gpui_kit::{Action as _, KeyBinding, KeyContext, Keymap};
+        let mut keys = Keymap::new(vec![
+            KeyBinding::new("up", SelectFileUp, Some("Input")),
+            KeyBinding::new("down", SelectFileDown, Some("Input")),
+        ]);
+        keys.add_bindings(palette_keys());
+        let inside =
+            ["FileManager", "CommandPalette", "Input"].map(|s| KeyContext::parse(s).unwrap());
+        let outside = ["FileManager", "Input"].map(|s| KeyContext::parse(s).unwrap());
+        for (key, action, normal) in [
+            ("up", PreviousCommand.name(), SelectFileUp.name()),
+            ("down", NextCommand.name(), SelectFileDown.name()),
+        ] {
+            let input = [parse_shortcut(key, "测试").unwrap()];
             assert_eq!(
-                shortcuts.properties.unwrap().as_slice(),
-                [DEFAULT_PROPERTIES]
+                keys.bindings_for_input(&input, &inside).0[0]
+                    .action()
+                    .name(),
+                action
+            );
+            assert_eq!(
+                keys.bindings_for_input(&input, &outside).0[0]
+                    .action()
+                    .name(),
+                normal
             );
         }
-
-        let mut occupied = ShortcutConfig {
-            properties: None,
-            rename: DEFAULT_PROPERTIES.into(),
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut occupied);
-        assert_eq!(
-            occupied.properties,
-            Some(ShortcutBindings::Multiple(Vec::new()))
-        );
-        assert!(validate(&occupied).is_ok());
-        occupied.rename = "f2".into();
-        resolve_optional_shortcuts(&mut occupied);
-        assert_eq!(
-            occupied.properties,
-            Some(ShortcutBindings::Multiple(Vec::new()))
-        );
-
-        occupied.properties = Some("f4".into());
-        resolve_optional_shortcuts(&mut occupied);
-        assert_eq!(occupied.properties.unwrap().as_slice(), ["f4"]);
     }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn preview_migration_moves_space_from_properties_once() {
-        use super::ShortcutBindings;
-
-        let mut shortcuts = ShortcutConfig {
-            quick_preview: None,
-            properties: Some("space".into()),
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(
-            shortcuts.quick_preview,
-            Some(ShortcutBindings::Multiple(vec!["space".into()]))
-        );
-        assert_eq!(
-            shortcuts.properties,
-            Some(ShortcutBindings::Multiple(vec!["alt-enter".into()]))
-        );
-        assert!(validate(&shortcuts).is_ok());
-
-        shortcuts.quick_preview = None;
-        shortcuts.properties = Some(ShortcutBindings::Multiple(vec![
-            "space".into(),
-            "ctrl-i".into(),
-        ]));
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(
-            shortcuts.properties,
-            Some(ShortcutBindings::Multiple(vec!["ctrl-i".into()]))
-        );
-
-        shortcuts.quick_preview = Some(ShortcutBindings::Multiple(Vec::new()));
-        shortcuts.properties = Some("space".into());
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.properties, Some("space".into()));
-        assert!(validate(&shortcuts).is_ok());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn missing_open_with_shortcut_respects_existing_bindings_and_explicit_unbind() {
-        let mut shortcuts = ShortcutConfig {
-            open_with: None,
-            ..ShortcutConfig::default()
-        };
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.open_with, Some("ctrl-enter".into()));
-
-        shortcuts.open_with = None;
-        shortcuts.rename = "ctrl-enter".into();
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.open_with, Some("".into()));
-        assert!(validate(&shortcuts).is_ok());
-
-        shortcuts.rename = "f2".into();
-        resolve_optional_shortcuts(&mut shortcuts);
-        assert_eq!(shortcuts.open_with, Some("".into()));
-    }
-
     #[test]
     fn pattern_buttons_capture_activation_only_when_focused() {
         use super::{ActivatePatternButton, OpenSelectedEntry, pattern_keys};
@@ -1100,11 +718,11 @@ mod tests {
         );
 
         let mut config = ShortcutConfig {
-            terminal_copy: "escape".into(),
+            terminal_copy: vec!["escape".into()],
             ..ShortcutConfig::default()
         };
         assert!(validate(&config).is_ok());
-        config.trash = "escape".into();
+        config.trash = vec!["escape".into()];
         assert_eq!(
             validate(&config).unwrap_err(),
             "“取消剪切或复制”和“移到回收站”不能使用相同的快捷键"
@@ -1112,12 +730,20 @@ mod tests {
     }
 
     #[test]
+    fn only_empty_lists_unbind_actions() {
+        let mut config = ShortcutConfig {
+            copy: Vec::new(),
+            ..ShortcutConfig::default()
+        };
+        assert!(validate(&config).is_ok());
+        config.copy.push("  ".into());
+        assert!(validate(&config).is_err());
+    }
+    #[test]
     fn surrounding_whitespace_does_not_hide_conflicts() {
-        use super::ShortcutBindings;
-
         let config = ShortcutConfig {
-            copy: ShortcutBindings::Multiple(vec!["ctrl-c".into(), "ctrl-shift-c".into()]),
-            trash: "  ctrl-shift-c  ".into(),
+            copy: vec!["ctrl-c".into(), "ctrl-shift-c".into()],
+            trash: vec!["  ctrl-shift-c  ".into()],
             ..ShortcutConfig::default()
         };
         assert_eq!(

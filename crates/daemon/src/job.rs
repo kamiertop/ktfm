@@ -126,6 +126,15 @@ fn delete_local_item(path: PathBuf, expected: Option<FileIdentity>) -> ItemResul
 
 /// 可交给后台工作线程执行的文件操作。
 pub enum FileJob {
+    LocalEdit {
+        path: PathBuf,
+        edit: files::LocalEdit,
+    },
+    Fill {
+        sources: Arc<[(PathBuf, FileIdentity)]>,
+        directory: PathBuf,
+        destination: FileIdentity,
+    },
     Create {
         path: PathBuf,
         kind: CreateKind,
@@ -168,6 +177,7 @@ pub enum FileJob {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// 供界面显示进度和处理完成结果的任务类别。
 pub enum JobKind {
+    LocalEdit,
     Create,
     Rename,
     Transfer { mode: TransferMode },
@@ -242,6 +252,10 @@ impl FileJob {
     #[must_use]
     pub fn kind(&self) -> JobKind {
         match self {
+            Self::LocalEdit { .. } => JobKind::LocalEdit,
+            Self::Fill { .. } => JobKind::Transfer {
+                mode: TransferMode::Copy,
+            },
             Self::Create { .. } => JobKind::Create,
             Self::Rename { .. } | Self::BatchRename(_) => JobKind::Rename,
             Self::Transfer { mode, .. } => JobKind::Transfer { mode: *mode },
@@ -279,6 +293,63 @@ impl FileJob {
         .then(|| TRASH_JOBS.lock().unwrap_or_else(PoisonError::into_inner));
         let mut undo = Vec::new();
         let items = match self {
+            Self::LocalEdit { path, edit } => {
+                let target = edit.target(&path);
+                let result = edit.apply(&path);
+                vec![ItemResult {
+                    source: Some(path),
+                    target: Some(target),
+                    result,
+                }]
+            }
+            Self::Fill {
+                sources,
+                directory,
+                destination,
+            } => {
+                #[cfg(target_os = "linux")]
+                if let Err(error) =
+                    control.estimating(|| check_fill_space(&sources, &directory, control))
+                {
+                    return JobResult {
+                        kind,
+                        undo,
+                        items: vec![ItemResult {
+                            source: None,
+                            target: Some(directory),
+                            result: Err(error),
+                        }],
+                    };
+                }
+                transfer_items(&sources, control, |(source, identity), progress| {
+                    let mut fingerprint = None;
+                    let result = files::transfer_with_progress(
+                        source,
+                        &directory,
+                        source.file_name().unwrap_or_default(),
+                        TransferAction::Fill(*identity, destination),
+                        progress,
+                        |staged| {
+                            fingerprint = undo::fingerprint_with_cancel(staged, true, || {
+                                control.is_cancelled()
+                            })
+                            .ok();
+                        },
+                    );
+                    let mut target = None;
+                    let result = result.map(|published| {
+                        if let Some(path) = &published {
+                            undo.extend(UndoStep::copy(path, fingerprint));
+                        }
+                        target = published;
+                    });
+                    ItemResult {
+                        source: Some(source.clone()),
+                        target,
+                        result,
+                    }
+                })
+            }
             Self::Create { path, kind } => vec![ItemResult {
                 result: files::create(&path, kind),
                 source: None,
@@ -458,6 +529,34 @@ impl FileJob {
     }
 }
 
+// 补齐只估算预览中的普通文件，避免同名目录替换后触发递归扫描。
+#[cfg(target_os = "linux")]
+fn check_fill_space(
+    sources: &[(PathBuf, FileIdentity)],
+    directory: &Path,
+    control: &archive::JobControl,
+) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut required = 0_u64;
+    for (path, expected) in sources {
+        if control.is_cancelled() {
+            return Ok(());
+        }
+        if let Ok(meta) = path.symlink_metadata()
+            && meta.is_file()
+            && FileIdentity::from_metadata(&meta)? == *expected
+            && let Some(name) = path.file_name()
+            && directory
+                .join(name)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            required = required.saturating_add(meta.blocks().saturating_mul(512));
+        }
+    }
+    vfs::check_space(directory, required)
+}
+
 fn transfer_items<T>(
     sources: &[T],
     control: &archive::JobControl,
@@ -597,6 +696,48 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn fill_rechecks_sources_and_destination_and_never_overwrites() -> io::Result<()> {
+        use std::fs;
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("out");
+        fs::create_dir(&directory)?;
+        let destination = FileIdentity::read(&directory)?;
+        let mut sources = Vec::new();
+        for name in ["changed", "already", "ok"] {
+            let path = root.path().join(name);
+            fs::write(&path, "source")?;
+            let id = FileIdentity::read(&path)?;
+            sources.push((path, id));
+        }
+        let job = || FileJob::Fill {
+            sources: sources.clone().into(),
+            directory: directory.clone(),
+            destination,
+        };
+        fs::remove_file(&sources[0].0)?;
+        fs::create_dir(&sources[0].0)?;
+        fs::write(sources[0].0.join("child"), "child")?;
+        fs::write(directory.join("already"), "existing")?;
+        let outcome = job().run();
+        assert_eq!(outcome.items.len(), 3);
+        assert!(outcome.items[0].result.is_err());
+        assert_eq!(
+            outcome.items[1].result.as_ref().unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(outcome.changed_items().count(), 1);
+        assert_eq!(outcome.undo.len(), 1);
+        assert!(!directory.join("changed").exists());
+        assert_eq!(fs::read_to_string(directory.join("already"))?, "existing");
+        assert_eq!(fs::read_to_string(directory.join("ok"))?, "source");
+        fs::rename(&directory, root.path().join("old"))?;
+        fs::create_dir(&directory)?;
+        let replaced = job().run();
+        assert!(replaced.items.iter().all(|i| i.result.is_err()));
+        assert_eq!(fs::read_dir(directory)?.count(), 0);
+        Ok(())
+    }
     #[test]
     fn cancelling_a_move_stops_before_the_next_item_and_records_completed_items() {
         let control = archive::JobControl::default();

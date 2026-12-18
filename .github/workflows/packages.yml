@@ -1,0 +1,63 @@
+name: Linux packages
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            native: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            native: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查版本标签
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/gui/Cargo.toml","rb"))["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: 安装构建和校验工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libarchive-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev libfontconfig1-dev libssl-dev libclang-dev pkg-config desktop-file-utils rpm rpm2cpio cpio zstd
+          GOBIN="$PWD/target/tools" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.4
+      - name: 构建安装包
+        run: bash build/package.sh
+      - name: 校验安装包
+        shell: bash
+        run: |
+          cd target/packages/*/${{ matrix.arch }}
+          sha256sum -c SHA256SUMS
+          rpm -K --nosignature *.rpm
+          test "$(rpm -qp --queryformat '%{ARCH}' *.rpm)" = "${{ matrix.native }}"
+          test "$(dpkg-deb -f *.deb Architecture)" = "${{ matrix.arch }}"
+          dpkg-deb -x *.deb deb
+          mkdir rpm arch
+          rpm2cpio *.rpm | (cd rpm && cpio -id)
+          tar -xf *.pkg.tar.zst -C arch
+          grep -Fx 'pkgname = ktfm' arch/.PKGINFO
+          grep -Fx 'arch = ${{ matrix.native }}' arch/.PKGINFO
+          for package in rpm deb arch; do
+            test -x "$package/usr/bin/ktfm"
+            test ! -e "$package/etc"
+            cmp "$GITHUB_WORKSPACE/build/ktfm.svg" "$package/usr/share/icons/hicolor/scalable/apps/io.github.kamiertop.ktfm.svg"
+            cmp deb/usr/bin/ktfm "$package/usr/bin/ktfm"
+            cmp "$GITHUB_WORKSPACE/build/ktfm.desktop" "$package/usr/share/applications/io.github.kamiertop.ktfm.desktop"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ktfm-linux-${{ matrix.arch }}
+          path: target/packages/*/${{ matrix.arch }}/*
+          if-no-files-found: error
+          compression-level: 0

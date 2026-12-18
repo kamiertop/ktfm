@@ -40,7 +40,7 @@ mod tests {
     use crate::config::AppConfig;
 
     #[test]
-    fn old_configs_get_default_fonts_and_size_is_normalized() -> Result<(), toml::de::Error> {
+    fn missing_fonts_use_defaults_and_size_is_normalized() -> Result<(), toml::de::Error> {
         let config: AppConfig = toml::from_str("[general]\ntheme = 'dark'")?;
         assert_eq!(config.fonts, FontConfig::default());
         assert_eq!(config.fonts.resolved_text_size(), DEFAULT_TEXT_SIZE);

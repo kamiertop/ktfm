@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=ktfm
+GenericName=File Manager
+GenericName[zh_CN]=文件管理器
+Comment=Browse files in tabs and split panes
+Comment[zh_CN]=使用多标签页和分栏浏览文件
+Exec=ktfm %F
+MimeType=inode/directory;
+Icon=io.github.kamiertop.ktfm
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=files;folders;directories;
+Keywords[zh_CN]=文件;文件夹;目录;
+StartupWMClass=io.github.kamiertop.ktfm

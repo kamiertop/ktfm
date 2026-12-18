@@ -9,6 +9,8 @@ use std::time::Duration;
 use archive::{ArchivePasswordError, ExtractOptions, JobControl};
 use daemon::files::TransferMode;
 use daemon::job::{CopyConflict, CopyResponse, FileJob, JobKind, JobResult, UndoStep};
+#[cfg(target_os = "linux")]
+use gpui_kit::AppContext;
 use gpui_kit::{Context, EntityId, FocusHandle, Global, Task, Window};
 use settings::config::tab::Location;
 use uuid::Uuid;
@@ -61,6 +63,7 @@ pub(in crate::app) struct RunningFileJob {
     pub(in crate::app) kind: JobKind,
     pub(in crate::app) pane_id: Uuid,
     pub(in crate::app) control: Arc<JobControl>,
+    pub(in crate::app) started: std::time::Instant,
     pub(in crate::app) show_progress: bool,
     pub(in crate::app) copy_conflict: Option<PendingCopyConflict>,
 }
@@ -204,12 +207,15 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let kind = job.kind();
-        if cx.global::<FileJobs>().undo_running {
+        if !can_submit(
+            kind,
+            self.has_regular_file_job(),
+            cx.global::<FileJobs>().undo_running,
+        ) {
             if pasted {
                 cx.global_mut::<FileClipboard>().pasting = false;
             }
-            self.pane_mut().browser.action_error = Some("请等待撤销操作完成".into());
-            cx.notify();
+            self.show_file_operation_notice("请等待当前文件任务完成".into(), true, cx);
             return;
         }
         let origin = JobOrigin::capture(self, &job);
@@ -221,12 +227,14 @@ impl App {
         jobs.next_id += 1;
 
         let control = Arc::new(JobControl::default());
+        let started = std::time::Instant::now();
         self.file_jobs.push(RunningFileJob {
             id: job_id,
             kind,
             pane_id: origin.pane,
             name,
             control: control.clone(),
+            started,
             show_progress: false,
             copy_conflict: None,
         });
@@ -240,6 +248,22 @@ impl App {
         cx.spawn_in(window, async move |this, cx| {
             let (mut outcome, trash) =
                 worker::run_job(job, job_id, control.clone(), &this, cx).await;
+            #[cfg(target_os = "linux")]
+            if started.elapsed().as_secs() >= 10 {
+                let status = if stopped_early(kind, &control) {
+                    "任务取消"
+                } else if outcome.items.iter().any(|i| i.result.is_err()) {
+                    "任务存在失败项"
+                } else {
+                    "任务已结束"
+                };
+                cx.background_spawn(async move {
+                    let _ = std::process::Command::new("notify-send")
+                        .args(["-a", "ktfm", "ktfm", status])
+                        .status();
+                })
+                .detach();
+            }
             // 窗口关闭后仍需结算任务并释放应用内剪贴板。
             app_context.update(|cx| {
                 let jobs = cx.global_mut::<FileJobs>();
@@ -312,7 +336,14 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let kind = outcome.kind;
-        if let Some(message) = completion_notice(outcome, trash, cancelled) {
+        let summary = completion_notice(outcome, trash, cancelled);
+        self.record_result(
+            outcome,
+            cancelled,
+            summary.as_deref(),
+            origin.copy_directory.as_deref(),
+        );
+        if let Some(message) = summary {
             self.show_file_operation_notice(message, false, cx);
         }
         if cancelled && kind.is_archive() {
@@ -453,6 +484,11 @@ impl App {
     }
 }
 
+// 所有提交入口共用窗口内的互斥规则，撤销期间禁止新增任务。
+fn can_submit(kind: JobKind, regular_running: bool, undo_running: bool) -> bool {
+    !undo_running && (!regular_running || kind.is_archive())
+}
+
 fn stopped_early(kind: JobKind, control: &JobControl) -> bool {
     // 归档读完数据后仍可能取消发布；逐项任务则在提交后才计入完成数。
     control.is_cancelled()
@@ -492,6 +528,7 @@ fn completion_message(kind: JobKind, count: usize, permanently_deleted: usize) -
         return None;
     }
     Some(match kind {
+        JobKind::LocalEdit => "文件操作完成".into(),
         JobKind::Create => "已新建项目".into(),
         JobKind::Rename => "已重命名".into(),
         JobKind::Transfer {
@@ -592,6 +629,25 @@ mod tests {
         assert!(completion_notice(&outcome, TrashSummary::default(), false).is_none());
     }
 
+    #[test]
+    fn ordinary_jobs_cannot_overlap_and_undo_blocks_archives() {
+        for kind in [
+            JobKind::LocalEdit,
+            JobKind::Transfer {
+                mode: TransferMode::Copy,
+            },
+            JobKind::Transfer {
+                mode: TransferMode::Move,
+            },
+            JobKind::Undo,
+        ] {
+            assert!(super::can_submit(kind, false, false));
+            assert!(!super::can_submit(kind, true, false));
+            assert!(!super::can_submit(kind, false, true));
+        }
+        assert!(super::can_submit(JobKind::Compress, true, false));
+        assert!(!super::can_submit(JobKind::Compress, false, true));
+    }
     #[test]
     fn late_cancel_does_not_discard_a_completed_item_or_claim_the_trash_is_empty() {
         let control = JobControl::default();

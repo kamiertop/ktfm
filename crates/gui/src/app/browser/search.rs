@@ -603,6 +603,7 @@ mod tests {
     fn confirmed_search_hits_replace_cached_entries_without_duplicates() {
         let entry = |path: &str, size| Entry {
             origin: vfs::EntryOrigin::Local,
+            identity: None,
             path: path.into(),
             name: Path::new(path).file_name().unwrap().into(),
             kind: EntryKind::File,

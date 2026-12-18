@@ -1,0 +1,70 @@
+name: ktfm
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+section: utils
+priority: optional
+maintainer: kamiertop <kamiertop@users.noreply.github.com>
+homepage: https://github.com/kamiertop/ktfm
+description: Graphical file manager with tabs, split panes and an integrated terminal
+license: LicenseRef-Unknown
+contents:
+  - src: ktfm
+    dst: /usr/bin/ktfm
+    file_info:
+      mode: 0755
+  - src: ktfm.desktop
+    dst: /usr/share/applications/io.github.kamiertop.ktfm.desktop
+    file_info:
+      mode: 0644
+  - src: ktfm.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.kamiertop.ktfm.svg
+    file_info:
+      mode: 0644
+archlinux:
+  packager: kamiertop <kamiertop@users.noreply.github.com>
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC_MIN})
+      - libgcc-s1
+      - libglib2.0-0t64 | libglib2.0-0
+      - libglib2.0-bin
+      - libarchive13t64 | libarchive13
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libxcb1
+      - libwayland-client0
+      - libvulkan1
+      - util-linux
+      - xdg-utils
+      - curl
+  rpm:
+    depends:
+      - glibc >= ${GLIBC_MIN}
+      - libgcc
+      - glib2
+      - libarchive
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libxcb
+      - libwayland-client
+      - vulkan-loader
+      - util-linux
+      - xdg-utils
+      - curl
+  archlinux:
+    depends:
+      - glibc>=${GLIBC_MIN}
+      - gcc-libs
+      - glib2
+      - libarchive
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libxcb
+      - wayland
+      - vulkan-icd-loader
+      - util-linux
+      - xdg-utils
+      - curl

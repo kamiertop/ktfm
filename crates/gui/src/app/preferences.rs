@@ -21,7 +21,7 @@ use settings::config::action::{
 };
 use settings::config::context_menu::ContextMenuConfig;
 use settings::config::font::FontConfig;
-use settings::config::general::{StartupBehavior, ThemePreference};
+use settings::config::general::{GeneralConfig, ThemePreference};
 use settings::config::scripts::CustomAction;
 use settings::config::shortcuts::ShortcutConfig;
 use settings::config::terminal::TerminalConfig;
@@ -36,10 +36,13 @@ use super::{App, window_resize};
 use crate::components::{popup_surface, preferences_title_bar};
 use crate::style::{APP_ID, WINDOW_RADIUS, apply_fonts, apply_theme, preferences_palette};
 
+#[cfg(target_os = "linux")]
+use super::view::desktop::{self, Desktop};
 mod appearance;
 #[cfg(target_os = "linux")]
 mod cache;
 mod context_menu;
+mod general;
 mod scripts;
 mod shortcuts;
 mod startup;
@@ -57,6 +60,7 @@ const SAVE_ERROR_DURATION: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    General,
     Appearance,
     View,
     Behavior,
@@ -71,6 +75,7 @@ enum Page {
 
 impl Page {
     const ALL: &[Self] = &[
+        Self::General,
         Self::Appearance,
         Self::View,
         Self::Behavior,
@@ -85,6 +90,7 @@ impl Page {
 
     fn appearance(self) -> (&'static str, IconName) {
         match self {
+            Self::General => ("通用", IconName::Settings),
             Self::Appearance => ("外观", IconName::Sun),
             Self::View => ("文件视图", IconName::LayoutGrid),
             Self::Behavior => ("操作行为", IconName::Mouse),
@@ -101,8 +107,7 @@ impl Page {
 
 #[derive(Clone, PartialEq)]
 struct PreferenceValues {
-    theme: ThemePreference,
-    startup_behavior: StartupBehavior,
+    general: GeneralConfig,
     fonts: FontConfig,
     shortcuts: ShortcutConfig,
     context_menus: ContextMenuConfig,
@@ -119,8 +124,7 @@ struct PreferenceValues {
 impl From<&AppConfig> for PreferenceValues {
     fn from(config: &AppConfig) -> Self {
         Self {
-            theme: config.general.theme,
-            startup_behavior: config.general.startup_behavior.clone(),
+            general: config.general.clone(),
             fonts: config.fonts.clone(),
             shortcuts: config.shortcuts.clone(),
             context_menus: config.context_menus.clone(),
@@ -145,11 +149,17 @@ impl PreferenceValues {
     // 草稿与基线都是从同一份配置读出的精确值，这里就是按位比较判断字段是否改过。
     #[allow(clippy::float_cmp)]
     fn merge_into(self, baseline: Self, config: &mut AppConfig) {
-        if self.startup_behavior != baseline.startup_behavior {
-            config.general.startup_behavior = self.startup_behavior;
+        if self.general.check_updates != baseline.general.check_updates {
+            config.general.check_updates = self.general.check_updates;
         }
-        if self.theme != baseline.theme {
-            config.general.theme = self.theme;
+        if self.general.file_manager_service != baseline.general.file_manager_service {
+            config.general.file_manager_service = self.general.file_manager_service;
+        }
+        if self.general.startup_behavior != baseline.general.startup_behavior {
+            config.general.startup_behavior = self.general.startup_behavior;
+        }
+        if self.general.theme != baseline.general.theme {
+            config.general.theme = self.general.theme;
         }
         if self.fonts.interface != baseline.fonts.interface {
             config.fonts.interface = self.fonts.interface;
@@ -253,6 +263,8 @@ pub(super) struct Preferences {
     terminal_background: Entity<InputState>,
     #[cfg(target_os = "linux")]
     cache_status: CacheStatus,
+    #[cfg(target_os = "linux")]
+    handler: general::Handler,
     error: Option<String>,
     save_error: Option<String>,
     save_error_timeout: Option<Task<()>>,
@@ -299,11 +311,11 @@ impl App {
             cx.new(|cx| {
                 cx.observe_global::<ActivePreferences>(|this: &mut Preferences, cx| {
                     let theme = cx.global::<ActivePreferences>().0.general.theme;
-                    if this.baseline.theme != theme {
-                        if this.draft.theme == this.baseline.theme {
-                            this.draft.theme = theme;
+                    if this.baseline.general.theme != theme {
+                        if this.draft.general.theme == this.baseline.general.theme {
+                            this.draft.general.theme = theme;
                         }
-                        this.baseline.theme = theme;
+                        this.baseline.general.theme = theme;
                         cx.notify();
                     }
                 })
@@ -368,6 +380,8 @@ impl App {
                 .detach();
 
                 Preferences::load_font_choices(cx);
+                #[cfg(target_os = "linux")]
+                cx.observe_global::<Desktop>(|_, cx| cx.notify()).detach();
                 Preferences {
                     font_controls: appearance::FontControls::new(&baseline.fonts, window, cx),
                     owner: owner.downgrade(),
@@ -375,7 +389,9 @@ impl App {
                     baseline,
                     saving: false,
                     focus,
-                    page: Page::Appearance,
+                    page: Page::General,
+                    #[cfg(target_os = "linux")]
+                    handler: Preferences::query_handler(false, cx),
                     menu_scope: MenuScope::default(),
                     script_editor: None,
                     shortcut_search,
@@ -453,6 +469,16 @@ fn install_preferences(config: AppConfig, cx: &mut gpui_kit::App) -> Result<(), 
     }
     if config.fonts != cx.global::<ActivePreferences>().0.fonts {
         apply_fonts(&config.fonts, cx);
+    }
+    #[cfg(target_os = "linux")]
+    if config.general.file_manager_service
+        != cx
+            .global::<ActivePreferences>()
+            .0
+            .general
+            .file_manager_service
+    {
+        desktop::listen(config.general.file_manager_service, cx);
     }
     cx.set_global(ActivePreferences(config));
     Ok(())
@@ -536,7 +562,6 @@ impl Preferences {
                     }
                 }
                 AppConfig::update_file(|config| {
-                    super::keymap::resolve_config_shortcuts(config);
                     if scripts_changed {
                         draft.custom_actions = settings::config::scripts::merge(
                             &baseline.custom_actions,
@@ -660,6 +685,12 @@ impl Preferences {
                     .when(!active, |row| row.hover(|style| style.bg(palette.hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.page = page;
+                        #[cfg(target_os = "linux")]
+                        if page == Page::General
+                            && !matches!(this.handler, general::Handler::Loading)
+                        {
+                            this.handler = Self::query_handler(false, cx);
+                        }
                         #[cfg(target_os = "linux")]
                         if page == Page::Cache {
                             this.update_thumbnail_cache(false, cx);
@@ -799,7 +830,6 @@ impl Preferences {
     fn behavior_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .gap_3()
-            .child(self.startup_preferences(cx))
             .when(cfg!(target_os = "linux"), |page| {
                 let label = "点击打开压缩包时";
                 page.child(preference_row(
@@ -987,6 +1017,7 @@ impl Render for Preferences {
             .map(|(title, error)| (title, error.clone()));
         let (title, _) = self.page.appearance();
         let content = match self.page {
+            Page::General => self.general_page(cx).into_any_element(),
             Page::Appearance => self.appearance_page(cx).into_any_element(),
             Page::View => self.view_page(cx).into_any_element(),
             Page::Behavior => self.behavior_page(cx).into_any_element(),
@@ -1192,12 +1223,21 @@ fn preference_row(label: &'static str, control: impl IntoElement) -> impl IntoEl
 
 #[cfg(test)]
 mod tests {
-    use settings::config::shortcuts::ShortcutBindings;
+    use settings::config::general::StartupBehavior;
 
-    use super::{
-        AppConfig, BlankDoubleClickAction, PreferenceValues, StartupBehavior, ThemePreference,
-        ViewMode,
-    };
+    use super::{AppConfig, BlankDoubleClickAction, PreferenceValues, ThemePreference, ViewMode};
+
+    #[test]
+    fn general_settings_are_opt_in_and_merge_independently() {
+        let mut config = AppConfig::default();
+        let baseline = PreferenceValues::from(&config);
+        assert!(!baseline.general.check_updates && !baseline.general.file_manager_service);
+        let mut draft = baseline.clone();
+        draft.general.file_manager_service = true;
+        config.general.check_updates = true;
+        draft.merge_into(baseline, &mut config);
+        assert!(config.general.check_updates && config.general.file_manager_service);
+    }
 
     #[test]
     fn preference_draft_does_not_overwrite_unedited_fields() {
@@ -1208,8 +1248,7 @@ mod tests {
         let mut latest = AppConfig::default();
         latest.general.theme = ThemePreference::Dark;
         latest.general.startup_behavior = StartupBehavior::OpenSpecifiedDir("/tmp".into());
-        latest.shortcuts.new_tab =
-            ShortcutBindings::Multiple(vec!["ctrl-shift-t".into(), "f11".into()]);
+        latest.shortcuts.new_tab = vec!["ctrl-shift-t".into(), "f11".into()];
         latest.view.view_mode = ViewMode::Grid;
         latest.actions.blank_double_click = BlankDoubleClickAction::Refresh;
         latest.operations.duplicate_on_same_directory_paste = false;
@@ -1254,7 +1293,7 @@ mod tests {
         let mut config = AppConfig::default();
         let baseline = PreferenceValues::from(&config);
         let mut draft = baseline.clone();
-        draft.theme = ThemePreference::Light;
+        draft.general.theme = ThemePreference::Light;
         config.general.theme = ThemePreference::Dark;
 
         draft.merge_into(baseline, &mut config);

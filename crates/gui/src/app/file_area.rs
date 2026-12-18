@@ -31,7 +31,7 @@ mod content;
 mod grid;
 mod scroll;
 mod status;
-mod task;
+pub(super) mod task;
 
 pub(super) use grid::{GridBindings, GridPreview, PreviewAvailability};
 use scroll::ObservedGridScrollbar;

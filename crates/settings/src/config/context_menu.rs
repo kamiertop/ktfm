@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub type ContextMenuConfig = BTreeMap<String, ContextMenuLayout>;
 
-/// 动作用稳定的字符串标识，旧版本可以保留尚不认识的项。
+/// 使用动作标识记录菜单顺序和隐藏项。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextMenuLayout {

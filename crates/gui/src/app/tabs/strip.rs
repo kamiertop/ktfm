@@ -49,6 +49,15 @@ impl App {
             .track_scroll(&self.tab_scroll)
             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                 let (name, icon) = self.location_appearance(tab.location(), cx);
+                let name = format!(
+                    "{}{}{name}",
+                    if tab.pinned { "[固定] " } else { "" },
+                    if tab.focused_pane().locked {
+                        "[锁定] "
+                    } else {
+                        ""
+                    }
+                );
                 let icon = if tab.panes.len() > 1 {
                     IconName::Columns3
                 } else {

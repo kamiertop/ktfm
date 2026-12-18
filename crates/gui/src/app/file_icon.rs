@@ -240,6 +240,7 @@ mod tests {
             name: "ktfm".into(),
             path: PathBuf::from("ktfm"),
             origin: vfs::EntryOrigin::Local,
+            identity: None,
             kind: EntryKind::File,
             size: None,
             modified: None,

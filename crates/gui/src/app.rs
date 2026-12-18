@@ -16,6 +16,7 @@ mod keymap;
 mod menu;
 #[cfg(target_os = "linux")]
 mod open_with;
+mod palette;
 mod panes;
 mod path_editor;
 mod preferences;

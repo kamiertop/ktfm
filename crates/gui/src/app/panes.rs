@@ -94,6 +94,7 @@ pub(super) struct BrowserPane {
     measured_size: Option<Size<Pixels>>,
     pub(super) navigation: PaneNavigation,
     pub(super) terminal: PaneTerminal,
+    pub(super) locked: bool,
     pub(super) navigation_revision: u64,
     pub(super) search: Entity<InputState>,
     pub(super) filters: [Entity<InputState>; 2],
@@ -171,6 +172,7 @@ impl BrowserPane {
             split_drop_hover: Default::default(),
             navigation,
             terminal: PaneTerminal::default(),
+            locked: false,
             navigation_revision: 0,
             search,
             filters,
@@ -258,7 +260,8 @@ impl App {
         if self.open_with.is_some() {
             return false;
         }
-        self.workspace_dialog.is_none()
+        self.palette.is_none()
+            && self.workspace_dialog.is_none()
             && self.file_name_editor.is_none()
             && self.file_properties.is_none()
             && self.trash_confirmation.is_none()

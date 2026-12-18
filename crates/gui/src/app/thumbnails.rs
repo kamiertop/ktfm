@@ -1215,6 +1215,7 @@ mod tests {
     fn keys_follow_file_metadata_and_skip_entries_without_it() {
         let mut entry = Entry {
             origin: vfs::EntryOrigin::Local,
+            identity: None,
             name: "image.png".into(),
             path: "/photos/image.png".into(),
             kind: EntryKind::File,

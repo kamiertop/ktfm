@@ -156,6 +156,23 @@ fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + 
     } else {
         task_label(task.kind)
     };
+    let elapsed = task.started.elapsed().as_secs_f64();
+    let bytes = task.control.copied_bytes();
+    // 速率与剩余时间只作近似显示，允许大整数转换时舍入。
+    #[allow(clippy::cast_precision_loss)]
+    let estimate = task.control.progress().and_then(|(done, total)| {
+        if done == 0 || done >= total || elapsed < 1. || cancelling || task.control.is_estimating()
+        {
+            return None;
+        }
+        let remaining = elapsed * (total - done) as f64 / done as f64;
+        let speed = if bytes > 0 {
+            format!("平均 {:.2} MiB/s · ", bytes as f64 / 1048576. / elapsed)
+        } else {
+            String::new()
+        };
+        Some(format!("{speed}约剩 {:.0} 秒", remaining.ceil()))
+    });
     let percent = task.control.progress().map(|(completed, total)| {
         // 只有发布完成才算成功，任务执行期间最多显示到 99%。
         u8::try_from((u128::from(completed) * 100 / u128::from(total)).min(99)).unwrap_or(99)
@@ -194,6 +211,9 @@ fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + 
                     )
                 }),
         )
+        .when_some(estimate, |row, text| {
+            row.child(div().text_xs().text_color(muted).child(text))
+        })
         .when_some(task.name.clone(), |row, name| {
             row.child(div().truncate().text_xs().text_color(muted).child(name))
         })
@@ -311,10 +331,11 @@ fn copy_conflict_content(
         )
 }
 
-fn task_label(kind: JobKind) -> &'static str {
+pub(in crate::app) fn task_label(kind: JobKind) -> &'static str {
     match kind {
         JobKind::ExtractArchive => "正在解压",
         JobKind::Compress => "正在压缩",
+        JobKind::LocalEdit => "正在处理文件",
         JobKind::Create => "正在新建",
         JobKind::Rename => "正在重命名",
         JobKind::Transfer {

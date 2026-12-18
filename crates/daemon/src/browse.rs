@@ -298,6 +298,7 @@ mod tests {
                 .into_iter()
                 .map(|name| Entry {
                     origin: EntryOrigin::Local,
+                    identity: None,
                     name: name.into(),
                     path: name.into(),
                     kind: EntryKind::File,

@@ -3554,6 +3554,7 @@ dependencies = [
  "hex_color",
  "raw-window-handle",
  "rust-embed",
+ "semver",
  "serde_json",
  "settings",
  "sys",
@@ -7140,7 +7141,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.1.8+spec-1.1.0",
- "toml_edit 0.25.18+spec-1.1.0",
  "tracing",
  "turso",
  "uuid",
@@ -8014,7 +8014,6 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
- "toml_writer",
  "winnow 1.0.4",
 ]
 
