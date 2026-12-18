@@ -2,11 +2,19 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use directories::ProjectDirs;
 use gpui_kit::component::Icon;
+use gpui_kit::{Image, ImageFormat};
 use rust_embed::RustEmbed;
+
+pub(crate) static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        include_bytes!("../../../build/ktfm.svg").to_vec(),
+    ))
+});
 
 pub fn window_restore() -> Icon {
     Icon::default().data(include_bytes!("../../../assets/icons/window_restore.svg"))
@@ -113,7 +121,7 @@ mod tests {
 
     #[test]
     fn bundled_file_icons_match_and_render() {
-        let renderer = gpui_kit::SvgRenderer::new(std::sync::Arc::new(()));
+        let renderer = gpui_kit::SvgRenderer::new(Arc::new(()));
         let mut icons = Overrides::load();
         icons.user.clear();
         for (name, icon) in [

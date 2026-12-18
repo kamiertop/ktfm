@@ -13,8 +13,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, Global, KeyDownEvent, Pixels, Result, Role, Task, TitlebarOptions, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, px,
-    rgb, size,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, img,
+    px, rgb, size,
 };
 use settings::config::action::{
     BlankDoubleClickAction, FolderMiddleClickAction, TabMiddleClickAction,
@@ -33,6 +33,7 @@ use super::embed_terminal::parse_background;
 use super::io_queue::IoQueue;
 use super::keymap::{SHORTCUTS, bind_all, unbind_all, validate};
 use super::{App, window_resize};
+use crate::assets::APP_ICON;
 use crate::components::{popup_surface, preferences_title_bar};
 use crate::style::{APP_ID, WINDOW_RADIUS, apply_fonts, apply_theme, preferences_palette};
 
@@ -976,7 +977,7 @@ impl Preferences {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Icon::new(IconName::Folder).size(px(24.)))
+                    .child(img(APP_ICON.clone()).size(px(24.)))
                     .child(div().text_xl().font_semibold().child("ktfm")),
             )
             .child(

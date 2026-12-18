@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'build/ktfm.svg'
       - '.github/workflows/pages.yml'
 
 permissions:

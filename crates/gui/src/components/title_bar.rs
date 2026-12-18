@@ -5,14 +5,14 @@ use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Decorations, Div, Entity, MouseButton, MouseMoveEvent, Pixels, Stateful,
-    Window, div, px,
+    Window, div, img, px,
 };
 
 use super::window_controls::window_controls;
 use super::with_tooltip;
+use crate::assets::APP_ICON;
 use crate::style::{
-    NAVIGATION_LEFT_INSET, TITLE_BAR_HEIGHT, TITLE_ICON_SIZE, WINDOW_RADIUS, icon_color,
-    preferences_palette,
+    NAVIGATION_LEFT_INSET, TITLE_BAR_HEIGHT, TITLE_ICON_SIZE, WINDOW_RADIUS, preferences_palette,
 };
 
 pub fn title_icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
@@ -53,11 +53,7 @@ pub fn title_bar(
                 .border_color(theme.sidebar_border)
                 .text_base()
                 .font_semibold()
-                .child(
-                    Icon::new(IconName::Folder)
-                        .size(TITLE_ICON_SIZE)
-                        .text_color(icon_color(IconName::Folder, theme.mode)),
-                )
+                .child(img(APP_ICON.clone()).size(TITLE_ICON_SIZE))
                 .child("ktfm"),
             "title-drag",
             window,
