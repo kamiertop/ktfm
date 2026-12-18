@@ -89,6 +89,30 @@ impl FileClipboard {
         }
     }
 
+    /// 系统剪贴板上的文件与应用内记录不一致时（例如在其他应用中复制了文件），
+    /// 以系统剪贴板为准。返回是否替换了应用内剪贴板。
+    pub(in crate::app) fn adopt_system_files(&mut self, paths: Vec<PathBuf>, cut: bool) -> bool {
+        let mode = if cut {
+            TransferMode::Move
+        } else {
+            TransferMode::Copy
+        };
+        // 应用内记录会跟随重命名和剪切粘贴更新，系统剪贴板仍是旧路径；
+        // 只要系统列表仍被应用内记录覆盖，就保留应用内的回收站来源等信息。
+        let known: HashSet<&Path> = self.paths.iter().map(PathBuf::as_path).collect();
+        if paths.is_empty()
+            || (mode == self.transfer_mode
+                && paths.iter().all(|path| known.contains(path.as_path())))
+        {
+            return false;
+        }
+        self.paths = paths.into();
+        self.trash_sources = None;
+        self.transfer_mode = mode;
+        self.revision += 1;
+        true
+    }
+
     pub(in crate::app) fn mode_for_path(&self, path: &Path) -> Option<TransferMode> {
         self.paths
             .iter()
@@ -228,9 +252,12 @@ impl App {
     }
 
     fn paste_available(&self, cx: &gpui_kit::App) -> bool {
-        let clipboard = cx.global::<FileClipboard>();
-        !clipboard.paths.is_empty()
-            && !clipboard.pasting
+        !cx.global::<FileClipboard>().paths.is_empty() && self.paste_ready(cx)
+    }
+
+    /// 除剪贴板内容外的粘贴前提条件。
+    fn paste_ready(&self, cx: &gpui_kit::App) -> bool {
+        !cx.global::<FileClipboard>().pasting
             && !cx.global::<FileJobs>().undo_running
             && !self.has_regular_file_job()
             && matches!(self.pane().browser.state, DirectoryState::Ready(_))
@@ -260,15 +287,12 @@ impl App {
         let trash_sources = self
             .in_trash()
             .then(|| self.selected_trash_sources().into());
-        // 回收站条目的复制由专用任务保留原始文件名。
+        // 剪切和回收站条目同样发布到系统剪贴板，粘贴时才能判断哪一方更新；
+        // 回收站条目在应用内粘贴时仍由专用任务保留原始文件名。
         #[cfg(target_os = "linux")]
-        let action_error = if action == FileAction::Copy && trash_sources.is_none() {
-            sys::clipboard::copy_files(&paths)
-                .err()
-                .map(|error| format!("无法复制到系统剪贴板：{error}"))
-        } else {
-            None
-        };
+        let action_error = sys::clipboard::copy_files(&paths, action == FileAction::Cut)
+            .err()
+            .map(|error| format!("无法复制到系统剪贴板：{error}"));
         #[cfg(not(target_os = "linux"))]
         let action_error = None;
         let clipboard = cx.global_mut::<FileClipboard>();
@@ -284,6 +308,21 @@ impl App {
         cx.notify();
     }
 
+    /// 后台读取系统剪贴板中的文件，并在需要时替换应用内剪贴板。
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) fn sync_system_clipboard(&self, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async { sys::clipboard::read_files() });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(files)) = read.await {
+                cx.update(|cx| {
+                    cx.global_mut::<FileClipboard>()
+                        .adopt_system_files(files.paths, files.cut);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn paste_files(
         &mut self,
         menu_entry: Option<usize>,
@@ -294,9 +333,40 @@ impl App {
             self.entry_target(index)
                 .is_some_and(|(_, kind)| kind == EntryKind::Directory)
         });
-        if self.paste_available(cx)
-            && let Some(directory) = self.paste_directory(entry)
+        let Some(directory) = self.paste_directory(entry) else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
         {
+            if !self.paste_ready(cx) {
+                return;
+            }
+            // 其他应用复制的文件只存在于系统剪贴板，粘贴前先同步。
+            let pane_id = self.pane().id;
+            let revision = self.pane().navigation_revision;
+            let read = cx.background_spawn(async { sys::clipboard::read_files() });
+            cx.spawn_in(window, async move |this, cx| {
+                let files = read.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Ok(Some(files)) = files {
+                        cx.global_mut::<FileClipboard>()
+                            .adopt_system_files(files.paths, files.cut);
+                    }
+                    this.with_pane(pane_id, |this| {
+                        if this.pane().navigation_revision == revision {
+                            this.start_paste(directory, window, cx);
+                        }
+                    });
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.start_paste(directory, window, cx);
+    }
+
+    fn start_paste(&mut self, directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_available(cx) {
             let duplicate_on_same_directory_paste = cx
                 .global::<ActivePreferences>()
                 .0
@@ -413,6 +483,29 @@ mod tests {
             assert_eq!(state.paths.as_ref(), [PathBuf::from("/source-other")]);
             assert_eq!(state.mode_for_path(Path::new("/renamed")), None);
         }
+    }
+
+    #[test]
+    fn system_clipboard_replaces_only_newer_external_files() {
+        let mut clipboard = FileClipboard {
+            paths: vec![PathBuf::from("/a"), PathBuf::from("/b-renamed")].into(),
+            trash_sources: Some(Vec::new().into()),
+            ..FileClipboard::default()
+        };
+        // 系统剪贴板仍是本应用写入的（部分已重命名的）列表：保留应用内状态。
+        assert!(!clipboard.adopt_system_files(vec![PathBuf::from("/a")], false));
+        assert!(clipboard.trash_sources.is_some());
+        assert!(!clipboard.adopt_system_files(Vec::new(), false));
+
+        // 其他应用复制了新文件：以系统剪贴板为准。
+        assert!(clipboard.adopt_system_files(vec![PathBuf::from("/wechat/x.png")], false));
+        assert_eq!(clipboard.paths.as_ref(), [PathBuf::from("/wechat/x.png")]);
+        assert!(clipboard.trash_sources.is_none());
+        assert_eq!(clipboard.revision, 1);
+
+        // 相同文件改为剪切同样需要同步。
+        assert!(clipboard.adopt_system_files(vec![PathBuf::from("/wechat/x.png")], true));
+        assert_eq!(clipboard.transfer_mode, TransferMode::Move);
     }
 
     #[test]

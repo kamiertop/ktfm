@@ -406,6 +406,14 @@ impl App {
         .detach();
         cx.observe_global::<FileClipboard>(|_, cx| cx.notify())
             .detach();
+        // 切回窗口时同步其他应用复制的文件，让菜单中的“粘贴”及时可用。
+        #[cfg(target_os = "linux")]
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.sync_system_clipboard(cx);
+            }
+        })
+        .detach();
         cx.observe(&app.bookmarks, |_, _, cx| cx.notify()).detach();
         if main_window {
             let writer = cx.global::<WorkspaceWriter>().clone();
