@@ -40,3 +40,35 @@ jobs:
           path: target/packages/*/${{ matrix.arch }}/*
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    needs: packages
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 下载安装包产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ktfm-linux-*
+          path: dist
+      - name: 汇总并校验发布文件
+        run: |
+          mkdir -p release
+          cp dist/ktfm-linux-*/*.rpm dist/ktfm-linux-*/*.deb dist/ktfm-linux-*/*.pkg.tar.zst release/
+          cat dist/ktfm-linux-*/SHA256SUMS | sort -k2 > release/SHA256SUMS
+          (cd release && sha256sum -c SHA256SUMS)
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            args=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag)
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" release/* "${args[@]}"
+          fi
