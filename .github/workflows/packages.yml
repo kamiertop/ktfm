@@ -56,8 +56,9 @@ jobs:
       - name: 汇总并校验发布文件
         run: |
           mkdir -p release
-          cp dist/ktfm-linux-*/*.rpm dist/ktfm-linux-*/*.deb dist/ktfm-linux-*/*.pkg.tar.zst release/
-          cat dist/ktfm-linux-*/SHA256SUMS | sort -k2 > release/SHA256SUMS
+          find dist -type f \( -name '*.rpm' -o -name '*.deb' -o -name '*.pkg.tar.zst' \) -exec cp -t release {} +
+          find dist -type f -name 'SHA256SUMS' -exec cat {} + | sort -k2 > release/SHA256SUMS
+          test "$(wc -l < release/SHA256SUMS)" -eq 6
           (cd release && sha256sum -c SHA256SUMS)
       - name: 创建或更新 GitHub Release
         env:
