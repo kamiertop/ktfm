@@ -13,7 +13,6 @@ pub enum FileDateFormat {
 #[serde(default)]
 pub struct ViewConfig {
     pub view_mode: ViewMode,
-    #[serde(flatten)]
     pub recent: RecentConfig,
     /// 切换标签页时保留搜索、选区和滚动位置。
     pub remember_tab_state: bool,
@@ -45,13 +44,11 @@ pub enum ViewMode {
     Grid,
 }
 
-/// 沿用旧版视图段的字段名。
+/// 最近访问的记录开关和容量。
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(default)]
 pub struct RecentConfig {
-    #[serde(rename = "remember_recent")]
     pub enabled: bool,
-    #[serde(rename = "recent_limit")]
     pub limit: usize,
 }
 
@@ -73,8 +70,8 @@ impl RecentConfig {
 mod tests {
     use super::*;
     #[test]
-    fn recent_preferences_keep_flat_keys() {
-        let mut view: ViewConfig = toml::from_str("remember_recent=true").unwrap();
+    fn recent_preferences_round_trip_and_limit_capacity() {
+        let mut view: ViewConfig = toml::from_str("[recent]\nenabled=true").unwrap();
         assert!(view.recent.enabled);
         assert_eq!(view.recent.capacity(), 20);
         view.recent.limit = 0;
@@ -82,7 +79,7 @@ mod tests {
         view.recent.limit = 123;
         assert_eq!(view.recent.capacity(), 100);
         let encoded = toml::to_string(&view).unwrap();
-        assert!(encoded.contains("recent_limit = 123"));
+        assert!(encoded.contains("limit = 123"));
         assert_eq!(view, toml::from_str::<ViewConfig>(&encoded).unwrap());
     }
 }

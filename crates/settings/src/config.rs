@@ -12,30 +12,26 @@ pub mod terminal;
 pub mod view;
 pub mod workspace;
 
+pub use action::ActionConfig;
 use directories::ProjectDirs;
+pub use general::GeneralConfig;
+pub use operations::OperationsConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
-use toml_edit::{DocumentMut, Item, value};
-use uuid::Uuid;
-
-pub use action::ActionConfig;
-pub use general::GeneralConfig;
-pub use operations::OperationsConfig;
 pub use view::ViewConfig;
 
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-// 缺字段时用默认值补齐，兼容旧版本配置和空文件
+// 缺字段时用默认值补齐
 #[serde(default)]
 pub struct AppConfig {
     pub actions: ActionConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub custom_actions: Vec<scripts::CustomAction>,
-    #[serde(default = "shortcuts::ShortcutConfig::legacy_defaults")]
     pub shortcuts: shortcuts::ShortcutConfig,
     #[serde(skip_serializing_if = "context_menu::ContextMenuConfig::is_empty")]
     pub context_menus: context_menu::ContextMenuConfig,
@@ -53,51 +49,23 @@ impl AppConfig {
     /// 加载默认配置文件
     pub fn load_from_file() -> Result<Self> {
         let project_dirs = ProjectDirs::from("", "", APP_NAME).ok_or(Error::NoConfigDir)?;
-        let dir = project_dirs.config_dir();
-        let config = Self::load_from(dir)?;
-        if config.invalid_script_ids().is_empty() {
-            return Ok(config);
-        }
-        let _lock = crate::file_lock::acquire(&dir.join("config.lock"))?;
-        Self::load_locked(dir)
+        Self::load_from(project_dirs.config_dir())
     }
 
-    fn invalid_script_ids(&self) -> Vec<usize> {
+    fn validate_script_ids(&self) -> Result<()> {
         let mut seen = HashSet::new();
-        self.custom_actions
+        if self
+            .custom_actions
             .iter()
-            .enumerate()
-            .filter_map(|(i, a)| (a.id.is_nil() || !seen.insert(a.id)).then_some(i))
-            .collect()
-    }
-
-    // 在配置锁内重读，仅补齐缺失或重复的 ID，保留手写注释与未知字段。
-    fn load_locked(dir: &Path) -> Result<Self> {
-        let contents = Self::read_config(dir)?;
-        let mut config: Self = toml::from_str(&contents)?;
-        let missing = config.invalid_script_ids();
-        if !missing.is_empty() {
-            let path = dir.join(CONFIG_FILE_NAME);
-            let mut doc = contents.parse::<DocumentMut>().map_err(io::Error::other)?;
-            for i in missing {
-                let id = Uuid::new_v4();
-                config.custom_actions[i].id = id;
-                doc["custom_actions"]
-                    .get_mut(i)
-                    .and_then(Item::as_table_like_mut)
-                    .ok_or_else(|| io::Error::other("脚本配置格式错误"))?
-                    .insert("id", value(id.to_string()));
-            }
-            Self::atomic_write(&path, &doc.to_string())?;
+            .any(|a| a.id.is_nil() || !seen.insert(a.id))
+        {
+            return Err(Error::InvalidScriptId);
         }
-        Ok(config)
+        Ok(())
     }
 
     /// 从指定目录加载配置，文件不存在时先落默认配置
     fn load_from(config_dir: &Path) -> Result<Self> {
-        Ok(toml::from_str(&Self::read_config(config_dir)?)?)
-    }
-    fn read_config(config_dir: &Path) -> Result<String> {
         let config_file = config_dir.join(CONFIG_FILE_NAME);
         let toml_str = match fs::read_to_string(&config_file) {
             Ok(content) => content,
@@ -109,7 +77,9 @@ impl AppConfig {
             Err(e) => return Err(e.into()),
         };
 
-        Ok(toml_str)
+        let config: Self = toml::from_str(&toml_str)?;
+        config.validate_script_ids()?;
+        Ok(config)
     }
 
     /// 写入默认配置文件（仅在文件不存在时创建，绝不覆盖已有文件）
@@ -136,7 +106,7 @@ impl AppConfig {
     fn update_in(dir: &Path, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<Self> {
         fs::create_dir_all(dir)?;
         let _lock = crate::file_lock::acquire(&dir.join("config.lock"))?;
-        let mut config = Self::load_locked(dir)?;
+        let mut config = Self::load_from(dir)?;
         change(&mut config)?;
         config.save_to(dir)?;
         Ok(config)
@@ -152,6 +122,7 @@ impl AppConfig {
 
     /// 保存配置到指定目录
     fn save_to(&self, config_dir: &Path) -> Result<()> {
+        self.validate_script_ids()?;
         fs::create_dir_all(config_dir)?;
         let config_file = config_dir.join(CONFIG_FILE_NAME);
         let toml_str = toml::to_string_pretty(self)?;
@@ -250,9 +221,10 @@ mod tests {
         assert_eq!(defaults.custom_actions, Vec::<scripts::CustomAction>::new());
         let config: AppConfig = toml::from_str(
             r#"
-            [view]
-            remember_recent = true
+            [view.recent]
+            enabled = true
             [[custom_actions]]
+            id = "12345678-1234-1234-1234-123456789abc"
             name = "编辑"
             command = "code"
             args = ["--", "{path}"]
@@ -412,18 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn load_accepts_legacy_zoom_action() {
-        use action::CtrlWheelAction;
-
-        let config: AppConfig = toml::from_str("[actions]\nctrl_wheel = \"zome_view\"").unwrap();
-        assert!(matches!(
-            config.actions.ctrl_wheel,
-            CtrlWheelAction::ZoomView
-        ));
-    }
-
-    #[test]
-    fn legacy_script_ids_are_stable() {
+    fn invalid_script_ids_do_not_rewrite_config() {
         let dir = temp_dir("script-ids");
         let path = dir.join("config.toml");
         for body in [
@@ -431,18 +392,12 @@ mod tests {
             "custom_actions = [{id='12345678-1234-1234-1234-123456789abc'}, {id='12345678-1234-1234-1234-123456789abc'}]",
             "[[custom_actions]]\nname='a'\n[[custom_actions]]\nname='b'",
         ] {
-            fs::write(&path, format!("# 保留\nunknown=1\n{body}")).unwrap();
-            let a = AppConfig::load_locked(&dir).unwrap();
-            assert_eq!(a.invalid_script_ids(), Vec::<usize>::new());
-            assert_eq!(
-                a.custom_actions,
-                AppConfig::load_from(&dir).unwrap().custom_actions
-            );
-            assert!(
-                fs::read_to_string(&path)
-                    .unwrap()
-                    .starts_with("# 保留\nunknown=1")
-            );
+            fs::write(&path, body).unwrap();
+            assert!(matches!(
+                AppConfig::load_from(&dir),
+                Err(Error::InvalidScriptId)
+            ));
+            assert_eq!(fs::read_to_string(&path).unwrap(), body);
         }
         fs::remove_dir_all(dir).unwrap();
     }

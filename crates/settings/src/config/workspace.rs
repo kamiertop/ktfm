@@ -17,8 +17,9 @@ const FILE_NAME: &str = "workspace.toml";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
-    #[serde(alias = "stars")]
     pub bookmarks: Bookmarks,
+    pub directory_modes: Vec<(SavedPath, super::view::ViewMode)>,
+    pub favorite_commands: Vec<String>,
     #[serde(rename = "tab_session")]
     pub session: Session,
     pub workspaces: BTreeMap<String, Session>,
@@ -33,18 +34,14 @@ pub struct Workspace {
     pub default_directories_seeded: bool,
 }
 
-/// 旧版纯路径记录在下次访问时补齐类型。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RecentEntry {
-    Known { path: SavedPath, directory: bool },
-    Legacy(SavedPath),
+pub struct RecentEntry {
+    pub path: SavedPath,
+    pub directory: bool,
 }
 impl RecentEntry {
     pub fn path(&self) -> &Path {
-        match self {
-            Self::Known { path, .. } | Self::Legacy(path) => &path.0,
-        }
+        &self.path.0
     }
 }
 
@@ -159,18 +156,55 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn recent_paths_round_trip_with_legacy_entries() {
-        let mut workspace: Workspace = toml::from_str("recent=['/old']").unwrap();
-        workspace.recent.push(RecentEntry::Known {
+    fn missing_workspace_is_created_on_first_update() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ktfm-test-first-save-{}", Uuid::new_v4()));
+        let path = dir.join(FILE_NAME);
+        assert_eq!(
+            Workspace::load_from(&path)?.favorite_commands,
+            Vec::<String>::new()
+        );
+        assert!(!path.exists());
+        Workspace::update_at(&path, |workspace| {
+            workspace.favorite_commands.push("复制".into());
+            Ok(())
+        })?;
+        assert_eq!(Workspace::load_from(&path)?.favorite_commands, ["复制"]);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_write_keeps_last_committed_workspace() -> Result<()> {
+        use crate::config::view::ViewMode;
+        let dir = std::env::temp_dir().join(format!("ktfm-test-recovery-{}", Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let path = dir.join(FILE_NAME);
+        #[cfg(unix)]
+        let folder = {
+            use std::os::unix::ffi::OsStringExt;
+            SavedPath(OsString::from_vec(vec![b'/', 0xff]).into())
+        };
+        #[cfg(not(unix))]
+        let folder = SavedPath("测试".into());
+        let saved = Workspace::update_at(&path, |ws| {
+            ws.directory_modes.push((folder, ViewMode::Grid));
+            ws.favorite_commands.push("复制".into());
+            Ok(())
+        })?;
+        fs::write(dir.join(".workspace.toml.incomplete"), "tab_session = {")?;
+        let recovered = Workspace::load_from(&path)?;
+        assert_eq!(saved.directory_modes, recovered.directory_modes);
+        assert_eq!(saved.favorite_commands, recovered.favorite_commands);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+    #[test]
+    fn recent_paths_round_trip() {
+        let mut workspace = Workspace::default();
+        workspace.recent.push(RecentEntry {
             path: SavedPath("/new".into()),
             directory: true,
         });
-        let encoded = toml::to_string_pretty(&workspace).unwrap();
-        assert_eq!(
-            toml::from_str::<Workspace>(&encoded).unwrap().recent,
-            workspace.recent
-        );
-        workspace.recent.reverse();
         let encoded = toml::to_string_pretty(&workspace).unwrap();
         assert_eq!(
             toml::from_str::<Workspace>(&encoded).unwrap().recent,
@@ -278,10 +312,12 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(i, location)| TabSession {
+                pinned: false,
                 id: if i == 1 { id } else { Uuid::new_v4() },
                 columns: vec![PaneColumn::default()],
                 active_pane: 0,
                 panes: vec![PaneSession {
+                    locked: false,
                     sort: None,
                     location,
                     show_hidden: i == 0,
@@ -324,6 +360,7 @@ mod tests {
         use crate::config::view::ViewMode;
 
         let pane = |index: i8| PaneSession {
+            locked: false,
             sort: None,
             show_hidden: false,
             location: Location::directory(format!("/pane/{index}").into()),
@@ -338,6 +375,7 @@ mod tests {
         let id = Uuid::new_v4();
         workspace.session.active = Some(id);
         workspace.session.tabs.push(TabSession {
+            pinned: false,
             id,
             columns: [(2, [2, 1], 0.35), (2, [1, 1], 0.5), (1, [1, 1], 0.75)]
                 .into_iter()
@@ -402,9 +440,6 @@ mod tests {
                 })
             );
 
-            // 旧版工作区文件没有 window_size 字段时应回退为 None
-            fs::write(&file, "[session]\ntabs = []\n")?;
-            assert_eq!(Workspace::load_from(&file)?.window_size, None);
             Ok(())
         })();
         fs::remove_dir_all(dir)?;
@@ -419,8 +454,6 @@ mod tests {
         let text = toml::to_string_pretty(&workspace)?;
         let restored: Workspace = toml::from_str(&text)?;
         assert_eq!(restored.sidebar_width, Some(240.));
-        let legacy: Workspace = toml::from_str("window_size = { width = 900.0, height = 700.0 }")?;
-        assert_eq!(legacy.sidebar_width, None);
         Ok(())
     }
 
@@ -454,20 +487,6 @@ mod tests {
             None,
             "过小的尺寸不应写入工作区"
         );
-    }
-
-    #[test]
-    fn reads_legacy_stars_as_directory_bookmarks() -> Result<()> {
-        let id = Uuid::new_v4();
-        let workspace: Workspace = toml::from_str(&format!(
-            "[[stars.items]]\nid = \"{id}\"\npath = \"/tmp/example\"\n"
-        ))?;
-        let bookmark = workspace.bookmarks.get(id).unwrap();
-        assert_eq!(bookmark.path.0, Path::new("/tmp/example"));
-        assert_eq!(bookmark.kind, BookmarkKind::Directory);
-        assert!(bookmark.label.is_none());
-        assert!(toml::to_string_pretty(&workspace)?.contains("[[bookmarks.items]]"));
-        Ok(())
     }
 
     #[cfg(unix)]

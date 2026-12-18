@@ -78,21 +78,7 @@ pub struct SourceThumbnail {
 impl ThumbnailCache {
     pub fn open() -> Option<Self> {
         let root = directories::BaseDirs::new()?.cache_dir().join("thumbnails");
-        let cache = Self { root };
-        cache.remove_legacy_private();
-        Some(cache)
-    }
-
-    /// 旧版本把缩略图写在 `~/.cache/ktfm/thumbnails`，迁移后删除避免遗留。
-    fn remove_legacy_private(&self) {
-        let Some(sibling) = self.root.parent() else {
-            return;
-        };
-        let legacy = sibling.join("ktfm").join("thumbnails");
-        if fs::remove_dir_all(&legacy).is_ok() {
-            // 目录已空时顺带移除父目录，非空则保留其他数据。
-            let _ = fs::remove_dir(legacy.parent().expect("旧缓存目录应有父目录"));
-        }
+        Some(Self { root })
     }
 
     pub fn source(&self, path: &Path) -> Option<SourceThumbnail> {

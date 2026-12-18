@@ -1,7 +1,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::path::Path;
 
-use vfs::{Entry, EntryKind};
+use vfs::{Entry, EntryKind, natural_name};
 
 use crate::file_type::file_type;
 
@@ -105,7 +105,7 @@ impl FileSort {
             return folders;
         }
         let ordered = match column {
-            SortColumn::Name => direction_order(a.name.cmp(&b.name), direction),
+            SortColumn::Name => direction_order(natural_name(&a.name, &b.name), direction),
             SortColumn::Size if a.kind == EntryKind::Directory => {
                 compare_optional(child_count(left), child_count(right), direction)
             }
@@ -141,8 +141,21 @@ impl FileSort {
             ),
         };
         ordered
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| natural_name(&a.name, &b.name))
             .then_with(|| a.path.cmp(&b.path))
+    }
+}
+
+#[derive(Eq, PartialEq)]
+struct NaturalName<'a>(&'a std::ffi::OsStr);
+impl Ord for NaturalName<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        natural_name(self.0, other.0)
+    }
+}
+impl PartialOrd for NaturalName<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -160,7 +173,7 @@ pub fn type_sort_key(
     bool,
     Option<&'static str>,
     Option<Reverse<&'static str>>,
-    &std::ffi::OsStr,
+    impl Ord + '_,
     &Path,
 ) {
     let entry = &entries[index];
@@ -174,7 +187,7 @@ pub fn type_sort_key(
         entry.kind != EntryKind::Directory,
         ascending,
         descending,
-        &entry.name,
+        NaturalName(&entry.name),
         &entry.path,
     )
 }
@@ -198,6 +211,15 @@ fn compare_optional<T: Ord>(a: Option<T>, b: Option<T>, direction: SortDirection
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbered_files() {
+        let mut names = ["图10", "图02", "图2", "图1", "图99999999999999999999999"];
+        names.sort_by(|a, b| natural_name(a.as_ref(), b.as_ref()));
+        assert_eq!(
+            names,
+            ["图1", "图2", "图02", "图10", "图99999999999999999999999"]
+        );
+    }
     use super::*;
     use std::time::{Duration, SystemTime};
 
@@ -205,6 +227,7 @@ mod tests {
     fn identical_names_sort_by_full_path() {
         let entries = ["/root/z/hit", "/root/a/hit"].map(|path| Entry {
             origin: vfs::EntryOrigin::Local,
+            identity: None,
             name: "hit".into(),
             path: path.into(),
             kind: EntryKind::File,
@@ -221,9 +244,32 @@ mod tests {
         }
     }
     #[test]
+    fn cached_kind_and_direct_comparison_agree() {
+        let entries = ["图10.png", "图2.png", "图1.png"].map(|name| Entry {
+            origin: vfs::EntryOrigin::Local,
+            identity: None,
+            name: name.into(),
+            path: name.into(),
+            kind: EntryKind::File,
+            size: None,
+            modified: None,
+            created: None,
+            accessed: None,
+            access: None,
+        });
+        for direction in [SortDirection::Ascending, SortDirection::Descending] {
+            let sort = FileSort::new(SortColumn::Kind, direction);
+            let mut rows = [0, 1, 2];
+            sort.order(&entries, &mut rows, |_| None);
+            assert_eq!(rows, [2, 1, 0]);
+            assert!(rows.is_sorted_by(|a, b| sort.compare(&entries, *a, *b, |_| None).is_le()));
+        }
+    }
+    #[test]
     fn size_sort_uses_cached_directory_counts() {
         let entries = ["first", "second", "unknown"].map(|name| Entry {
             origin: vfs::EntryOrigin::Local,
+            identity: None,
             name: name.into(),
             path: name.into(),
             kind: EntryKind::Directory,
@@ -247,6 +293,7 @@ mod tests {
     fn list_sort_uses_raw_metadata_and_keeps_missing_values_last() {
         let entry = |name: &str, kind, size, seconds: Option<u64>| Entry {
             origin: vfs::EntryOrigin::Local,
+            identity: None,
             name: name.into(),
             path: name.into(),
             kind,

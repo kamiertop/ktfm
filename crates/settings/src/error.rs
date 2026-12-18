@@ -23,6 +23,9 @@ pub enum Error {
     #[error("快捷键配置无效：{0}")]
     InvalidShortcuts(String),
 
+    #[error("自定义脚本的 id 必须是唯一的非零 UUID")]
+    InvalidScriptId,
+
     #[error("脚本列表已在外部修改，已重新加载最新版本，请核对后再保存")]
     ScriptsChanged(Vec<crate::config::scripts::CustomAction>),
 

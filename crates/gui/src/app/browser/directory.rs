@@ -78,6 +78,12 @@ impl App {
     }
 
     pub(in crate::app) fn load_directory(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        self.open_directory_snapshot(true, cx);
+    }
+    pub(in crate::app) fn reload_directory(&mut self, cx: &mut Context<Self>) {
+        self.open_directory_snapshot(false, cx);
+    }
+    fn open_directory_snapshot(&mut self, allow_cache: bool, cx: &mut Context<Self>) {
         self.thumbnails.release_pane(self.pane().id);
         let source = self.read_source(cx);
         let tag_pending = matches!(source, Some(ReadSource::MissingTag))
@@ -118,7 +124,7 @@ impl App {
             show_message: false,
         };
         if let ReadSource::Directory(path) = &source {
-            if self.restore_cached_directory(path) {
+            if allow_cache && self.restore_cached_directory(path) {
                 Self::remember_recent(path.clone(), true, cx);
                 tracing::debug!(target: "ktfm_perf", cache = "hit", "恢复目录视图");
                 let browser = &self.pane().browser;
@@ -511,6 +517,9 @@ impl App {
             .directory_watch
             .as_ref()
             .map(|watch| watch.ready.clone());
+        let started = std::time::Instant::now();
+        let last_progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let heartbeat = last_progress.clone();
         let read = cx.background_spawn(async move {
             if let Some(ready) = watch_ready {
                 // 先注册监听再读快照，避免两者之间的变更漏报。
@@ -531,7 +540,10 @@ impl App {
                     let mut last_published: Option<std::time::Instant> = None;
                     vfs::read_directory_progressively(
                         &path,
-                        || read_cancelled.load(Relaxed),
+                        || {
+                            heartbeat.store(started.elapsed().as_secs(), Relaxed);
+                            read_cancelled.load(Relaxed)
+                        },
                         |batch| {
                             // 让首批尽快显示，后续合并同一帧内的多批通知。
                             if send.is_empty()
@@ -604,9 +616,40 @@ impl App {
             });
         });
         browser.read_task = Some(ReadTask {
-            cancelled,
+            cancelled: cancelled.clone(),
             _task: task,
         });
+        if progressive {
+            // 超时从最近一次读取进度算起，驻留标签页也必须能结束等待。
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |app, cx| {
+                loop {
+                    let idle = started
+                        .elapsed()
+                        .as_secs()
+                        .saturating_sub(last_progress.load(Relaxed));
+                    if cancelled.load(Relaxed) {
+                        return;
+                    }
+                    if idle >= 60 {
+                        break;
+                    }
+                    executor.timer(Duration::from_secs(60 - idle)).await;
+                }
+                let _ = app.update(cx, |app, cx| {
+                    if let Some(pane) = app
+                        .tabs
+                        .iter_mut()
+                        .flat_map(|t| &mut t.panes)
+                        .find(|p| p.id == pane_id)
+                        && pane.browser.stop_waiting(&cancelled)
+                    {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         if show_loading_later {
             let timer = cx.background_executor().timer(Duration::from_millis(120));
             cx.spawn(async move |app, cx| {

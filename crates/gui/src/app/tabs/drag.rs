@@ -21,9 +21,13 @@ pub(in crate::app) struct PageDragPreview {
 }
 
 fn outside_window(position: Point<Pixels>, window: &Window) -> bool {
+    outside_viewport(position, window.viewport_size())
+}
+
+fn outside_viewport(position: Point<Pixels>, size: gpui_kit::Size<Pixels>) -> bool {
     !(Bounds {
         origin: Point::default(),
-        size: window.viewport_size(),
+        size,
     })
     .contains(&position)
 }
@@ -113,7 +117,8 @@ impl App {
                     return;
                 };
                 // 终端实体绑定原窗口，保留带终端的源标签，避免结束运行中的会话。
-                let movable = !tab.panes.iter().any(|pane| pane.terminal.is_running(cx));
+                let movable =
+                    !tab.pinned && !tab.panes.iter().any(|pane| pane.terminal.is_running(cx));
                 (tab.copy_for_window(), movable.then_some(id))
             }
             PageDrag::Pane(id) => {
@@ -130,6 +135,7 @@ impl App {
                 Ok(_) => {
                     if let Some(id) = source
                         && let Some(index) = app.tabs.iter().position(|tab| tab.id == id)
+                        && !app.tabs[index].pinned
                         && !app.tabs[index]
                             .panes
                             .iter()
@@ -185,5 +191,23 @@ impl App {
             });
         });
         self.tab_hover = Some((id, task));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn drag_uses_window_local_logical_coordinates() {
+        use gpui_kit::{point, px, size};
+        let area = size(px(1000.), px(700.));
+        for (x, y, outside) in [
+            (0.5, 1.25, false),
+            (999.75, 699.75, false),
+            (-0.25, 10., true),
+            (1000.5, 0., true),
+            (10., 701., true),
+        ] {
+            assert_eq!(super::outside_viewport(point(px(x), px(y)), area), outside);
+        }
     }
 }

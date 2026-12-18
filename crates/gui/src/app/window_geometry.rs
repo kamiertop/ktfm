@@ -21,6 +21,15 @@ pub(super) fn startup_bounds(saved: Option<WindowSize>, cx: &gpui_kit::App) -> W
             )
         },
     );
+    // 上次退出时可能使用了尺寸更大的外接屏。
+    let size = cx.primary_display().map_or(size, |display| {
+        let area = display.visible_bounds().size;
+        if area.width > px(0.) && area.height > px(0.) {
+            size.min(&area)
+        } else {
+            size
+        }
+    });
     WindowBounds::centered(None, size, cx)
 }
 

@@ -52,7 +52,7 @@ impl PaneNavigation {
         }
     }
 
-    pub(super) fn location(&self) -> Option<&Location> {
+    pub(in crate::app) fn location(&self) -> Option<&Location> {
         self.history.get(self.index).map(|entry| &entry.location)
     }
 
@@ -222,6 +222,10 @@ impl App {
         if self.current_location() == Some(&location) {
             return;
         }
+        if self.pane().locked {
+            self.new_tab(Some(location), window, cx);
+            return;
+        }
         let previous = self.remember_history_position();
         let pane = self.pane_mut();
         pane.navigation.visit(location);
@@ -240,6 +244,15 @@ impl App {
 
     pub(in crate::app) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_back() {
+            if self.pane().locked {
+                let nav = &self.pane().navigation;
+                self.new_tab(
+                    Some(nav.history[nav.index - 1].location.clone()),
+                    window,
+                    cx,
+                );
+                return;
+            }
             let previous = self.remember_history_position();
             let pane = self.pane_mut();
             let navigation = &mut pane.navigation;
@@ -251,6 +264,15 @@ impl App {
 
     pub(in crate::app) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_forward() {
+            if self.pane().locked {
+                let nav = &self.pane().navigation;
+                self.new_tab(
+                    Some(nav.history[nav.index + 1].location.clone()),
+                    window,
+                    cx,
+                );
+                return;
+            }
             let previous = self.remember_history_position();
             let pane = self.pane_mut();
             let navigation = &mut pane.navigation;
@@ -377,6 +399,11 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.reset_path_suggestions();
+        if let Some(path) = self.location()
+            && let Some((_, mode)) = self.directory_modes.iter().find(|(p, _)| p.0 == path)
+        {
+            self.set_view_mode(*mode, cx);
+        }
         let directory = self.location().is_some();
         let pane = self.pane_mut();
         pane.navigation_revision += 1;

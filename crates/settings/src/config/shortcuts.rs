@@ -1,241 +1,146 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_REOPEN_TAB: &str = "ctrl-shift-t";
-pub const DEFAULT_INVERT_SELECTION: &str = "ctrl-i";
-pub const DEFAULT_SELECT_PATTERN: &str = "ctrl-g";
-pub const DEFAULT_COPY_PATH: &str = "ctrl-alt-c";
-pub const DEFAULT_FOCUS_SEARCH: &str = "ctrl-f";
-pub const DEFAULT_OPEN_WITH: &str = "ctrl-enter";
-pub const DEFAULT_DUPLICATE: &str = "ctrl-d";
-pub const DEFAULT_UNDO: &str = "ctrl-z";
-pub const DEFAULT_PERMANENT_DELETE: &str = "ctrl-delete";
 #[cfg(target_os = "linux")]
-pub const DEFAULT_PROPERTIES: &str = "alt-enter";
+const DEFAULT_PROPERTIES: &str = "alt-enter";
 #[cfg(not(target_os = "linux"))]
-pub const DEFAULT_PROPERTIES: &str = "space";
-pub const DEFAULT_QUICK_PREVIEW: &str = "space";
-pub const DEFAULT_NAVIGATE_BACK: &str = "alt-shift-left";
-pub const DEFAULT_NAVIGATE_FORWARD: &str = "alt-shift-right";
+const DEFAULT_PROPERTIES: &str = "space";
 pub const MOUSE_BACK: &str = "mouse-back";
 pub const MOUSE_FORWARD: &str = "mouse-forward";
-
-/// 兼容旧版单个键位字符串，同时支持多个独立绑定。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ShortcutBindings {
-    Single(String),
-    Multiple(Vec<String>),
-}
-
-impl ShortcutBindings {
-    #[must_use]
-    pub fn as_slice(&self) -> &[String] {
-        match self {
-            Self::Single(value) if value.trim().is_empty() => &[],
-            Self::Single(value) => std::slice::from_ref(value),
-            Self::Multiple(values) => values,
-        }
-    }
-}
-
-impl From<&str> for ShortcutBindings {
-    fn from(value: &str) -> Self {
-        Self::Single(value.to_owned())
-    }
-}
 
 /// 全部可配置快捷键，使用 GPUI 的按键格式存储。
 ///
 /// 每个字段对应 gui crate `keymap::SHORTCUTS` 注册表中的一条记录；
-/// 空数组或旧版的空字符串表示未绑定。容器级 `serde(default)` 让旧配置文件缺字段时
-/// 自动落到默认值。新增的可选快捷键缺失时由 GUI 按占用情况补齐。
+/// 空数组表示未绑定。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShortcutConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reopen_tab: Option<ShortcutBindings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invert_selection: Option<ShortcutBindings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub select_pattern: Option<ShortcutBindings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub copy_path: Option<ShortcutBindings>,
-    pub new_tab: ShortcutBindings,
-    pub next_tab: ShortcutBindings,
-    pub previous_tab: ShortcutBindings,
-    pub close_tab: ShortcutBindings,
-    pub split_pane: ShortcutBindings,
-    pub split_down: ShortcutBindings,
-    pub split_left: ShortcutBindings,
-    pub split_up: ShortcutBindings,
-    pub pane_left: ShortcutBindings,
-    pub pane_right: ShortcutBindings,
-    pub pane_up: ShortcutBindings,
-    pub pane_down: ShortcutBindings,
-    pub close_current_pane: ShortcutBindings,
-    pub open_terminal: ShortcutBindings,
-    pub open_preferences: ShortcutBindings,
+    pub reopen_tab: Vec<String>,
+    pub invert_selection: Vec<String>,
+    pub select_pattern: Vec<String>,
+    pub copy_path: Vec<String>,
+    pub new_tab: Vec<String>,
+    pub next_tab: Vec<String>,
+    pub previous_tab: Vec<String>,
+    pub close_tab: Vec<String>,
+    pub split_pane: Vec<String>,
+    pub split_down: Vec<String>,
+    pub split_left: Vec<String>,
+    pub split_up: Vec<String>,
+    pub pane_left: Vec<String>,
+    pub pane_right: Vec<String>,
+    pub pane_up: Vec<String>,
+    pub pane_down: Vec<String>,
+    pub close_current_pane: Vec<String>,
+    pub open_terminal: Vec<String>,
+    pub open_preferences: Vec<String>,
+    pub move_across: Vec<String>,
+    pub copy_across: Vec<String>,
+    pub command_palette: Vec<String>,
     /// 返回当前标签页的上一条目录历史。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub navigate_back: Option<ShortcutBindings>,
+    pub navigate_back: Vec<String>,
     /// 前往当前标签页的下一条目录历史。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub navigate_forward: Option<ShortcutBindings>,
+    pub navigate_forward: Vec<String>,
     /// 聚焦当前窗格的搜索框，默认 Ctrl+F。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub focus_search: Option<ShortcutBindings>,
+    pub focus_search: Vec<String>,
     /// 打开所选项目的应用选择器，默认 Ctrl+Enter。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_with: Option<ShortcutBindings>,
-    pub zoom_in: ShortcutBindings,
-    pub zoom_out: ShortcutBindings,
+    pub open_with: Vec<String>,
+    pub zoom_in: Vec<String>,
+    pub zoom_out: Vec<String>,
     /// 切换到网格视图，默认 Alt+1。
-    pub view_grid: ShortcutBindings,
+    pub view_grid: Vec<String>,
     /// 切换到列表视图，默认 Alt+2。
-    pub view_list: ShortcutBindings,
-    pub select_all: ShortcutBindings,
-    pub copy: ShortcutBindings,
-    pub cut: ShortcutBindings,
-    pub paste: ShortcutBindings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duplicate: Option<ShortcutBindings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub undo: Option<ShortcutBindings>,
-    pub rename: ShortcutBindings,
-    pub trash: ShortcutBindings,
+    pub view_list: Vec<String>,
+    pub select_all: Vec<String>,
+    pub copy: Vec<String>,
+    pub cut: Vec<String>,
+    pub paste: Vec<String>,
+    pub duplicate: Vec<String>,
+    pub undo: Vec<String>,
+    pub rename: Vec<String>,
+    pub trash: Vec<String>,
     /// 永久删除所选项目，默认 Ctrl+Delete。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permanent_delete: Option<ShortcutBindings>,
+    pub permanent_delete: Vec<String>,
     /// 新建文件夹，默认不绑定。
-    pub new_folder: ShortcutBindings,
+    pub new_folder: Vec<String>,
     /// 新建文档，默认不绑定。
-    pub new_document: ShortcutBindings,
+    pub new_document: Vec<String>,
     /// 显示所选项目或当前文件夹的属性，Linux 默认 Alt+Enter。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub properties: Option<ShortcutBindings>,
+    pub properties: Vec<String>,
     /// 快速预览所选项目，默认空格。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quick_preview: Option<ShortcutBindings>,
+    pub quick_preview: Vec<String>,
     /// 内嵌终端选区复制。
-    pub terminal_copy: ShortcutBindings,
+    pub terminal_copy: Vec<String>,
     /// 内嵌终端剪贴板粘贴。
-    pub terminal_paste: ShortcutBindings,
+    pub terminal_paste: Vec<String>,
 }
 
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
-            reopen_tab: Some(DEFAULT_REOPEN_TAB.into()),
-            invert_selection: Some(DEFAULT_INVERT_SELECTION.into()),
-            select_pattern: Some(DEFAULT_SELECT_PATTERN.into()),
-            copy_path: Some(DEFAULT_COPY_PATH.into()),
-            new_tab: "ctrl-t".into(),
-            next_tab: "ctrl-tab".into(),
-            previous_tab: "ctrl-shift-tab".into(),
-            close_tab: "ctrl-w".into(),
-            split_pane: "ctrl-right".into(),
-            split_down: "ctrl-down".into(),
-            split_left: "ctrl-left".into(),
-            split_up: "ctrl-up".into(),
-            pane_left: "alt-left".into(),
-            pane_right: "alt-right".into(),
-            pane_up: "alt-up".into(),
-            pane_down: "alt-down".into(),
-            close_current_pane: "ctrl-shift-w".into(),
-            open_terminal: "ctrl-`".into(),
-            open_preferences: "ctrl-p".into(),
-            navigate_back: Some(ShortcutBindings::Multiple(vec![
-                DEFAULT_NAVIGATE_BACK.into(),
-                MOUSE_BACK.into(),
-            ])),
-            navigate_forward: Some(ShortcutBindings::Multiple(vec![
-                DEFAULT_NAVIGATE_FORWARD.into(),
-                MOUSE_FORWARD.into(),
-            ])),
-            focus_search: Some(DEFAULT_FOCUS_SEARCH.into()),
-            open_with: Some(DEFAULT_OPEN_WITH.into()),
-            zoom_in: "ctrl-=".into(),
-            zoom_out: "ctrl--".into(),
-            view_grid: "alt-1".into(),
-            view_list: "alt-2".into(),
-            select_all: "ctrl-a".into(),
-            copy: "ctrl-c".into(),
-            cut: "ctrl-x".into(),
-            paste: "ctrl-v".into(),
-            duplicate: Some(DEFAULT_DUPLICATE.into()),
-            undo: Some(DEFAULT_UNDO.into()),
-            rename: "f2".into(),
-            trash: "delete".into(),
-            permanent_delete: Some(DEFAULT_PERMANENT_DELETE.into()),
-            new_folder: ShortcutBindings::Multiple(Vec::new()),
-            new_document: ShortcutBindings::Multiple(Vec::new()),
-            properties: Some(DEFAULT_PROPERTIES.into()),
-            quick_preview: cfg!(target_os = "linux").then(|| DEFAULT_QUICK_PREVIEW.into()),
+            reopen_tab: vec!["ctrl-shift-t".into()],
+            invert_selection: vec!["ctrl-i".into()],
+            select_pattern: vec!["ctrl-g".into()],
+            copy_path: vec!["ctrl-alt-c".into()],
+            new_tab: vec!["ctrl-t".into()],
+            next_tab: vec!["ctrl-tab".into()],
+            previous_tab: vec!["ctrl-shift-tab".into()],
+            close_tab: vec!["ctrl-w".into()],
+            split_pane: vec!["ctrl-right".into()],
+            split_down: vec!["ctrl-down".into()],
+            split_left: vec!["ctrl-left".into()],
+            split_up: vec!["ctrl-up".into()],
+            pane_left: vec!["alt-left".into()],
+            pane_right: vec!["alt-right".into()],
+            pane_up: vec!["alt-up".into()],
+            pane_down: vec!["alt-down".into()],
+            close_current_pane: vec!["ctrl-shift-w".into()],
+            open_terminal: vec!["ctrl-`".into()],
+            open_preferences: vec!["ctrl-p".into()],
+            move_across: vec!["f6".into()],
+            copy_across: vec!["f5".into()],
+            command_palette: vec!["ctrl-shift-p".into()],
+            navigate_back: vec!["alt-shift-left".into(), MOUSE_BACK.into()],
+            navigate_forward: vec!["alt-shift-right".into(), MOUSE_FORWARD.into()],
+            focus_search: vec!["ctrl-f".into()],
+            open_with: vec!["ctrl-enter".into()],
+            zoom_in: vec!["ctrl-=".into()],
+            zoom_out: vec!["ctrl--".into()],
+            view_grid: vec!["alt-1".into()],
+            view_list: vec!["alt-2".into()],
+            select_all: vec!["ctrl-a".into()],
+            copy: vec!["ctrl-c".into()],
+            cut: vec!["ctrl-x".into()],
+            paste: vec!["ctrl-v".into()],
+            duplicate: vec!["ctrl-d".into()],
+            undo: vec!["ctrl-z".into()],
+            rename: vec!["f2".into()],
+            trash: vec!["delete".into()],
+            permanent_delete: vec!["ctrl-delete".into()],
+            new_folder: Vec::new(),
+            new_document: Vec::new(),
+            properties: vec![DEFAULT_PROPERTIES.into()],
+            quick_preview: if cfg!(target_os = "linux") {
+                vec!["space".into()]
+            } else {
+                Vec::new()
+            },
             // 与文件区的复制/粘贴同键：两者生效范围不相交（见 keymap 注册表）。
-            terminal_copy: "ctrl-c".into(),
-            terminal_paste: "ctrl-v".into(),
-        }
-    }
-}
-
-impl ShortcutConfig {
-    /// 整个快捷键段缺失时，由 GUI 补齐新增的导航与属性绑定。
-    pub(super) fn legacy_defaults() -> Self {
-        Self {
-            navigate_back: None,
-            navigate_forward: None,
-            properties: None,
-            duplicate: None,
-            undo: None,
-            quick_preview: None,
-            ..Self::default()
+            terminal_copy: vec!["ctrl-c".into()],
+            terminal_paste: vec!["ctrl-v".into()],
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ShortcutBindings, ShortcutConfig};
-
+    use super::ShortcutConfig;
     #[test]
-    fn navigation_accepts_legacy_strings_and_multiple_bindings() {
-        let shortcuts: ShortcutConfig = toml::from_str(
-            "navigate_back = 'alt-f3'\nnavigate_forward = ['alt-shift-right', 'mouse-forward']",
-        )
-        .unwrap();
-        assert_eq!(
-            shortcuts.navigate_back,
-            Some(ShortcutBindings::Single("alt-f3".into()))
-        );
-        assert_eq!(
-            shortcuts.navigate_forward.unwrap().as_slice(),
-            ["alt-shift-right", "mouse-forward"]
-        );
-    }
-
-    #[test]
-    fn ordinary_and_optional_shortcut_lists_round_trip() {
-        let source = "copy = ['ctrl-c', 'ctrl-shift-c']\nfocus_search = []\nrename = 'f2'";
-        let shortcuts: ShortcutConfig = toml::from_str(source).unwrap();
-        assert_eq!(shortcuts.copy.as_slice(), ["ctrl-c", "ctrl-shift-c"]);
-        assert_eq!(
-            shortcuts.focus_search,
-            Some(ShortcutBindings::Multiple(Vec::new()))
-        );
-        assert_eq!(shortcuts.rename.as_slice(), ["f2"]);
-        let saved = toml::to_string(&shortcuts).unwrap();
-        assert_eq!(toml::from_str::<ShortcutConfig>(&saved).unwrap(), shortcuts);
-    }
-
-    #[test]
-    fn omitted_search_shortcut_is_distinct_from_an_explicit_unbind() {
-        let old = toml::from_str::<ShortcutConfig>("rename = 'ctrl-f'").unwrap();
-        let unbound = toml::from_str::<ShortcutConfig>("focus_search = ''").unwrap();
-        assert_eq!(old.focus_search, None);
-        assert_eq!(
-            unbound.focus_search,
-            Some(ShortcutBindings::Single(String::new()))
-        );
-        assert_eq!(old.permanent_delete, None);
+    fn bindings_keep_defaults_and_explicit_empty_lists() {
+        let bindings: ShortcutConfig = toml::from_str("copy=['ctrl-c','f9']\nundo=[]").unwrap();
+        assert_eq!(bindings.copy, ["ctrl-c", "f9"]);
+        assert_eq!(bindings.undo, Vec::<String>::new());
+        assert_eq!(bindings.navigate_back, ["alt-shift-left", "mouse-back"]);
+        let text = toml::to_string(&bindings).unwrap();
+        assert_eq!(toml::from_str::<ShortcutConfig>(&text).unwrap(), bindings);
     }
 }

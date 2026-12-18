@@ -35,6 +35,8 @@ impl Location {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabSession {
+    #[serde(default)]
+    pub pinned: bool,
     pub id: Uuid,
     pub columns: Vec<PaneColumn>,
     pub panes: Vec<PaneSession>,
@@ -58,6 +60,8 @@ pub enum SplitLayout {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneSession {
+    #[serde(default)]
+    pub locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<(FileColumn, bool)>,
     pub location: Location,

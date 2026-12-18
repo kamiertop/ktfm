@@ -99,6 +99,14 @@ impl Browser {
         })
     }
 
+    pub(in crate::app) fn locate(&mut self, path: &Path) {
+        if let Some(position) = self.visible_position(path) {
+            self.select_entry(self.visible[position], Modifiers::default());
+            self.restore_row = None;
+            self.reveal_row = Some(position);
+        }
+    }
+
     /// 缓存命中时立即定位，否则等目录读取完成。用户手动改变选区会取消请求。
     pub(in crate::app) fn select_returned_folder(&mut self, path: PathBuf) {
         self.pending_selection = Some(PendingSelection {
@@ -580,6 +588,19 @@ mod tests {
     }
 
     #[test]
+    fn locate_replaces_multiple_selection_and_rejects_hidden_results() {
+        let mut browser = browser_with_entries();
+        browser.visible = vec![8, 2, 5];
+        browser.select_all();
+        let before = browser.selection_revision;
+        browser.locate(Path::new("/2"));
+        assert_eq!(selected_names(&browser), ["2"]);
+        assert_eq!(browser.reveal_row, Some(1));
+        assert!(browser.selection_revision > before);
+        browser.locate(Path::new("/1"));
+        assert_eq!(selected_names(&browser), ["2"]);
+    }
+    #[test]
     fn returning_to_parent_reveals_child_after_loading_or_from_cache() {
         for cached in [true, false] {
             let mut browser = browser_with_entries();
@@ -924,6 +945,7 @@ mod tests {
             .into_iter()
             .map(|name| Entry {
                 origin: vfs::EntryOrigin::Local,
+                identity: None,
                 name: name.into(),
                 path: format!("/{name}").into(),
                 kind: EntryKind::File,

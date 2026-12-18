@@ -81,6 +81,16 @@ impl App {
             self.open_directory_properties(window, cx);
             return;
         };
+        let entry = entry.clone();
+        self.open_entry_properties(&entry, window, cx);
+    }
+
+    pub(in crate::app) fn open_entry_properties(
+        &mut self,
+        entry: &vfs::Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let displayed_path = entry.display_path().unwrap_or(&entry.path).to_owned();
         let video_path = entry.path.clone();
         let kind = entry.kind;

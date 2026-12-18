@@ -63,6 +63,7 @@ pub struct Entry {
     pub name: OsString,
     pub path: PathBuf,
     pub origin: EntryOrigin,
+    pub identity: Option<FileIdentity>,
     pub kind: EntryKind,
     pub size: Option<u64>,
     pub modified: Option<SystemTime>,
@@ -159,6 +160,9 @@ fn read_directory_inner(
             name: item.file_name(),
             path,
             origin: EntryOrigin::Local,
+            identity: metadata
+                .as_ref()
+                .and_then(|m| FileIdentity::from_metadata(m).ok()),
             kind,
             size: metadata
                 .as_ref()
@@ -223,7 +227,9 @@ pub fn update_directory<S: std::hash::BuildHasher>(
 fn sort_directory_entries(entries: &mut [Entry]) {
     // 同类条目按原始名称排序，保留非 UTF-8 文件名。
     entries.sort_unstable_by(|a, b| {
-        (a.kind != EntryKind::Directory, &a.name).cmp(&(b.kind != EntryKind::Directory, &b.name))
+        (a.kind != EntryKind::Directory)
+            .cmp(&(b.kind != EntryKind::Directory))
+            .then_with(|| crate::natural_name(&a.name, &b.name))
     });
 }
 
@@ -287,6 +293,9 @@ impl PathEntryReader {
             name,
             path,
             origin: EntryOrigin::Local,
+            identity: metadata
+                .as_ref()
+                .and_then(|m| FileIdentity::from_metadata(m).ok()),
             kind,
             size: metadata
                 .as_ref()

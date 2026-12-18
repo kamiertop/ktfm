@@ -4,6 +4,8 @@
 pub mod clipboard;
 #[cfg(target_os = "linux")]
 pub mod desktop_thumbnail;
+#[cfg(target_os = "linux")]
+pub mod file_manager;
 pub mod media;
 pub mod mime;
 pub mod mount;

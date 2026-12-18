@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub(super) mod desktop;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use daemon::files::TransferMode;
@@ -9,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AppContext, Decorations, Entity, FocusHandle, Global, MouseButton, MouseDownEvent,
     NavigationDirection, Result, ScrollHandle, Task, Window, WindowBackgroundAppearance,
-    WindowDecorations, WindowHandle, WindowOptions, px, size,
+    WindowDecorations, WindowHandle, WindowOptions, div, px, size,
 };
 use settings::config::AppConfig;
 use settings::config::bookmark::{BookmarkKind, Bookmarks};
@@ -80,6 +83,10 @@ pub struct App {
     pub(super) session_save: Option<Task<()>>,
     pub(super) tag_state: Entity<TagState>,
     pub(super) tag_error: Option<String>,
+    pub(super) directory_modes: Vec<(settings::config::workspace::SavedPath, ViewMode)>,
+    pub(super) favorites: Vec<String>,
+    pub(super) palette: Option<super::palette::Palette>,
+    pub(super) history: VecDeque<super::palette::Record>,
     pub(super) workspace_dialog: Option<super::workspace::WorkspaceDialog>,
     pub(super) workspace_writable: bool,
     pub(super) workspace_error: Option<String>,
@@ -198,13 +205,17 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = home_directory();
-        let persist_session = target.is_none();
-        if persist_session {
+        let main_window = target.is_none();
+        let directories = if main_window {
+            launch_directories(std::env::args_os().skip(1).map(PathBuf::from))
+        } else {
+            Vec::new()
+        };
+        if main_window {
             let mut config = AppConfig::load_from_file().unwrap_or_else(|error| {
                 tracing::warn!(%error, "无法加载配置");
                 AppConfig::default()
             });
-            keymap::resolve_config_shortcuts(&mut config);
             if let Err(error) = keymap::bind_all(&config.shortcuts, cx) {
                 // 键位无效时退回默认配置，保证窗口按键始终可用。
                 tracing::warn!(%error, "无法加载快捷键");
@@ -226,7 +237,7 @@ impl App {
             .detach();
         let (mut workspace, workspace_error) = match workspace {
             Ok(workspace) => (workspace, None),
-            Err(error) if !persist_session => {
+            Err(error) if !main_window => {
                 tracing::warn!(%error, "无法读取窗口大小");
                 (Workspace::default(), None)
             }
@@ -235,7 +246,7 @@ impl App {
                 Some(format!("无法加载工作区：{error}")),
             ),
         };
-        if persist_session {
+        if main_window {
             let config = cx.global::<ActivePreferences>().0.view.recent;
             cx.set_global(super::workspace::Recent::new(
                 workspace.recent.clone(),
@@ -248,7 +259,7 @@ impl App {
         // 首次启动把 XDG 常用目录播种为普通书签（显示名跟随实际目录名，
         // 由用户 user-dirs 配置决定）。主目录固定在侧栏顶部，不参与播种。
         // 只播种一次，之后用户的增删不会被下次启动覆盖。
-        if persist_session && workspace_error.is_none() && !workspace.default_directories_seeded {
+        if main_window && workspace_error.is_none() && !workspace.default_directories_seeded {
             let directories = default_bookmarks();
             match Workspace::update(|stored| {
                 if stored.default_directories_seeded {
@@ -280,6 +291,13 @@ impl App {
         } else {
             let (tabs, active_tab) =
                 match &cx.global::<ActivePreferences>().0.general.startup_behavior {
+                    _ if !directories.is_empty() => (
+                        directories
+                            .iter()
+                            .map(|path| TabSeed::single(Some(Location::directory(path.clone()))))
+                            .collect(),
+                        0,
+                    ),
                     StartupBehavior::RestoreLastDir => {
                         restore_tabs(&workspace, tag_state.read(cx).loaded_tags(), home.clone())
                     }
@@ -339,10 +357,15 @@ impl App {
             bookmarks,
             bookmark_rename: None,
             bookmark_properties: None,
-            persist_session,
+            // 从桌面打开的目录不覆盖普通启动时恢复的会话。
+            persist_session: main_window && directories.is_empty(),
             session_save: None,
             tag_state,
             tag_error: None,
+            directory_modes: workspace.directory_modes,
+            favorites: workspace.favorite_commands,
+            palette: None,
+            history: VecDeque::new(),
             workspace_dialog: None,
             workspace_writable: workspace_error.is_none(),
             workspace_error,
@@ -384,7 +407,7 @@ impl App {
         cx.observe_global::<FileClipboard>(|_, cx| cx.notify())
             .detach();
         cx.observe(&app.bookmarks, |_, _, cx| cx.notify()).detach();
-        if persist_session {
+        if main_window {
             let writer = cx.global::<WorkspaceWriter>().clone();
             writer.watch_bookmarks(&app.bookmarks, cx);
             let release_writer = writer.clone();
@@ -410,6 +433,14 @@ impl App {
         )
         .detach();
         GeometrySaver::observe(window, cx);
+        #[cfg(target_os = "linux")]
+        {
+            if main_window {
+                desktop::install(app.bookmarks.clone(), directories.is_empty(), cx);
+            }
+            cx.observe_global::<desktop::Desktop>(|_, cx| cx.notify())
+                .detach();
+        }
         app.activate_tab(window, cx);
         app
     }
@@ -519,6 +550,9 @@ impl Render for App {
             .on_action(
                 cx.listener(|this, _: &OpenTerminal, window, cx| this.toggle_terminal(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &keymap::Palette, w, cx| this.commands(w, cx)))
+            .on_action(cx.listener(|this, _: &keymap::CopyAcross, w, cx| this.copy(w, cx)))
+            .on_action(cx.listener(|this, _: &keymap::MoveAcross, w, cx| this.move_files(w, cx)))
             .on_action(cx.listener(|this, _: &OpenPreferences, _, cx| this.open_preferences(cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 if this.file_name_editor.is_none()
@@ -636,6 +670,7 @@ impl Render for App {
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
             .child(self.title_bar(window, cx))
+            .children(update_notice(cx))
             .child(self.sidebar_and_panes(border, window, cx))
             .when(
                 !square
@@ -645,6 +680,7 @@ impl Render for App {
             )
             .children(self.bookmark_rename_view(cx))
             .children(self.bookmark_properties_dialog(cx))
+            .children(self.palette_view(cx))
             .children(self.workspace_dialog(cx))
             .children(self.file_name_dialog(cx))
             .children(self.file_properties_dialog(cx))
@@ -654,5 +690,59 @@ impl Render for App {
             .children(self.volume_unlock_dialog(cx))
             .children(self.trash_failure_dialog(cx))
             .children(self.copy_conflict_dialog(cx))
+    }
+}
+
+fn launch_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    paths
+        .filter_map(|path| std::path::absolute(path).ok())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+fn update_notice(cx: &mut Context<App>) -> Option<impl IntoElement> {
+    #[cfg(target_os = "linux")]
+    let version = desktop::available_update(cx)?;
+    #[cfg(not(target_os = "linux"))]
+    let version = None::<String>?;
+    Some(
+        gpui_kit::component::h_flex()
+            .justify_between()
+            .px_3()
+            .py_1()
+            .bg(cx.theme().list_active)
+            .child(
+                div()
+                    .id("open-release")
+                    .cursor_pointer()
+                    .child(format!("发现新版本 {version}，查看发布说明 ↗"))
+                    .on_click(|_, _, cx| {
+                        cx.open_url("https://github.com/kamiertop/ktfm/releases/latest")
+                    }),
+            )
+            .child(
+                div()
+                    .id("dismiss-release")
+                    .cursor_pointer()
+                    .child("关闭")
+                    .on_click(|_, _, cx| {
+                        #[cfg(target_os = "linux")]
+                        desktop::dismiss(cx);
+                    }),
+            ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_accepts_relative_and_absolute_directories_in_order() -> Result<()> {
+        let cwd = std::env::current_dir()?;
+        let parent = cwd.parent().unwrap().to_owned();
+        let paths = [PathBuf::from("."), std::env::current_exe()?, parent.clone()];
+        assert_eq!(launch_directories(paths.into_iter()), [cwd, parent]);
+        Ok(())
     }
 }

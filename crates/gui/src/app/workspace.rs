@@ -72,7 +72,7 @@ impl App {
         if config.enabled {
             Self::edit_recent(
                 RecentEdit::Visit(
-                    RecentEntry::Known {
+                    RecentEntry {
                         path: SavedPath(path),
                         directory,
                     },
@@ -305,7 +305,10 @@ mod tests {
 
     #[test]
     fn recent_history_requires_explicit_opt_in() {
-        let items = vec![RecentEntry::Legacy(SavedPath("/previous".into()))];
+        let items = vec![RecentEntry {
+            path: SavedPath("/previous".into()),
+            directory: false,
+        }];
         let config = RecentConfig::default();
         assert!(!config.enabled);
         assert_eq!(
@@ -322,8 +325,15 @@ mod tests {
     #[test]
     fn recency_is_unique_and_bounded() {
         let mut entries = Vec::new();
-        let visit =
-            |n: usize| RecentEdit::Visit(RecentEntry::Legacy(SavedPath(n.to_string().into())), 20);
+        let visit = |n: usize| {
+            RecentEdit::Visit(
+                RecentEntry {
+                    path: SavedPath(n.to_string().into()),
+                    directory: false,
+                },
+                20,
+            )
+        };
         for n in 0..23 {
             visit(n).apply(&mut entries);
         }
@@ -339,13 +349,22 @@ mod tests {
     #[test]
     fn removes_only_selected_recent_paths_and_preserves_order() {
         let mut entries = vec![
-            RecentEntry::Legacy(SavedPath("/a/file".into())),
-            RecentEntry::Legacy(SavedPath("/b/file".into())),
-            RecentEntry::Known {
+            RecentEntry {
+                path: SavedPath("/a/file".into()),
+                directory: false,
+            },
+            RecentEntry {
+                path: SavedPath("/b/file".into()),
+                directory: false,
+            },
+            RecentEntry {
                 path: SavedPath("/a".into()),
                 directory: true,
             },
-            RecentEntry::Legacy(SavedPath("/a/other".into())),
+            RecentEntry {
+                path: SavedPath("/a/other".into()),
+                directory: false,
+            },
         ];
         let remove = RecentEdit::Remove(HashSet::from([
             PathBuf::from("/a/file"),

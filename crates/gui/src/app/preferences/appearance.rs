@@ -292,11 +292,10 @@ impl Preferences {
                     ]
                     .into_iter()
                     .map(|(theme, label)| {
-                        preference_choice(label, label, self.draft.theme == theme, cx).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.change(window, cx, |draft| draft.theme = theme);
-                            }),
-                        )
+                        preference_choice(label, label, self.draft.general.theme == theme, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change(window, cx, |draft| draft.general.theme = theme);
+                            }))
                     }),
                 ),
             ))

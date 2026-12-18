@@ -1,4 +1,6 @@
 //! 在后台执行本地文件操作，目标同名时保留原有文件。
+mod local_edit;
+pub use local_edit::LocalEdit;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
@@ -138,6 +140,7 @@ pub(crate) enum TransferAction {
     Move,
     Copy { duplicate_in_place: bool },
     KeepBoth,
+    Fill(vfs::FileIdentity, vfs::FileIdentity),
 }
 
 impl TransferAction {
@@ -162,6 +165,13 @@ pub(crate) fn transfer_with_progress(
     }
     let resolved_directory = directory.canonicalize()?;
     let metadata = fs::symlink_metadata(source)?;
+    if let TransferAction::Fill(expected, destination) = action
+        && (!metadata.is_file()
+            || vfs::FileIdentity::from_metadata(&metadata)? != expected
+            || !destination.same_inode(vfs::FileIdentity::read(&resolved_directory)?))
+    {
+        return Err(io::Error::other("比较后源文件或目标目录已变化，请重新比较"));
+    }
     if metadata.is_dir() && resolved_directory.starts_with(source.canonicalize()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -202,6 +212,7 @@ pub(crate) fn transfer_with_progress(
         TransferAction::Copy {
             duplicate_in_place: false,
         } if same_directory => return Ok(None),
+        TransferAction::Fill(..) => false,
         TransferAction::KeepBoth => true,
         _ => same_directory,
     };
@@ -217,7 +228,11 @@ pub(crate) fn transfer_with_progress(
         &resolved_directory,
         name,
         &metadata,
-        unique,
+        if unique {
+            TransferAction::KeepBoth
+        } else {
+            action
+        },
         progress,
         before_publish,
     )?;
@@ -229,12 +244,22 @@ fn copy_payload(
     directory: &Path,
     name: &OsStr,
     metadata: &fs::Metadata,
-    unique: bool,
+    action: TransferAction,
     progress: TransferProgress<'_>,
     mut before_publish: impl FnMut(&Path),
 ) -> io::Result<OsString> {
     let estimate = match progress.estimate {
         Some(estimate) => estimate,
+        None if matches!(action, TransferAction::Fill(..)) => {
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt as _;
+            TransferEstimate {
+                logical_bytes: metadata.len(),
+                #[cfg(unix)]
+                allocated_bytes: metadata.blocks().saturating_mul(512),
+                ..TransferEstimate::default()
+            }
+        }
         None => progress
             .control
             .estimating(|| estimate_copy(source, progress.control))?,
@@ -248,11 +273,24 @@ fn copy_payload(
         .tempdir_in(directory)?;
     let staged = staging.path().join(name);
     let mut command = Command::new("cp");
-    command.args(["-a", "-T", "--"]).arg(source).arg(&staged);
+    // 补齐仅允许普通文件，即使预检后路径被换成目录也不递归。
+    if matches!(action, TransferAction::Fill(..)) {
+        command.args(["-P", "--preserve=all"]);
+    } else {
+        command.arg("-a");
+    }
+    command.args(["-T", "--"]).arg(source).arg(&staged);
     run_copy_process(&mut command, progress, size)?;
     before_publish(&staged);
+    if let TransferAction::Fill(expected, destination) = action
+        && (!fs::symlink_metadata(&staged)?.is_file()
+            || vfs::FileIdentity::read(source)? != expected
+            || !destination.same_inode(vfs::FileIdentity::read(directory)?))
+    {
+        return Err(io::Error::other("复制期间文件已变化，请重新比较"));
+    }
     progress.check_cancelled()?;
-    if !unique {
+    if action != TransferAction::KeepBoth {
         rename_without_replace(&staged, &directory.join(name))?;
         return Ok(name.to_owned());
     }
@@ -482,6 +520,7 @@ fn run_copy_process(
     #[cfg(target_os = "linux")]
     let process_io = PathBuf::from(format!("/proc/{}/io", child.id()));
     // 短任务尽快收尾，长任务再降低轮询频率。
+    let mut reported = 0_u64;
     let mut poll_interval = Duration::from_millis(4);
     let status = loop {
         if let Err(cancelled) = progress.check_cancelled() {
@@ -503,6 +542,11 @@ fn run_copy_process(
             && let Some(bytes) = output.lines().find_map(|line| line.strip_prefix("wchar: "))
             && let Ok(bytes) = bytes.parse()
         {
+            let current = u64::min(bytes, size);
+            progress
+                .control
+                .add_copied(current.saturating_sub(reported));
+            reported = reported.max(current);
             progress.copied(bytes, size);
         }
         thread::sleep(poll_interval);
@@ -518,6 +562,7 @@ fn run_copy_process(
         ));
     }
 
+    progress.control.add_copied(size.saturating_sub(reported));
     progress.check_cancelled()
 }
 

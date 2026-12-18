@@ -405,6 +405,23 @@ impl Browser {
         }
     }
 
+    pub(super) fn waiting_for_directory(&self) -> bool {
+        self.read_task.is_some()
+            && (matches!(self.state, DirectoryState::Loading { .. })
+                || self.coverage == SnapshotCoverage::Partial)
+    }
+    fn stop_waiting(&mut self, request: &Arc<AtomicBool>) -> bool {
+        if !self.waiting_for_directory() || !self.is_current_read(request) {
+            return false;
+        }
+        self.read_task = None;
+        self.refresh_pending = false;
+        self.fail_snapshot(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "目录长时间无响应，可从命令面板重新读取",
+        ));
+        true
+    }
     fn is_current_read(&self, request: &Arc<AtomicBool>) -> bool {
         self.read_task
             .as_ref()
@@ -1226,6 +1243,31 @@ mod tests {
     use vfs::{Directory, Entry, EntryKind};
 
     #[test]
+    fn late_timeout_cannot_cancel_the_next_directory() {
+        use super::{AtomicBool, ReadTask};
+        use gpui_kit::Task;
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut b = Browser::new(false);
+        b.state = DirectoryState::Loading { show_message: true };
+        let first = Arc::new(AtomicBool::new(false));
+        let next = Arc::new(AtomicBool::new(false));
+        for id in [&first, &next] {
+            b.read_task = Some(ReadTask {
+                cancelled: id.clone(),
+                _task: Task::ready(()),
+            });
+        }
+        assert!(first.load(Relaxed));
+        assert!(!b.stop_waiting(&first));
+        assert!(!next.load(Relaxed));
+        b.state = browser_with_entries().state;
+        b.coverage = super::SnapshotCoverage::Partial;
+        assert!(b.stop_waiting(&next));
+        assert!(next.load(Relaxed));
+        assert!(!b.is_current_read(&next));
+        assert!(matches!(b.state, DirectoryState::Failed(_)));
+    }
+    #[test]
     fn recent_order_is_independent_of_directory_and_trash_sorting() {
         use super::SortScope;
         use daemon::browse::{FileSort, SortColumn, SortDirection};
@@ -1248,6 +1290,7 @@ mod tests {
         let entries = (0..9)
             .map(|index| Entry {
                 origin: vfs::EntryOrigin::Local,
+                identity: None,
                 name: index.to_string().into(),
                 path: format!("/{index}").into(),
                 kind: EntryKind::File,

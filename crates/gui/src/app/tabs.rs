@@ -21,6 +21,7 @@ fn remaining_tab_index(active: usize, closed: usize, remaining: usize) -> usize 
 }
 
 pub(super) struct BrowserTab {
+    pub(super) pinned: bool,
     pub(super) id: Uuid,
     pub(super) panes: Vec<BrowserPane>,
     pub(super) active_pane: usize,
@@ -92,6 +93,10 @@ impl App {
             return;
         }
         let tab = &self.tabs[index];
+        if tab.pinned {
+            self.show_file_operation_notice("请先取消固定标签页".into(), false, cx);
+            return;
+        }
         if !tab.panes.iter().any(|pane| pane.terminal.is_running(cx)) {
             self.close_confirmed_tab(index, window, cx);
             return;
