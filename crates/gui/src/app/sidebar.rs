@@ -325,9 +325,9 @@ impl App {
             .overflow_y_scrollbar();
 
         div()
-            .w_full()
+            .size_full()
             .min_h_0()
-            .flex_shrink_0()
+            .overflow_hidden()
             .text_color(foreground)
             .child(
                 div()
@@ -393,6 +393,7 @@ fn sidebar_row_base(
     h_flex()
         .id(id)
         .h_8()
+        .flex_shrink_0()
         .px_1p5()
         .gap_2()
         .rounded_md()
@@ -518,7 +519,7 @@ fn volume_background(background: Hsla, filled: Hsla, used: f64) -> Background {
 
 fn section(cx: &gpui_kit::App) -> Div {
     let theme = cx.theme();
-    v_flex().gap_0p5().child(
+    v_flex().flex_shrink_0().gap_0p5().child(
         div()
             .mx_1()
             .mb_1()

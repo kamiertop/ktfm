@@ -671,7 +671,12 @@ impl Render for App {
             .text_color(cx.theme().foreground)
             .child(self.title_bar(window, cx))
             .children(update_notice(cx))
-            .child(self.sidebar_and_panes(border, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar_and_panes(border, window, cx)),
+            )
             .when(
                 !square
                     && window.is_resizable()
