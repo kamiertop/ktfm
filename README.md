@@ -159,6 +159,8 @@ bash build/package.sh
 
 安装后可以从应用菜单或运行 `ktfm` 启动。打包脚本会从程序读取最低 glibc 版本并写入依赖。若目标系统的 glibc 较旧，请在较旧的构建环境中重新打包。
 
+发布前，将 [更新日志](CHANGELOG.md) 中的 `## 未发布` 改为与标签一致的二级标题（例如 `## v0.2.0`），并同步更新 `crates/gui/Cargo.toml` 的版本号。CI 会将该标题下到下一个二级标题前的内容写入 GitHub Release，重新发布时会覆盖原有说明。标题缺失、重复或内容为空时，发布会失败。
+
 GitHub Actions 的 **Linux packages** 工作流支持手动运行，也会在推送与版本号匹配的标签（例如 `v0.1.0`）时构建。工作流在 Ubuntu 24.04 的 x86_64 和 ARM64 原生运行器上分别生成、解包并校验三种安装包并上传到 Actions 构建产物；标签触发时会在双架构均通过后自动创建或更新对应的 GitHub Release 并附带合并后的 `SHA256SUMS`（不自动 GPG 签名）。
 
 ARM64 主机使用同一条打包命令，产物位于 `target/packages/0.1.0/arm64/`。DEB 使用 `arm64`，RPM 和 Arch Linux ARM 使用 `aarch64`。本地脚本只构建当前主机架构。

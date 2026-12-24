@@ -48,6 +48,28 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 提取当前版本的更新日志
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          matches = [i for i, line in enumerate(lines) if line.rstrip() == f"## {tag}"]
+          if len(matches) != 1:
+              raise SystemExit(f"CHANGELOG.md 必须包含且仅包含一个标题：## {tag}")
+
+          start = matches[0] + 1
+          end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+          notes = "\n".join(lines[start:end]).strip()
+          if not notes:
+              raise SystemExit(f"CHANGELOG.md 中 {tag} 的更新日志为空")
+          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PYTHON
       - name: 下载安装包产物
         uses: actions/download-artifact@v4
         with:
@@ -66,8 +88,9 @@ jobs:
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           else
-            args=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag)
+            args=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag)
             if [[ "$GITHUB_REF_NAME" == *-* ]]; then
               args+=(--prerelease)
             fi
