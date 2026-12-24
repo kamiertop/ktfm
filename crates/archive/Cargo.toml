@@ -11,9 +11,9 @@ workspace = true
 [dependencies]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
+libc = "1.0.0-alpha"
 rustix.workspace = true
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "aes256"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256"] }
 tempfile = "3.27"
 vfs = { path = "../vfs" }
 zeroize = "1.9"

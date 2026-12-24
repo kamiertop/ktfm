@@ -17,6 +17,6 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 chrono = { workspace = true, features = ["serde"] }
 hex_color = { workspace = true, features = ["serde"] }
 turso.workspace = true
-futures-lite = "2"
+futures-lite = {workspace = true}
 serde_json = "1"
 tracing.workspace = true
