@@ -1,258 +1,80 @@
-## Feature
+<div align="center">
+  <img src="build/ktfm.svg" width="76" alt="">
+  <h1>ktfm</h1>
+  <p><strong>A Linux file manager with split panes, content search and a built-in terminal.</strong></p>
+  <p>
+    <strong>English</strong> · <a href="docs/README_CN.md">简体中文</a>
+  </p>
+  <p>
+    <a href="https://github.com/kamiertop/ktfm/releases/latest">Download</a> ·
+    <a href="https://kamiertop.github.io/ktfm/">Demos</a> ·
+    <a href="docs/guide.md">User guide</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
+  </p>
+</div>
 
-- 窗口顶部统一管理标签页，使用 `Ctrl+Tab` 和 `Ctrl+Shift+Tab` 切换，`Ctrl+W` 关闭整个标签页（保留最后一个标签页）
-- 每个标签页可独立左右、上下分栏，最多六个窗格。`Ctrl+Shift+W` 仅关闭当前窗格，保留最后一个窗格。使用工具栏合并时保留活动窗格。如果待关闭的窗格中有运行中的终端，会先提示确认。启动时选择恢复上次会话，可恢复各标签页的布局、目录和活动窗格
-- 拖动文件到其他标签页上稍作停留即可切换。将标签页拖出窗口可在新窗口打开整组目录和布局，搜索、选区与滚动位置随窗格一起恢复。有运行中终端的标签页会保留在原窗口
-- 标题栏的隐藏文件按钮只作用于当前窗格
-- 可配置
-  - 双击空白处返回上一级
-  - 快捷键
-  - 视图（网格/列表）
-  - 删除（直接删除、放入回收站）
-  - 单击进入文件夹/双击进入文件夹
-  - 启动时打开的目录
-  - 自动解压
-  - 空白区域双击操作
-  - 空白区域单击操作
-  - 中键点击标签页操作（默认关闭）
-  - 中键点击文件夹操作
-  - Ctrl+鼠标滚轮操作（默认缩放）
-  - 拖拽之后的放置策略
-- 书签、标签和可选的最近访问
-- 快速创建副本、磁盘空间预检查、文件内容搜索和自定义脚本
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/split-en-dark.png">
+  <img src="docs/screenshots/split-en.png" width="100%" alt="Four tabs and five demo drives in ktfm. The Atlas tab shows a file list and Bash terminal on the left, with SVG previews on the right.">
+</picture>
 
-## 文件操作与浏览
+Browse source files and run Git commands in the left pane while keeping the exported icons in view on the right. Each tab supports up to six panes. Save the window as a workspace to restore your folders, split ratios, views and zoom levels.
 
-返回上一级目录时，刚离开的文件夹会被选中并滚动到可见位置。
+## Install
 
-在普通目录中选中文件或文件夹，按 Ctrl+D 或右键选择「创建副本」。
-支持多选，自动避开已有名称，保留剪贴板内容。可以在偏好设置中更改快捷键。
+Get the package for your distribution and CPU from [GitHub Releases](https://github.com/kamiertop/ktfm/releases/latest). Run the matching command in the download folder, replacing the example filename with the one you downloaded.
 
-拖拽文件时，将指针停在目标窗格内容区的上边缘或下边缘可自动滚动。
-越靠近边缘滚动越快，移回中间即停止。列表和网格均支持。
-
-Linux 上批量复制会在首次写入前汇总无冲突项目所需的空间。同名项目在选择保留两份或合并后按实际复制的项目检查。
-跨盘移动逐项检查。估算使用源文件占用的磁盘块，同一次复制中的硬链接只计一次。
-目录会递归统计，不跟随符号链接。流式解压按已知大小逐个检查归档成员，
-加密 7z 使用条目总大小。未知大小的压缩流和不报告容量的文件系统仍依赖实际写入结果。
-预检查不会预留空间。文件系统的块大小、压缩和稀疏文件支持差异都可能导致实际用量与估计不同。
-
-「偏好设置 → 视图」中可启用最近访问（默认关闭，对应 `[view.recent]` 的 `enabled`）。
-点击侧栏「最近访问」后，文件区按访问时间从新到旧显示记录，单选时导航栏显示完整路径。
-选中记录后按 `Delete` 或右键选择「从最近访问中移除」，原文件和文件夹会保留。
-`Ctrl+A` 只选中当前可见的记录，受搜索条件和当前窗格的隐藏文件开关影响。
-默认保留 20 条，偏好设置中可调为 1–100 条，对应 `[view.recent]` 的 `limit`。
-记录保存在 `workspace.toml`，关闭此选项会清除已有记录。
-
-列表模式下，在状态栏「显示选项 → 列表列设置」勾选「标签」。
-列宽不足时用 `+N` 显示剩余数量。每个标签分别显示颜色和名称，悬停可查看全部名称。显示状态、列宽和列顺序随工作区保存。
-
-右键点击文件夹、书签或设备，选择「在分屏中打开」，优先在右侧打开，横向已满时尝试在下方打开。
-
-## 批量重命名
-
-在同一普通目录中多选文件或文件夹，按 `F2` 或右键选择「批量重命名」。按当前显示顺序编号，可以调整起始编号和步长。用「上一页」「下一页」检查所有变更，确认后按 Enter。
-
-| 模板 | 效果 |
-| --- | --- |
-| `旅行_{num:03}` | 从 1 开始时，`a.jpg`、`b.jpg` 变为 `旅行_001.jpg`、`旅行_002.jpg` |
-| `备份_{stem}` | 给原名加前缀，保留扩展名 |
-| `{stem}_{num}` | 在扩展名前加不补零的编号 |
-
-只需替换文字时将模板设为 `{stem}`。查找和替换作用于原名，启用「正则」后替换栏可用 `$1` 等捕获组。大小写转换作用于生成的名称。文件保留最后一个扩展名，目录使用完整名称。
-
-预览会拒绝重复目标、已有路径和非法名称，不支持直接互换名称。打开对话框时记录源项目身份，修改规则和执行时都会重新核对。支持同一文件的多个硬链接，执行时拒绝覆盖。如果部分项目失败，已完成的更改会保留，可按 `Ctrl+Z` 一次撤销成功项。
-
-## 工作区与标签页
-
-点击标题栏右侧的「工作区」，输入名称后选择「保存当前布局」。快照包含当前窗口的所有标签页、分栏比例、目录、活动标签页及窗格、排序、视图模式、缩放和隐藏文件开关。命名工作区单独保存在 `workspace.toml`，日常浏览只自动更新上次会话。要更新快照，输入原名并确认覆盖。
-
-切换前请先保存需要保留的布局。切换会替换当前窗口中的标签页，遇到运行中的终端或文件任务会暂停切换。搜索、选区和终端进程不写入命名工作区。删除工作区只移除布局记录。
-
-`Ctrl+Shift+T` 按关闭顺序从近到远恢复本窗口最近关闭的 10 个标签页，包括分栏布局。关闭含有运行中终端的标签页时会要求确认，包括隐藏的终端。关闭记录仅在内存中保存，不恢复终端进程。拖出到新窗口的标签页不计入关闭记录。
-
-## 选择与复制路径
-
-- `Ctrl+G` 按文件名通配符选择，例如 `*.jpg`、`report-??.pdf`、`*.{rs,toml}`。匹配区分大小写，仅作用于当前可见项目。输入后可直接按 `Enter` 提交，也可用 `Tab` 在输入框、「按通配符选择」和「取消」之间循环，`Shift+Tab` 反向切换。按钮聚焦时按 `Enter` 或空格执行。
-- `Ctrl+I` 反选当前可见项目。也可以从文件区空白处的右键菜单使用这两项操作。
-- `Ctrl+Alt+C` 将选中项目的绝对路径逐行复制为文本。右键「复制路径」还可选择相对于当前目录的路径或文件 URI。多选时按显示顺序复制。复制路径成功后会清除之前待粘贴的文件，已开始的传输不受影响。
-- 快捷键可在偏好设置中修改。手写 `[shortcuts]` 时统一使用数组，例如 `copy = ["ctrl-c", "f9"]`。使用 `undo = []` 解绑，省略字段则使用默认键。
-
-## 文件内容搜索
-
-内容搜索直接使用 ripgrep 的 Rust 库，无需安装 `rg` 命令。普通目录下按 Ctrl+F，
-按 Tab 或点击搜索栏的 **rg** 切换文件名搜索与内容搜索。
-内容搜索递归列出匹配的文件，每个文件只显示一次。
-可用 Aa 区分大小写，用 .* 启用正则表达式。隐藏文件跟随当前标签页的显示状态，
-默认搜索被 Git 忽略的文件，点击 `.gitignore` 可启用忽略规则。可在搜索框下方输入扩展名（如 `rs,toml`，不带点）和要排除的目录名（如 `target,node_modules`），多项用英文逗号分隔。
-
-单选结果后，窗格底部显示该文件前 3 个匹配行的行号和片段，高亮每行首处匹配。点击片段跳转到对应行，按顺序尝试已安装的 VS Code、VSCodium、VS Code Insiders、Kate、Zed。
-
-每个搜索线程的行缓冲区上限为 16 MiB，遇到超长且无法装入缓冲区的行时会计入读取错误并继续搜索其他文件。此前已命中的文件和匹配片段仍会保留。
-
-## 自定义脚本
-
-打开「偏好设置 → 自定义脚本」即可添加、编辑、排序、启用或停用脚本。
-填写菜单名称，输入程序名或浏览选择可执行文件，按需选择适用对象和扩展名。
-每行参数独立传递，包含空格时也无需加引号。新脚本默认传入 `{path}`。
-程序可填 PATH 中的名称或可执行文件的绝对路径。保存启用的脚本时会检查程序能否执行。
-偏好设置会为新脚本生成 ID。手写配置时，每个脚本必须有唯一的非零 UUID，可用 `uuidgen` 生成。编辑已有脚本时请保留 ID。
-多个窗口分别修改不同脚本时会自动合并，修改同一条发生冲突时请核对后再保存。
-保存后右键菜单立即生效。在编辑页确认删除仅移除配置，保留磁盘上的脚本文件。
-
-也可以在 Linux 的 `~/.config/ktfm/config.toml`（或 `$XDG_CONFIG_HOME/ktfm/config.toml`）
-末尾添加以下配置并重启。单选匹配的项目后，右键打开「自定义脚本」。
-
-```toml
-[[custom_actions]]
-id = "c4d1ba57-a2e8-4371-90e9-cc7055248197"
-name = "用 VS Code 打开目录"
-command = "code"
-target = "directory"
-args = ["{path}"]
-
-[[custom_actions]]
-id = "cbca7dde-b403-4caf-872e-ad6d91514cba"
-name = "用 GIMP 编辑"
-command = "gimp"
-target = "file"
-extensions = ["jpg", "jpeg", "png"]
-args = ["{path}"]
-```
-
-`target` 可选 `file`、`directory` 或 `any`（默认）。指定 `extensions` 后仅匹配文件，
-扩展名不带点，忽略 ASCII 大小写。参数支持完整路径 `{path}`、父目录 `{parent}`、
-文件名 `{name}` 和去掉最后一个扩展名的名称 `{stem}`。
-程序在所选项目的父目录运行，每个数组元素作为一个参数传递，不做 Shell 展开。
-只配置可信的程序或可执行脚本。脚本对文件的修改不进入 ktfm 的撤销记录。
-
-## Linux 构建
-
-仓库在 `rust-toolchain.toml` 中固定 Rust 1.100.0。使用 rustup 运行 Cargo 时，会自动选择该版本，并在缺失时安装工具链、Clippy 和 rustfmt。
-
-用 `cargo fmt-module` 格式化代码并按模块整理导入，用 `cargo fmt-module --check` 检查格式。
-
-「打开方式」通过 GIO 查询并启动桌面应用。构建时需要安装 GIO 开发文件，并确保 `pkg-config --modversion gio-2.0` 能找到它。
-
-解压功能使用 libarchive，构建时需要安装对应的开发包（例如 Fedora 的 `libarchive-devel` 或 Debian 的 `libarchive-dev`）。默认双击压缩包时就地解压，可在「偏好设置 → 操作行为」改为用默认应用打开。
-
-优先考虑运行性能时，使用 `cargo build -p gui --profile fast`，产物位于 `target/fast/gui`。此配置启用全程序 LTO 和单编译单元优化，关闭调试信息并移除可裁剪的符号。
-
-## Linux 打包
-
-在 Linux 上安装上述构建依赖、Python 3.11+、binutils、desktop-file-utils 和 Go，然后在仓库根目录执行以下命令。已有 nFPM 时可以跳过第一行。
-
-```bash
-GOBIN="$PWD/target/tools" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.4
-bash build/package.sh
-```
-
-默认一次构建 RPM、DEB 和 Arch Linux 二进制包。只需要一种时，使用 `bash build/package.sh rpm`、`bash build/package.sh deb` 或 `bash build/package.sh arch`。脚本读取 `crates/gui/Cargo.toml` 的版本号，使用锁定依赖的 `fast` 配置构建。支持在 x86_64 和 aarch64 的 GNU/Linux 主机上原生构建。
-
-以 0.1.0 的 x86_64 版本为例，进入 `target/packages/0.1.0/amd64/`，先运行 `sha256sum -c SHA256SUMS`，再按发行版选择安装命令。
-
-| 系统 | 安装命令 |
-| --- | --- |
-| Fedora | `sudo dnf install ./ktfm-0.1.0-1.x86_64.rpm` |
-| Debian / Ubuntu | `sudo apt install ./ktfm_0.1.0-1_amd64.deb` |
-| Arch Linux | `sudo pacman -U ./ktfm-0.1.0-1-x86_64.pkg.tar.zst` |
-
-安装后可以从应用菜单或运行 `ktfm` 启动。打包脚本会从程序读取最低 glibc 版本并写入依赖。若目标系统的 glibc 较旧，请在较旧的构建环境中重新打包。
-
-发布前，将 [更新日志](CHANGELOG.md) 中的 `## 未发布` 改为与标签一致的二级标题（例如 `## v0.2.0`），并同步更新 `crates/gui/Cargo.toml` 的版本号。CI 会将该标题下到下一个二级标题前的内容写入 GitHub Release，重新发布时会覆盖原有说明。标题缺失、重复或内容为空时，发布会失败。
-
-GitHub Actions 的 **Linux packages** 工作流支持手动运行，也会在推送与版本号匹配的标签（例如 `v0.1.0`）时构建。工作流在 Ubuntu 24.04 的 x86_64 和 ARM64 原生运行器上分别生成、解包并校验三种安装包并上传到 Actions 构建产物；标签触发时会在双架构均通过后自动创建或更新对应的 GitHub Release 并附带合并后的 `SHA256SUMS`（不自动 GPG 签名）。
-
-ARM64 主机使用同一条打包命令，产物位于 `target/packages/0.1.0/arm64/`。DEB 使用 `arm64`，RPM 和 Arch Linux ARM 使用 `aarch64`。本地脚本只构建当前主机架构。
-
-## 通用设置
-
-在「偏好设置 → 通用」中选择启动目录或恢复上次会话。以下选项独立生效，默认关闭。
-
-- **启动时自动检查更新** 在普通启动时通过 curl 查询 GitHub 的最新正式发布。直接打开指定目录时跳过检查。也可点击「检查更新」，发现新版本后查看发布说明。程序不会自动下载或安装软件。
-- **接收「在文件夹中显示」请求** 在 ktfm 运行时注册会话总线接口 `org.freedesktop.FileManager1`。支持本地文件 URI 的 `ShowFolders`、`ShowItems` 和 `ShowItemProperties`。同一目录的多个定位目标会在同一窗口选中。若服务名已被其他文件管理器占用，ktfm 会显示提示，释放服务名后可关闭再开启此选项。退出 ktfm 时释放服务名。
-
-### 设为默认文件管理器
-
-安装后在「通用」中点击「设为默认」，即可更改当前用户的文件夹关联。也可在终端中操作。
-
-安装后可以用 `ktfm .` 打开当前目录，也可以传入多个本地目录，每个目录打开一个标签页。显式传入目录时不会覆盖上次自动保存的会话。
-
-先记录原来的目录关联，再为当前用户设置默认应用并测试。
-
-```bash
-xdg-mime query default inode/directory
-xdg-mime default io.github.kamiertop.ktfm.desktop inode/directory
-xdg-open "$HOME"
-```
-
-恢复时把第二条命令中的桌面文件名换成原值。目录关联和 D-Bus 请求分别设置。
-
-## 用户配置、数据和缓存
-
-安装包只安装可执行文件、桌面入口和应用图标。安装、升级和卸载均不写入用户主目录。下表中的路径以 Linux 默认目录为例。
-
-| 内容 | 默认路径 | 可自定义的根目录 |
+| Distribution | x86-64 example | ARM64 package suffix |
 | --- | --- | --- |
-| 用户偏好与快捷键 | `~/.config/ktfm/config.toml` | `XDG_CONFIG_HOME` |
-| 书签、命名工作区与会话 | `~/.config/ktfm/workspace.toml` | `XDG_CONFIG_HOME` |
-| 自定义文件图标 | `~/.config/ktfm/icons/` | `XDG_CONFIG_HOME` |
-| 标签与文件关联 | `~/.local/share/ktfm/tags.db` | `XDG_DATA_HOME` |
-| 桌面共享缩略图 | `~/.cache/thumbnails/` | `XDG_CACHE_HOME` |
+| Debian / Ubuntu | `sudo apt install ./ktfm_0.2.0-1_amd64.deb` | `_arm64.deb` |
+| Fedora | `sudo dnf install ./ktfm-0.2.0-1.x86_64.rpm` | `.aarch64.rpm` |
+| Arch Linux / Arch Linux ARM | `sudo pacman -U ./ktfm-0.2.0-1-x86_64.pkg.tar.zst` | `-aarch64.pkg.tar.zst` |
 
-缺少 `config.toml` 时，ktfm 使用内置默认值创建文件。缺少 `workspace.toml` 时从空工作区启动，首次保存时创建。新建的两个 TOML 文件权限均为 `0600`。
+Launch **ktfm** from the app menu, run `ktfm .` to open the current folder, or pass several folders to open them in separate tabs.
 
-备份前请退出所有 ktfm 实例，复制配置和数据目录中的两个 `ktfm/` 文件夹。标签数据库可能还有 `tags.db-wal` 等配套文件，建议一起保留。缩略图可重新生成，无需备份。「偏好设置 → 缓存」只清理标记为 ktfm 生成的缩略图。
+> **On the main branch** · English and Simplified Chinese are available under **Preferences → General → Language** (<kbd>Ctrl</kbd> + <kbd>P</kbd>). The screenshots show this development version. For English support before the next release, [build from source](#build-from-source).
 
-## 自定义文件图标
+## Try it in two panes
 
-把 SVG 或 PNG 放在 ktfm 配置目录的 `icons/` 子目录里。Linux 默认是
-`~/.config/ktfm/icons/`，设置了 `XDG_CONFIG_HOME` 时则是
-`$XDG_CONFIG_HOME/ktfm/icons/`。新增或替换后重启 ktfm 即可，无需重新编译。
+1. **Open a second folder.** Press <kbd>Ctrl</kbd> + <kbd>→</kbd> to split right, then navigate to the destination. Use <kbd>F5</kbd> to copy or <kbd>F6</kbd> to move selected items to another pane.
+2. **Find a line of code.** Press <kbd>Ctrl</kbd> + <kbd>F</kbd>, type a word and click **rg**. Narrow results to `rs,toml`, exclude `target`, then select a file to preview up to three matching lines. Click a snippet to open it in a supported editor.
+3. **Rename a set of files.** Press <kbd>Ctrl</kbd> + <kbd>G</kbd>, enter `*.svg`, then press <kbd>F2</kbd> with multiple files selected. Preview `{stem}_{num:03}` to turn `go.svg` into `go_001.svg` before applying the changes.
 
-- 图标文件名用小写扩展名，例如 `pdf.svg` 匹配 `.pdf`，`tar.zst.png` 匹配 `.tar.zst`。
-- 也可以用 MIME 名称，把斜杠换成连字符，例如 `text-markdown.svg`，或只用子类型，例如 `markdown.svg`。
-- 想让图标随 ktfm 一起发布，把同样命名的文件放到仓库的 `assets/icons/`，下次构建会自动打包。
+| Search inside files | Preview a batch rename |
+| :---: | :---: |
+| [![Content search with a highlighted match](docs/screenshots/search-en.png)](docs/screenshots/search-en.png) | [![Original names next to numbered SVG filenames](docs/screenshots/batch-en.png)](docs/screenshots/batch-en.png) |
 
-网格中的缩略图优先显示。文件图标依次使用用户图标、随程序发布的图标、系统主题图标以及内置的通用图标。
+## Keyboard shortcuts
 
-## 媒体缩略图
+Open the command palette with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>. Search for a shortcut action in either language, or choose **Manage Favorite Commands** to pin frequently used actions to the top.
 
-Linux 上默认使用 Nautilus 同款的 GNOME 缩略图工厂，按 MIME 类型为图片和视频选择系统助手。系统缺少工厂或无法生成预览时可回退到 FFmpeg。在「偏好设置 → 视图」可关闭 GNOME 工厂。两种方式都复用桌面的共享缩略图缓存。
+| Action | Default |
+| --- | --- |
+| New tab / reopen a closed tab | `Ctrl+T` / `Ctrl+Shift+T` |
+| Split in a direction / close the current pane | `Ctrl+Arrow` / `Ctrl+Shift+W` |
+| Select by pattern / invert selection | `Ctrl+G` / `Ctrl+I` |
+| Duplicate / undo a supported file operation | `Ctrl+D` / `Ctrl+Z` |
+| Copy absolute paths | `Ctrl+Alt+C` |
+| Preview a file with GNOME Sushi / inspect a folder | `Space` |
+| Open terminal | <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> |
+| Configure shortcuts | `Ctrl+P` → **Shortcuts** |
 
-用 `RUST_LOG=ktfm_perf=debug cargo run -p gui --profile fast` 可查看标签切换、缓存读取和缩略图生成耗时。
+The [user guide](docs/guide.md) covers comparing folders, retrying failed copies, adding scripts, creating archives and configuring desktop integration.
 
-## 快速预览
+## Build from source
 
-Linux 上安装 GNOME Sushi 后，在文件列表或网格中选中文件并按空格，
-即可预览 PDF、图片、视频等 Sushi 支持的内容；选中文件夹时按空格打开属性。
-再次按空格关闭文件预览。此快捷键可在「偏好设置 → 快捷键」中修改，
-文件属性仍可使用 Alt+Enter。
+ktfm uses Rust and GPUI. Install rustup and the Linux build dependencies. On Ubuntu 24.04, run the following commands in a terminal.
 
-## 命令面板与多窗格操作
+```bash
+sudo apt install build-essential git pkg-config libglib2.0-dev libarchive-dev \
+  libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev \
+  libfontconfig1-dev libssl-dev libclang-dev
 
-在文件区按 Ctrl+Shift+P，输入名称筛选命令。用 ↑、↓ 循环选择，按 Enter 执行高亮项，也可以直接点击。Esc 关闭。单选时会列出适用的自定义脚本。「文件任务与历史」显示运行中任务和本窗口最近 50 次任务结果，每次最多展示 100 条错误。
+git clone https://github.com/kamiertop/ktfm.git
+cd ktfm
+cargo run --locked -p gui
+```
 
-在普通目录选中文件，按 F5 复制或 F6 移动，再选择另一个窗格的目标目录。三个快捷键均可在偏好设置中修改。普通目录默认按名称自然排序，例如图2排在图10之前。
+The repository pins the Rust toolchain. For an optimized binary, run `cargo build --locked -p gui --profile fast` and launch `target/fast/gui`. See [packaging and checks](docs/guide.md#packaging-and-checks) for release builds.
 
-在两个窗格中打开不同目录，从命令面板选择「比较目录」。以活动窗格为源，比较当前层级的名称、类型、大小和修改时间，不校验内容。列表末尾可复制全部待补齐文件，筛选只影响显示。仅补齐目标端缺少的非隐藏普通文件，跳过目录和符号链接。执行补齐时重新核对源文件身份与目标目录。文件已被替换或目标已存在时，该项报错并保留目标内容。
-
-## 任务进度和重试
-
-复制任务卡片显示平均逻辑传输速率。有可用进度时，任务运行一秒后估算剩余时间。复制进度按顶层项目分配权重，不同文件大小差异较大时估计会波动。Linux 下运行至少 10 秒的文件任务结束时尝试通过 `notify-send` 发送桌面通知，通知不包含路径。
-
-同一窗口一次只执行一个普通文件任务，归档任务可并行。模板、链接和权限变更也会记录在任务历史。
-
-从命令面板打开「文件任务与历史」，点击错误下方的「重试复制」重新读取原路径并提交复制。仅重试能确认目标目录的顶层失败项。取消、合并目录内部失败、原地创建副本、整批空间预检失败和移动删除等操作不提供自动重试。历史仅保留在本窗口。
-
-## 日常操作
-
-按 Ctrl+Shift+P 打开命令面板，输入以下操作名。
-
-- 「快速定位文件」按名称筛选当前可见条目，选中并滚动到目标。路径输入时按 Tab 补全当前建议，普通搜索时 Tab 仍切换内容搜索。
-- 「固定标签页」防止误关闭，拖出固定标签时保留原标签。「锁定目录」使当前窗格的导航、前进和后退在新标签打开。再次执行可解除。两项状态随会话、命名工作区保存。
-- 「记住此目录当前视图」记录网格或列表模式。切换模式后重新保存即可更新。选择「忘记此目录的视图」清除记录。
-- 「管理收藏操作」将常用快捷键动作置顶并加星。收藏和目录视图保存在 workspace.toml，其他已打开窗口重新加载配置前可能仍显示旧值。
-- 「从模板新建」提供笔记.md、脚本.sh、文档.txt，已有同名文件时创建失败并保留原件。新脚本默认无执行权限。
-- Linux 下，在普通目录选中一个条目，可在同目录创建 .link 软链接。普通文件还可创建 .hardlink 硬链接或设置 600、644、700、755 权限。硬链接共享权限。模板、链接和权限操作不进入 Ctrl+Z 撤销历史。
-- 「重新读取目录」可放弃当前等待并再次加载。手动重新读取会绕过目录缓存。普通目录初次读取连续 60 秒没有进展时停止等待，已显示部分条目和后台驻留的标签页也适用，后台阻塞的系统调用可能稍后才返回。
+[Report a bug](https://github.com/kamiertop/ktfm/issues) · [Security policy](SECURITY.md) · [Translation files](crates/gui/locales/)

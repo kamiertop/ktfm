@@ -1,17 +1,26 @@
-# 更新日志
+# Changelog
+
+[简体中文](docs/CHANGELOG_CN.md) · [Back to ktfm](README.md)
+
+## Unreleased
+
+### Added
+
+- Switch between English, Simplified Chinese and the system default in **Preferences → General** without restarting ktfm.
+- Find shortcut actions by English or Chinese name in the command palette and shortcut settings.
 
 ## v0.2.0
 
-### ✨ 新增功能
+### Added
 
-- Linux 支持跨应用复制、剪切和粘贴文件。
-- 重新设计项目官网，新增原生界面演示，统一应用图标。
+- Copy, cut and paste files between ktfm and other Linux applications.
+- Explore the redesigned website with demos recorded in ktfm. The app and website now use the same icon.
 
-### 🐛 问题修复
+### Fixed
 
-- 修复设备列表过长时侧边栏无法正常滚动的问题。
-- 修复路径补全候选项显示不完整的问题，优先补全目录本身，再补全其子项。
+- The sidebar now scrolls through long lists of storage devices.
+- Path completion shows all suggestions and completes the directory itself before suggesting its children.
 
-### 🔧 其他改进
+### Maintenance
 
-- 升级 gpui-kit 至 1.1.0，并更新多项项目依赖。
+- Updated gpui-kit to 1.1.0 and refreshed workspace dependencies.
