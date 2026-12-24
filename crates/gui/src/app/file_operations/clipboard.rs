@@ -32,17 +32,17 @@ fn path_text(action: FileAction, path: &Path, base: Option<&Path>) -> Result<Str
     if action == FileAction::CopyUri {
         return url::Url::from_file_path(path)
             .map(String::from)
-            .map_err(|()| "无法转换为文件 URI");
+            .map_err(|()| tr!("file.could_not_convert_to_file_uri"));
     }
     let path = if action == FileAction::CopyRelative {
         base.and_then(|base| path.strip_prefix(base).ok())
-            .ok_or("所选项目不在当前目录中")?
+            .ok_or(tr!("file.selection_is_outside_the_current_folder"))?
     } else {
         path
     };
     path.to_str()
         .map(str::to_owned)
-        .ok_or("路径不是 UTF-8 文本，请使用文件 URI")
+        .ok_or(tr!("file.path_is_not_utf_8_use"))
 }
 
 impl App {
@@ -57,7 +57,7 @@ impl App {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
                 cx.global_mut::<FileClipboard>().clear_transfer();
                 self.show_file_operation_notice(
-                    format!("已复制 {} 条路径", lines.len()),
+                    tr!("file.paths_copied", value = lines.len()),
                     false,
                     cx,
                 );
@@ -224,8 +224,8 @@ impl FileClipboard {
 
 pub(in crate::app) fn clipboard_marker(mode: TransferMode, cx: &gpui_kit::App) -> Stateful<Div> {
     let (icon, label) = match mode {
-        TransferMode::Move => (IconName::Scissors, "已剪切，等待粘贴"),
-        TransferMode::Copy => (IconName::Copy, "已复制到剪贴板"),
+        TransferMode::Move => (IconName::Scissors, tr!("file.cut_ready_to_paste")),
+        TransferMode::Copy => (IconName::Copy, tr!("file.copied_to_clipboard")),
     };
     let theme = cx.theme();
     h_flex()
@@ -292,7 +292,7 @@ impl App {
         #[cfg(target_os = "linux")]
         let action_error = sys::clipboard::copy_files(&paths, action == FileAction::Cut)
             .err()
-            .map(|error| format!("无法复制到系统剪贴板：{error}"));
+            .map(|error| tr!("file.could_not_copy_to_system_clipboard", error = error));
         #[cfg(not(target_os = "linux"))]
         let action_error = None;
         let clipboard = cx.global_mut::<FileClipboard>();

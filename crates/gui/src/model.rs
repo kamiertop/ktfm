@@ -51,5 +51,31 @@ pub fn entry_appearance(kind: EntryKind, path: &Path) -> (IconName, &'static str
         FileType::Code => IconName::FileCode,
         FileType::Symlink => IconName::Link,
     };
-    (icon, kind.label(), kind.previewable())
+    let label = match kind {
+        FileType::Folder => tr!("kind.folder"),
+        FileType::Video => tr!("kind.video"),
+        FileType::Audio => tr!("kind.audio"),
+        FileType::ImagePreview | FileType::Image => tr!("kind.image"),
+        FileType::Archive => tr!("kind.archive"),
+        FileType::Pdf => tr!("kind.pdf"),
+        FileType::Word => tr!("kind.word"),
+        FileType::PowerPoint => tr!("kind.powerpoint"),
+        FileType::Excel => tr!("kind.excel"),
+        FileType::Csv => tr!("kind.csv"),
+        FileType::Tsv => tr!("kind.tsv"),
+        FileType::Document => tr!("kind.document"),
+        FileType::Presentation => tr!("kind.presentation"),
+        FileType::Spreadsheet => tr!("kind.spreadsheet"),
+        FileType::Text => tr!("kind.text"),
+        FileType::Book => tr!("kind.book"),
+        FileType::Mail => tr!("kind.mail"),
+        FileType::Calendar => tr!("kind.calendar"),
+        FileType::Contact => tr!("kind.contact"),
+        FileType::Code => tr!("kind.code"),
+        FileType::File => tr!("kind.file"),
+        FileType::Symlink => tr!("kind.symlink"),
+        FileType::Other => tr!("kind.other"),
+        FileType::Missing => tr!("kind.missing"),
+    };
+    (icon, label, kind.previewable())
 }

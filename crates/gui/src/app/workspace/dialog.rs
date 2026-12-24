@@ -35,13 +35,13 @@ impl App {
         if !self.pane_changes_allowed() {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("工作区名称"));
+        let input = cx.new(|cx| crate::i18n::input("workspace.workspace_name", window, cx));
         input.update(cx, |input, cx| input.focus(window, cx));
         self.workspace_dialog = Some(WorkspaceDialog {
             input,
             saved: BTreeMap::new(),
             busy: true,
-            message: "正在读取…".into(),
+            message: tr!("preferences.reading").into(),
             confirm: None,
         });
         self.load_workspaces(Workspace::load, cx);
@@ -67,7 +67,7 @@ impl App {
                     match result {
                         Ok(workspace) => {
                             dialog.saved = workspace.workspaces;
-                            dialog.message = "保存当前窗口的全部标签页、窗格布局和视图设置".into();
+                            dialog.message = tr!("workspace.save_hint").into();
                         }
                         Err(e) => dialog.message = e.to_string(),
                     }
@@ -101,17 +101,17 @@ impl App {
         dialog.confirm = None;
         let name = name.trim().to_owned();
         if name.is_empty() || name.chars().count() > 64 || name.contains(char::is_control) {
-            dialog.message = "请输入 1–64 个字符的名称".into();
+            dialog.message = tr!("workspace.enter_a_name_with_1_64").into();
             return;
         }
         let existing = dialog.saved.get(&name).cloned();
         if existing.is_some() && !confirmed {
             dialog.message = match action {
                 Operation::Switch => {
-                    format!("切换到「{name}」将替换当前窗口的所有标签页，未保存的布局会丢失。")
+                    tr!("workspace.switch_confirm", name = name)
                 }
-                Operation::Delete => format!("删除「{name}」的布局记录？磁盘文件会保留。"),
-                Operation::Save => format!("使用当前布局覆盖「{name}」？"),
+                Operation::Delete => tr!("workspace.delete_layout_files_on_disk_will", name = name),
+                Operation::Save => tr!("workspace.overwrite_with_the_current_layout", name = name),
             };
             dialog.confirm = Some((action, name));
             return;
@@ -123,7 +123,7 @@ impl App {
             };
             let input = dialog.input.clone();
             dialog.busy = true;
-            dialog.message = "正在核对工作区…".into();
+            dialog.message = tr!("workspace.checking_workspace").into();
             IoQueue::submit(cx, Workspace::load, move |result, cx| {
                 let _ = handle.update(cx, |app, window, cx| {
                     let Some(dialog) = app
@@ -140,7 +140,8 @@ impl App {
                             dialog.saved = workspace.workspaces;
                             if dialog.saved.get(&name) != Some(&session) {
                                 dialog.message =
-                                    "此工作区已更改或删除，列表已刷新，请重新选择".into();
+                                    tr!("workspace.workspace_changed_or_deleted_list_refreshed")
+                                        .into();
                                 return;
                             }
                             app.apply_workspace(&session, window, cx);
@@ -159,18 +160,18 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.tabs.len() != self.tabs.len())
         {
-            dialog.message = "有窗格尚未打开目录，无法保存完整布局".into();
+            dialog.message = tr!("workspace.cannot_save_layout_until_all_panes").into();
             return;
         }
         dialog.busy = true;
-        dialog.message = "正在保存…".into();
+        dialog.message = tr!("tag.saving").into();
         self.load_workspaces(
             move || {
                 Workspace::try_update(|workspace| {
                     if workspace.workspaces.get(&name) != existing.as_ref() {
-                        return Err(std::io::Error::other(
-                            "工作区已被其他窗口修改，请重新打开工作区",
-                        )
+                        return Err(std::io::Error::other(tr!(
+                            "workspace.workspace_changed_in_another_window_reopen"
+                        ))
                         .into());
                     }
                     if let Some(session) = replacement {
@@ -196,7 +197,7 @@ impl App {
                 .flat_map(|tab| &tab.panes)
                 .any(|pane| pane.terminal.is_running(cx))
         {
-            dialog.message = "请先关闭运行中的终端，等待文件操作完成后再切换".into();
+            dialog.message = tr!("workspace.busy").into();
             return;
         }
         let Some((seeds, active)) = restore_named_tabs(
@@ -204,7 +205,7 @@ impl App {
             self.tag_state.read(cx).loaded_tags(),
             self.home.clone(),
         ) else {
-            dialog.message = "工作区布局不完整，无法切换".into();
+            dialog.message = tr!("workspace.cannot_switch_to_an_incomplete_workspace").into();
             return;
         };
         self.close_workspaces(window, cx);
@@ -235,10 +236,14 @@ impl App {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().truncate().child(name.clone()))
-                    .child(format!("{} 个标签页", session.tabs.len()))
+                    .child(tr_count!(
+                        "workspace.tabs",
+                        "workspace.tabs_one",
+                        value = session.tabs.len()
+                    ))
                     .child(
                         Button::new(("switch-workspace", i))
-                            .label("切换")
+                            .label(tr!("workspace.switch"))
                             .disabled(dialog.busy)
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.workspace_action(Operation::Switch, &switch, false, window, cx)
@@ -246,7 +251,7 @@ impl App {
                     )
                     .child(
                         Button::new(("delete-workspace", i))
-                            .label("删除")
+                            .label(tr!("trash.delete"))
                             .disabled(dialog.busy)
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.workspace_action(Operation::Delete, &delete, false, window, cx)
@@ -267,14 +272,14 @@ impl App {
             .child(
                 v_flex()
                     .gap_3()
-                    .child("工作区")
+                    .child(tr!("toolbar.workspace"))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(Input::new(&input)))
                             .child(
                                 Button::new("save-workspace")
-                                    .label("保存当前布局")
+                                    .label(tr!("workspace.save_current_layout"))
                                     .primary()
                                     .disabled(dialog.busy)
                                     .on_click(cx.listener(move |app, _, window, cx| {
@@ -295,13 +300,17 @@ impl App {
                         h_flex()
                             .justify_end()
                             .gap_2()
-                            .child(Button::new("close-workspaces").label("关闭").on_click(
-                                cx.listener(|app, _, window, cx| app.close_workspaces(window, cx)),
-                            ))
+                            .child(
+                                Button::new("close-workspaces")
+                                    .label(tr!("common.close"))
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.close_workspaces(window, cx)
+                                    })),
+                            )
                             .when_some(dialog.confirm.clone(), |row, (action, name)| {
                                 row.child(
                                     Button::new("confirm-workspace")
-                                        .label("确认")
+                                        .label(tr!("workspace.confirm"))
                                         .primary()
                                         .on_click(cx.listener(move |app, _, window, cx| {
                                             app.workspace_action(action, &name, true, window, cx)

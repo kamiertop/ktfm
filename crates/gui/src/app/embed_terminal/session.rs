@@ -143,7 +143,7 @@ impl Session {
         let session = Self {
             grid,
             status: None,
-            title: "终端".into(),
+            title: tr!("terminal.terminal").into(),
             sender,
             size,
             cursor_shape,
@@ -173,7 +173,7 @@ impl Session {
     fn handle_event(&mut self, event: Event, cx: &App) {
         match event {
             Event::Title(title) if !title.is_empty() => self.title = title.into(),
-            Event::ResetTitle | Event::Title(_) => self.title = "终端".into(),
+            Event::ResetTitle | Event::Title(_) => self.title = tr!("terminal.terminal").into(),
             Event::PtyWrite(text) => self.write(text),
             Event::TextAreaSizeRequest(format) => self.write(format(self.size.into())),
             Event::ColorRequest(index, format) => {
@@ -183,10 +183,11 @@ impl Session {
                 self.write(format(color));
             }
             Event::ChildExit(status) => {
-                self.status = Some(format!("会话已退出（{status}）"));
+                self.status = Some(tr!("terminal.session_exited", status = status));
             }
             Event::Exit => {
-                self.status.get_or_insert_with(|| "会话已退出".into());
+                self.status
+                    .get_or_insert_with(|| tr!("terminal.exited").into());
             }
             _ => {}
         }

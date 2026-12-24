@@ -112,8 +112,8 @@ impl FileSort {
             SortColumn::Size => compare_optional(a.size, b.size, direction),
             SortColumn::Kind => direction_order(
                 file_type(a.kind, a.display_path().unwrap_or(&a.path))
-                    .label()
-                    .cmp(file_type(b.kind, b.display_path().unwrap_or(&b.path)).label()),
+                    .sort_key()
+                    .cmp(file_type(b.kind, b.display_path().unwrap_or(&b.path)).sort_key()),
                 direction,
             ),
             SortColumn::Modified => compare_optional(a.modified, b.modified, direction),
@@ -159,7 +159,7 @@ impl PartialOrd for NaturalName<'_> {
     }
 }
 
-/// 返回类型排序键，依次比较是否为目录、类型标签、名称和路径。
+/// 返回类型排序键，依次比较是否为目录、类型键、名称和路径。
 ///
 /// # Panics
 ///
@@ -177,7 +177,7 @@ pub fn type_sort_key(
     &Path,
 ) {
     let entry = &entries[index];
-    let kind = file_type(entry.kind, entry.display_path().unwrap_or(&entry.path)).label();
+    let kind = file_type(entry.kind, entry.display_path().unwrap_or(&entry.path)).sort_key();
     let (ascending, descending) = if direction == SortDirection::Descending {
         (None, Some(Reverse(kind)))
     } else {

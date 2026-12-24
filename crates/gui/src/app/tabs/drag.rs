@@ -63,7 +63,12 @@ impl Render for PageDragPreview {
                     .text_sm()
                     .child(div().truncate().child(self.label.clone()))
                     .when(outside, |preview| {
-                        preview.child(div().mt_1().font_semibold().child("松开以打开新窗口"))
+                        preview.child(
+                            div()
+                                .mt_1()
+                                .font_semibold()
+                                .child(tr!("tab.release_to_open_a_new_window")),
+                        )
                     }),
             )
             .into_any_element()
@@ -145,7 +150,7 @@ impl App {
                     }
                 }
                 Err(error) => {
-                    app.workspace_error = Some(format!("无法打开新窗口：{error}"));
+                    app.workspace_error = Some(tr!("tab.could_not_open_new_window", error = error));
                     cx.notify();
                 }
             });

@@ -24,9 +24,9 @@ impl App {
             .shortcuts
             .new_tab
             .as_slice();
-        let label = crate::app::keymap::shortcut_tooltip("新建标签页", keys);
+        let label = crate::app::keymap::shortcut_tooltip(tr!("command.new_tab"), keys);
         with_tooltip(
-            title_icon_button("new-tab", IconName::Plus, "新建标签页")
+            title_icon_button("new-tab", IconName::Plus, tr!("command.new_tab"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),
             label,
         )
@@ -51,9 +51,9 @@ impl App {
                 let (name, icon) = self.location_appearance(tab.location(), cx);
                 let name = format!(
                     "{}{}{name}",
-                    if tab.pinned { "[固定] " } else { "" },
+                    if tab.pinned { tr!("tab.pinned") } else { "" },
                     if tab.focused_pane().locked {
-                        "[锁定] "
+                        tr!("tab.locked")
                     } else {
                         ""
                     }

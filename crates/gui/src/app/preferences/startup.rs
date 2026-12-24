@@ -19,16 +19,20 @@ impl Preferences {
         v_flex()
             .gap_3()
             .child(preference_row(
-                "启动时",
+                tr!("preferences.on_startup"),
                 preference_segments(
                     cx,
                     [
                         (
                             "restore-workspace",
-                            "恢复上次会话",
+                            tr!("preferences.restore_session"),
                             StartupBehavior::RestoreLastDir,
                         ),
-                        ("open-home", "打开主目录", StartupBehavior::HomeDir),
+                        (
+                            "open-home",
+                            tr!("preferences.open_home"),
+                            StartupBehavior::HomeDir,
+                        ),
                     ]
                     .into_iter()
                     .map(|(id, label, target)| {
@@ -43,7 +47,7 @@ impl Preferences {
                     .chain(std::iter::once(
                         preference_choice(
                             "choose-startup-directory",
-                            "指定目录…",
+                            tr!("preferences.choose_folder"),
                             specified_path.is_some(),
                             cx,
                         )
@@ -57,7 +61,7 @@ impl Preferences {
             .when_some(specified_path, |page, path| {
                 let text = SharedString::from(path);
                 page.child(preference_row(
-                    "启动目录",
+                    tr!("preferences.startup_folder"),
                     div()
                         .min_w_0()
                         .text_color(muted)
@@ -78,7 +82,7 @@ impl Preferences {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择启动目录".into()),
+            prompt: Some(tr!("preferences.choose_startup_folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = selection.await;
@@ -93,8 +97,15 @@ impl Preferences {
                             });
                         }
                     }
-                    Ok(Err(error)) => this.error = Some(format!("无法打开目录选择器：{error}")),
-                    Err(error) => this.error = Some(format!("目录选择未完成：{error}")),
+                    Ok(Err(error)) => {
+                        this.error = Some(tr!(
+                            "preferences.could_not_open_folder_picker",
+                            error = error
+                        ))
+                    }
+                    Err(error) => {
+                        this.error = Some(tr!("preferences.folder_selection_failed", error = error))
+                    }
                 }
                 cx.notify();
             });

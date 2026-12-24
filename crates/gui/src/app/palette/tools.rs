@@ -21,32 +21,32 @@ impl App {
         let mut add = |label: &str, t| rows.push((label.to_owned(), Command::Tool(t)));
         add(
             if self.tab().pinned {
-                "取消固定标签页"
+                tr!("palette.unpin_tab")
             } else {
-                "固定标签页"
+                tr!("palette.pin_tab")
             },
             Tool::Pin,
         );
         add(
             if self.pane().locked {
-                "解锁目录"
+                tr!("palette.unlock_folder")
             } else {
-                "锁定目录 · 导航时打开新标签页"
+                tr!("palette.lock_folder")
             },
             Tool::Lock,
         );
         if self.location().is_some() {
             add(
                 if self.pane().browser.waiting_for_directory() {
-                    "重新读取目录 · 放弃当前等待"
+                    tr!("palette.reload_folder_stop_waiting")
                 } else {
-                    "重新读取目录"
+                    tr!("palette.reload_folder")
                 },
                 Tool::Reload,
             );
         }
-        add("快速定位文件", Tool::Locate);
-        add("管理收藏操作", Tool::Favorites);
+        add(tr!("palette.quick_file_search"), Tool::Locate);
+        add(tr!("palette.manage_favorite_commands"), Tool::Favorites);
         if let Some(dir) = self.location() {
             let saved = self
                 .directory_modes
@@ -54,19 +54,19 @@ impl App {
                 .any(|(p, m)| p.0 == dir && *m == self.pane().view_mode);
             add(
                 if saved {
-                    "忘记此目录的视图"
+                    tr!("palette.forget_view_for_this_folder")
                 } else {
-                    "记住此目录当前视图"
+                    tr!("palette.remember_current_view_for_this_folder")
                 },
                 Tool::View,
             );
             for (name, content) in [
-                ("笔记.md", "# 笔记\n"),
-                ("脚本.sh", "#!/bin/sh\n"),
-                ("文档.txt", ""),
+                (tr!("palette.notes_md"), tr!("palette.notes_content")),
+                (tr!("palette.script_sh"), "#!/bin/sh\n"),
+                (tr!("palette.document_txt"), ""),
             ] {
                 add(
-                    &format!("从模板新建 {name}"),
+                    &tr!("palette.new_from_template", name = name),
                     Tool::Edit(dir.join(name), LocalEdit::Template(content)),
                 );
             }
@@ -76,32 +76,48 @@ impl App {
                 && let Some(identity) = e.identity
             {
                 add(
-                    "创建软链接 · 原名.link",
+                    tr!("palette.create_symbolic_link_name_link"),
                     Tool::Edit(e.path.clone(), LocalEdit::Soft(identity)),
                 );
                 if e.kind == vfs::EntryKind::File {
                     add(
-                        "创建硬链接 · 原名.hardlink",
+                        tr!("palette.create_hard_link_name_hardlink"),
                         Tool::Edit(e.path.clone(), LocalEdit::Hard(identity)),
                     );
                     for mode in [0o600, 0o644, 0o700, 0o755] {
                         add(
-                            &format!("设置权限 {mode:o} · {}", e.name.to_string_lossy()),
+                            &tr!(
+                                "palette.permissions",
+                                mode = format!("{:o}", mode),
+                                value = e.name.to_string_lossy()
+                            ),
                             Tool::Edit(e.path.clone(), LocalEdit::Mode(identity, mode)),
                         );
                     }
                 }
             }
         }
-        for (label, command) in rows.iter_mut() {
-            if let Command::Action(i) = command
-                && self.favorites.iter().any(|f| f == SHORTCUTS[*i].id)
-            {
-                label.insert_str(0, "★ ");
-            }
-        }
-        rows.sort_by_key(|(s, _)| !s.starts_with('★'));
+        prioritize_favorites(rows, &self.favorites);
     }
+
+    pub(super) fn favorite_rows(&self) -> Vec<(String, Command)> {
+        SHORTCUTS
+            .iter()
+            .filter(|s| s.scope != ShortcutScope::Terminal && s.id != "command_palette")
+            .map(|s| {
+                let action = if self.favorites.iter().any(|f| f == s.id) {
+                    tr!("palette.remove_from_favorites")
+                } else {
+                    tr!("palette.add_to_favorites")
+                };
+                (
+                    format!("{action} · {}", s.label()),
+                    Command::Tool(Tool::Favorite(s.id.into())),
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn execute_tool(&mut self, t: Tool, w: &mut Window, cx: &mut Context<Self>) {
         let save = matches!(t, Tool::Pin | Tool::Lock);
         match t {
@@ -110,21 +126,7 @@ impl App {
             Tool::Reload => self.reload_directory(cx),
             Tool::Locate => self.open_locator(w, cx),
             Tool::Favorites => {
-                let rows = SHORTCUTS
-                    .iter()
-                    .filter(|s| s.scope != ShortcutScope::Terminal && s.id != "command_palette")
-                    .map(|s| {
-                        let action = if self.favorites.iter().any(|f| f == s.id) {
-                            "取消收藏"
-                        } else {
-                            "收藏"
-                        };
-                        (
-                            format!("{action} · {}", s.label),
-                            Command::Tool(Tool::Favorite(s.id.into())),
-                        )
-                    })
-                    .collect();
+                let rows = self.favorite_rows();
                 self.open_palette(rows, w, cx);
             }
             Tool::Favorite(label) => {
@@ -180,11 +182,44 @@ impl App {
                     Ok(ws) => {
                         app.directory_modes = ws.directory_modes;
                         app.favorites = ws.favorite_commands;
-                        app.show_file_operation_notice("已保存".into(), false, cx);
+                        app.show_file_operation_notice(tr!("palette.saved").into(), false, cx);
                     }
-                    Err(e) => app.show_file_operation_notice(format!("保存失败：{e}"), true, cx),
+                    Err(e) => app.show_file_operation_notice(
+                        tr!("palette.could_not_save", e = e),
+                        true,
+                        cx,
+                    ),
                 });
             },
+        );
+    }
+}
+
+// 收藏只关联注册表中的动作 ID，显示文案和星标不参与判定。
+fn prioritize_favorites(rows: &mut [(String, Command)], favorites: &[String]) {
+    let favorite = |command: &Command| matches!(command, Command::Action(i) if favorites.iter().any(|f| f == SHORTCUTS[*i].id));
+    rows.sort_by_cached_key(|(_, command)| !favorite(command));
+    for (label, _) in rows.iter_mut().take_while(|(_, command)| favorite(command)) {
+        label.insert_str(0, "★ ");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, SHORTCUTS, prioritize_favorites};
+
+    #[test]
+    fn favorite_order_ignores_display_text() {
+        let copy = SHORTCUTS.iter().position(|s| s.id == "copy").unwrap();
+        let mut rows = [
+            ("History".into(), Command::History),
+            ("★ Notes".into(), Command::Detail),
+            ("复制".into(), Command::Action(copy)),
+        ];
+        prioritize_favorites(&mut rows, &["copy".into()]);
+        assert_eq!(
+            rows.map(|(label, _)| label),
+            ["★ 复制", "History", "★ Notes"]
         );
     }
 }

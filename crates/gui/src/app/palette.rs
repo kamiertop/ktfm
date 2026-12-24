@@ -85,12 +85,22 @@ impl Palette {
         self.rows
             .iter()
             .enumerate()
-            .filter(move |(_, (s, _))| query.is_empty() || s.to_lowercase().contains(&query))
+            .filter(move |(_, (s, command))| {
+                query.is_empty()
+                    || s.to_lowercase().contains(&query)
+                    || match command {
+                        Command::Action(i) => SHORTCUTS[*i].matches_label(&query),
+                        Command::Tool(Tool::Favorite(id)) => SHORTCUTS
+                            .iter()
+                            .any(|s| s.id == id && s.matches_label(&query)),
+                        _ => false,
+                    }
+            })
             .take(self.limit + 1)
             .enumerate()
             .map(move |(row, (index, (label, command)))| {
                 if row == self.limit {
-                    (self.rows.len(), "显示更多…", &Command::More)
+                    (self.rows.len(), tr!("palette.show_more"), &Command::More)
                 } else {
                     (index, label.as_str(), command)
                 }
@@ -107,11 +117,11 @@ impl App {
     ) {
         let mut text = format!(
             "{} · {}",
-            task_label(outcome.kind).trim_start_matches("正在"),
+            task_label(outcome.kind),
             if cancelled {
-                "已取消"
+                tr!("palette.cancelled")
             } else {
-                summary.unwrap_or("已结束")
+                summary.unwrap_or(tr!("palette.finished"))
             }
         );
         for item in outcome.items.iter().filter(|i| i.result.is_err()).take(100) {
@@ -121,7 +131,7 @@ impl App {
                     .as_ref()
                     .or(item.target.as_ref())
                     .map_or_else(String::new, |p| p.display().to_string());
-                text.push_str(&format!("\n{path}  {e}"));
+                text.push_str(&format!("\n{path}  {}", crate::i18n::file_error(e)));
             }
         }
         let retry = retry_plan(&outcome.items, directory, cancelled);
@@ -133,15 +143,22 @@ impl App {
             cx.propagate();
             return;
         }
+        self.open_palette(self.command_rows(cx), w, cx);
+    }
+
+    fn command_rows(&self, cx: &Context<Self>) -> Vec<(String, Command)> {
         let config = &cx.global::<ActivePreferences>().0;
-        let mut rows = vec![("文件任务与历史".into(), Command::History)];
+        let mut rows = vec![(
+            tr!("palette.file_operations_and_history").into(),
+            Command::History,
+        )];
         if let Some(source) = self.location() {
             for pane in self.ordered_panes() {
                 if let Some(Location::Directory { path }) = pane.navigation.location()
                     && path.0 != source
                 {
                     rows.push((
-                        format!("比较目录 → {}", path.0.display()),
+                        tr!("palette.compare_folders", value = path.0.display()),
                         Command::Compare(source.to_owned(), path.0.clone()),
                     ));
                 }
@@ -150,7 +167,11 @@ impl App {
         for (i, s) in SHORTCUTS.iter().enumerate() {
             if s.scope != ShortcutScope::Terminal && s.id != "command_palette" {
                 rows.push((
-                    format!("{}    {}", s.label, (s.get)(&config.shortcuts).join(" / ")),
+                    format!(
+                        "{}    {}",
+                        s.label(),
+                        (s.get)(&config.shortcuts).join(" / ")
+                    ),
                     Command::Action(i),
                 ));
             }
@@ -164,7 +185,7 @@ impl App {
             for a in &config.custom_actions {
                 if super::scripts::matches_target(a, path, kind) {
                     rows.push((
-                        format!("脚本 · {}", a.name),
+                        tr!("palette.script", value = a.name),
                         Command::Script(a.id, path.to_owned()),
                     ));
                 }
@@ -172,9 +193,33 @@ impl App {
         }
         drop(paths);
         self.add_tools(&mut rows);
-
-        self.open_palette(rows, w, cx);
+        rows
     }
+
+    pub(super) fn refresh_command_labels(&mut self, cx: &Context<Self>) {
+        let Some(palette) = &self.palette else {
+            return;
+        };
+        let rows = if palette
+            .rows
+            .iter()
+            .any(|(_, c)| matches!(c, Command::History))
+        {
+            self.command_rows(cx)
+        } else if matches!(
+            palette.rows.first(),
+            Some((_, Command::Tool(Tool::Favorite(_))))
+        ) {
+            self.favorite_rows()
+        } else {
+            return;
+        };
+        if let Some(palette) = &mut self.palette {
+            palette.rows = rows;
+            palette.selected = 0;
+        }
+    }
+
     pub(super) fn copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(w) {
             cx.propagate();
@@ -204,12 +249,12 @@ impl App {
                     && Some(path.0.as_path()) != self.location()
                 {
                     let verb = if mode == TransferMode::Copy {
-                        "复制"
+                        tr!("file.copy")
                     } else {
-                        "移动"
+                        tr!("palette.move")
                     };
                     rows.push((
-                        format!("{verb}到 {}", path.0.display()),
+                        tr!("palette.transfer_to", verb = verb, value = path.0.display()),
                         Command::Transfer(mode, path.0.clone()),
                     ));
                 }
@@ -217,7 +262,7 @@ impl App {
         }
         if rows.is_empty() {
             rows.push((
-                "请在普通目录选择文件，并在其他窗格打开目标目录".into(),
+                tr!("palette.select_files_in_a_regular_folder").into(),
                 Command::Detail,
             ));
         }
@@ -251,7 +296,7 @@ impl App {
         if !self.pane_changes_allowed() {
             return;
         }
-        let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索 · Esc 关闭"));
+        let input = cx.new(|cx| crate::i18n::input("palette.search_esc_to_close", w, cx));
         let events = cx.subscribe_in(&input, w, |app, _, e, w, cx| {
             if app.palette.as_ref().is_some_and(|p| p.locator.is_some()) {
                 app.locator_event(e, w, cx);
@@ -344,10 +389,10 @@ impl App {
                     .iter()
                     .map(|j| {
                         (
-                            format!(
-                                "进行中 · {} {}",
-                                task_label(j.kind),
-                                j.name.as_deref().unwrap_or("")
+                            tr!(
+                                "palette.in_progress",
+                                value = task_label(j.kind),
+                                other = j.name.as_deref().unwrap_or("")
                             ),
                             Command::Detail,
                         )
@@ -357,13 +402,20 @@ impl App {
                     rows.push((record.text.clone(), Command::Detail));
                     if let Some((dir, sources)) = &record.retry {
                         rows.push((
-                            format!("重试复制 {} 项 → {}", sources.len(), dir.display()),
+                            tr!(
+                                "palette.retry_copy",
+                                value = sources.len(),
+                                other = dir.display()
+                            ),
                             Command::Retry(dir.clone(), sources.clone()),
                         ));
                     }
                 }
                 if rows.is_empty() {
-                    rows.push(("本窗口暂无任务".into(), Command::Detail));
+                    rows.push((
+                        tr!("palette.no_tasks_in_this_window").into(),
+                        Command::Detail,
+                    ));
                 }
                 self.open_palette(rows, w, cx);
             }
@@ -393,7 +445,14 @@ impl App {
                 }
             }
             Command::Compare(source, target) => {
-                self.open_palette(vec![("正在比较当前层级…".into(), Command::Detail)], w, cx);
+                self.open_palette(
+                    vec![(
+                        tr!("palette.comparing_this_folder_level").into(),
+                        Command::Detail,
+                    )],
+                    w,
+                    cx,
+                );
                 let Some(p) = &self.palette else {
                     return;
                 };
@@ -406,7 +465,7 @@ impl App {
                             && p.input.entity_id() == id
                         {
                             p.rows = result.unwrap_or_else(|e| {
-                                vec![(format!("比较失败：{e}"), Command::Detail)]
+                                vec![(tr!("palette.comparison_failed", e = e), Command::Detail)]
                             });
                             cx.notify();
                         }
@@ -426,7 +485,11 @@ impl App {
                         cx,
                     );
                 } else {
-                    self.show_file_operation_notice("目录已改变，请重新比较".into(), true, cx);
+                    self.show_file_operation_notice(
+                        tr!("palette.folder_changed_compare_again").into(),
+                        true,
+                        cx,
+                    );
                 }
             }
             Command::Detail | Command::More => {}
@@ -522,7 +585,9 @@ fn compare(source: &Path, target: &Path) -> std::io::Result<Vec<(String, Command
     let left = read_directory(source, || false)?;
     let right = read_directory(target, || false)?;
     if left.read_errors + right.read_errors != 0 {
-        return Err(std::io::Error::other("部分条目无法读取，已停止比较"));
+        return Err(std::io::Error::other(tr!(
+            "palette.stopped_comparison_because_some_items_could"
+        )));
     }
     let mut index: BTreeMap<_, _> = right.entries.iter().map(|e| (&e.name, e)).collect();
     let mut rows = Vec::new();
@@ -532,15 +597,18 @@ fn compare(source: &Path, target: &Path) -> std::io::Result<Vec<(String, Command
             None if e.kind == EntryKind::File && !e.is_hidden() => {
                 missing.push((
                     e.path.clone(),
-                    e.identity
-                        .ok_or_else(|| std::io::Error::other("无法核对源文件身份"))?,
+                    e.identity.ok_or_else(|| {
+                        std::io::Error::other(tr!("palette.could_not_verify_source_file_identity"))
+                    })?,
                 ));
-                "待补齐"
+                tr!("palette.missing_from_destination")
             }
-            None => "仅源端（跳过）",
-            Some(t) if t.kind != e.kind => "类型不同",
-            Some(_) if e.kind != EntryKind::File => "未比较内容",
-            Some(t) if t.size != e.size || t.modified != e.modified => "大小或时间不同",
+            None => tr!("palette.source_only_skipped"),
+            Some(t) if t.kind != e.kind => tr!("palette.different_types"),
+            Some(_) if e.kind != EntryKind::File => tr!("palette.contents_not_compared"),
+            Some(t) if t.size != e.size || t.modified != e.modified => {
+                tr!("palette.size_or_time_differs")
+            }
             _ => continue,
         };
         rows.push((
@@ -550,26 +618,23 @@ fn compare(source: &Path, target: &Path) -> std::io::Result<Vec<(String, Command
     }
     rows.extend(index.values().map(|e| {
         (
-            format!("仅目标端 · {}", e.name.to_string_lossy()),
+            tr!("palette.destination_only", value = e.name.to_string_lossy()),
             Command::Detail,
         )
     }));
     rows.insert(
         0,
         (
-            format!(
-                "当前层级 · {} 项差异或未比较 · 只比较类型、大小和修改时间",
-                rows.len()
-            ),
+            tr!("palette.comparison_summary", value = rows.len()),
             Command::Detail,
         ),
     );
     if !missing.is_empty() {
         rows.push((
-            format!(
-                "复制全部 {} 个待补齐文件到 {}",
-                missing.len(),
-                target.display()
+            tr!(
+                "palette.copy_all_missing_files_to",
+                value = missing.len(),
+                other = target.display()
             ),
             Command::Fill(
                 source.to_owned(),

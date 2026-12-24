@@ -101,9 +101,9 @@ fn fallback_monospace() -> Vec<String> {
 fn family_choices(families: &[String], chosen: &str, default: &str) -> Vec<Choice<String>> {
     let mut choices = vec![Choice {
         title: if default.is_empty() || default.starts_with('.') {
-            "系统默认".into()
+            tr!("preferences.system_default").into()
         } else {
-            format!("系统默认 · {default}").into()
+            tr!("preferences.default_font", default = default).into()
         },
         value: String::new(),
     }];
@@ -180,7 +180,7 @@ impl FontControls {
         }
     }
 
-    fn sync_families(
+    pub(super) fn sync_families(
         &self,
         fonts: &FontConfig,
         refresh: bool,
@@ -274,7 +274,7 @@ impl Preferences {
                 div().w(control_width).min_w_0().child(
                     Select::new(picker)
                         .accessibility_label(label)
-                        .search_placeholder("搜索字体"),
+                        .search_placeholder(tr!("preferences.search_fonts")),
                 ),
             )
         };
@@ -282,26 +282,43 @@ impl Preferences {
             .relative()
             .gap_4()
             .child(preference_row(
-                "主题",
+                tr!("preferences.theme"),
                 preference_segments(
                     cx,
                     [
-                        (ThemePreference::System, "系统"),
-                        (ThemePreference::Light, "明亮"),
-                        (ThemePreference::Dark, "黑暗"),
+                        (
+                            ThemePreference::System,
+                            "theme-system",
+                            tr!("preferences.system"),
+                        ),
+                        (
+                            ThemePreference::Light,
+                            "theme-light",
+                            tr!("preferences.light"),
+                        ),
+                        (ThemePreference::Dark, "theme-dark", tr!("preferences.dark")),
                     ]
                     .into_iter()
-                    .map(|(theme, label)| {
-                        preference_choice(label, label, self.draft.general.theme == theme, cx)
+                    .map(|(theme, id, label)| {
+                        preference_choice(id, label, self.draft.general.theme == theme, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.change(window, cx, |draft| draft.general.theme = theme);
                             }))
                     }),
                 ),
             ))
-            .child(font_row("界面字体", &self.font_controls.interface))
-            .child(font_row("等宽字体", &self.font_controls.monospace))
-            .child(preference_row("界面字号", self.text_size_control(cx)))
+            .child(font_row(
+                tr!("preferences.interface_font"),
+                &self.font_controls.interface,
+            ))
+            .child(font_row(
+                tr!("preferences.monospace_font"),
+                &self.font_controls.monospace,
+            ))
+            .child(preference_row(
+                tr!("preferences.interface_font_size"),
+                self.text_size_control(cx),
+            ))
             // 保存时只拦截点击，避免切换主题时字体控件短暂变灰。
             .when(self.busy(), |page| {
                 page.child(div().absolute().inset_0().occlude())
@@ -320,7 +337,7 @@ mod tests {
             "Previously installed",
             "Adwaita Sans",
         );
-        assert_eq!(choices[0].title.as_ref(), "系统默认 · Adwaita Sans");
+        assert_eq!(choices[0].title.as_ref(), "System Default · Adwaita Sans");
         let values: Vec<_> = choices.iter().map(|item| item.value.as_str()).collect();
         assert_eq!(values, ["", "Adwaita Sans", "Previously installed"]);
         assert_eq!(

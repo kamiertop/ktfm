@@ -81,9 +81,9 @@ pub fn title_bar(
                 ))
                 .child(toolbar_controls)
                 .child(with_tooltip(
-                    title_icon_button("settings", IconName::Settings, "设置")
+                    title_icon_button("settings", IconName::Settings, tr!("window.settings"))
                         .on_click(toggle_settings),
-                    "设置 (Ctrl+P)",
+                    tr!("window.settings_ctrl_p"),
                 ))
                 .when(client, |bar| bar.child(window_controls(window, cx))),
         )
@@ -121,7 +121,7 @@ pub fn preferences_title_bar(
                             .size(TITLE_ICON_SIZE)
                             .text_color(theme.sidebar_foreground),
                     )
-                    .child("偏好设置"),
+                    .child(tr!("command.open_preferences")),
             ),
             "preferences-title-drag",
             window,

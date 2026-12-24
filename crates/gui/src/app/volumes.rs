@@ -58,17 +58,17 @@ impl App {
         for (item, label, target) in [
             (
                 MenuItem::NewTab,
-                "在新标签页中打开",
+                tr!("device.open_in_new_tab"),
                 OpenVolumeTarget::NewTab,
             ),
             (
                 MenuItem::NewWindow,
-                "在新窗口中打开",
+                tr!("device.open_in_new_window"),
                 OpenVolumeTarget::NewWindow,
             ),
             (
                 MenuItem::NewSplit,
-                "在分屏中打开",
+                tr!("file.open_in_split_pane"),
                 OpenVolumeTarget::NewSplit,
             ),
         ] {
@@ -91,14 +91,14 @@ impl App {
         entries
             .item(
                 MenuItem::Unmount,
-                app_menu_item(owner, "卸载", move |app, _, cx| {
+                app_menu_item(owner, tr!("file.unmount"), move |app, _, cx| {
                     app.unmount_volume(&unmount, cx);
                 })
                 .disabled(busy || !volume.mounted),
             )
             .item(
                 MenuItem::Properties,
-                app_menu_item(owner, "属性", move |app, window, cx| {
+                app_menu_item(owner, tr!("file.properties"), move |app, window, cx| {
                     if let Some(volume) = app.storage.read(cx).volume(&properties).cloned() {
                         app.open_volume_properties(volume, window, cx);
                     }
@@ -139,7 +139,7 @@ impl App {
         }
         if volume.mounted {
             self.storage.update(cx, |state, cx| {
-                state.error = Some("手机已挂载，但没有可浏览的本地路径，请检查 gvfs-fuse".into());
+                state.error = Some(tr!("device.phone_mounted_without_a_local_path").into());
                 cx.notify();
             });
             return;
@@ -186,7 +186,7 @@ impl App {
                         Err(UnlockMountError::Mount(error))
                             if !mount::is_authentication_dismissed(error) =>
                         {
-                            Some(format!("无法挂载：{error}"))
+                            Some(tr!("device.could_not_mount", error = error))
                         }
                         _ => None,
                     };
@@ -254,7 +254,10 @@ impl App {
                         Err(error) if mount::is_authentication_dismissed(&error) => {
                             (MountChange::Unchanged, None)
                         }
-                        Err(error) => (MountChange::Unchanged, Some(format!("无法卸载：{error}"))),
+                        Err(error) => (
+                            MountChange::Unchanged,
+                            Some(tr!("device.could_not_unmount", error = error)),
+                        ),
                     };
                     state.finish_operation(change, error, cx);
                 });

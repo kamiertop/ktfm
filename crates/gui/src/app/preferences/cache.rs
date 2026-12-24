@@ -30,7 +30,7 @@ impl Preferences {
         };
         let work = cx.background_spawn(async move {
             let cache = sys::thumbnail_cache::ThumbnailCache::open()
-                .ok_or_else(|| std::io::Error::other("找不到缓存目录"))?;
+                .ok_or_else(|| std::io::Error::other(tr!("preferences.cache_folder_not_found")))?;
             if clear {
                 cache.clear()
             } else {
@@ -53,8 +53,8 @@ impl Preferences {
 
     pub(super) fn cache_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (description, error) = match &self.cache_status {
-            CacheStatus::Idle | CacheStatus::Reading => ("正在读取…".into(), false),
-            CacheStatus::Clearing => ("正在清理…".into(), false),
+            CacheStatus::Idle | CacheStatus::Reading => (tr!("preferences.reading").into(), false),
+            CacheStatus::Clearing => (tr!("preferences.clearing").into(), false),
             CacheStatus::Usage(bytes) => (format_size(*bytes), false),
             CacheStatus::Failed(error) => (error.clone(), true),
         };
@@ -65,13 +65,13 @@ impl Preferences {
             theme.muted_foreground
         };
         preference_row(
-            "ktfm 磁盘缩略图缓存",
+            tr!("preferences.ktfm_thumbnail_cache_on_disk"),
             h_flex()
                 .gap_3()
                 .child(div().text_sm().text_color(detail_color).child(description))
                 .child(
                     Button::new("clear-thumbnail-cache")
-                        .label("清理缓存")
+                        .label(tr!("preferences.clear_cache"))
                         .small()
                         .disabled(matches!(
                             self.cache_status,

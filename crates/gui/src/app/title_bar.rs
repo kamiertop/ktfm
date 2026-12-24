@@ -27,9 +27,9 @@ impl App {
             .location()
             .is_some_and(|path| self.bookmarks.read(cx).find(path).is_some());
         let bookmark_label = if bookmarked {
-            "从书签移除"
+            tr!("file.remove_bookmark")
         } else {
-            "将当前目录添加到书签"
+            tr!("toolbar.bookmark_current_folder")
         };
         let navigation = h_flex()
             .flex_shrink_0()
@@ -37,25 +37,33 @@ impl App {
             .child(
                 button_group(toolbar_border_color(cx.theme()))
                     .child(with_tooltip(
-                        title_icon_button("back", IconName::ArrowLeft, "后退")
-                            .rounded(px(0.))
-                            .disabled(!self.can_go_back())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.go_back(window, cx);
-                            })),
-                        "后退",
+                        title_icon_button(
+                            "back",
+                            IconName::ArrowLeft,
+                            tr!("command.navigate_back"),
+                        )
+                        .rounded(px(0.))
+                        .disabled(!self.can_go_back())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.go_back(window, cx);
+                        })),
+                        tr!("command.navigate_back"),
                     ))
                     .child(with_tooltip(
-                        title_icon_button("forward", IconName::ArrowRight, "前进")
-                            .rounded(px(0.))
-                            .disabled(!self.can_go_forward())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.go_forward(window, cx);
-                            })),
-                        "前进",
+                        title_icon_button(
+                            "forward",
+                            IconName::ArrowRight,
+                            tr!("command.navigate_forward"),
+                        )
+                        .rounded(px(0.))
+                        .disabled(!self.can_go_forward())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.go_forward(window, cx);
+                        })),
+                        tr!("command.navigate_forward"),
                     ))
                     .child(with_tooltip(
-                        title_icon_button("go-up", IconName::ArrowUp, "上一级目录")
+                        title_icon_button("go-up", IconName::ArrowUp, tr!("toolbar.parent_folder"))
                             .rounded(px(0.))
                             .disabled(self.parent_location().is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -63,24 +71,24 @@ impl App {
                                     this.visit(parent, window, cx);
                                 }
                             })),
-                        "上一级目录",
+                        tr!("toolbar.parent_folder"),
                     )),
             )
             .child(with_tooltip(
-                title_icon_button("home", IconName::House, "返回主文件夹")
+                title_icon_button("home", IconName::House, tr!("toolbar.go_home"))
                     .disabled(home_disabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(home) = &home {
                             this.navigate(home.clone(), window, cx);
                         }
                     })),
-                "返回主文件夹",
+                tr!("toolbar.go_home"),
             ))
             .child(with_tooltip(
-                title_icon_button("refresh", IconName::RefreshCw, "刷新")
+                title_icon_button("refresh", IconName::RefreshCw, tr!("preferences.refresh"))
                     .disabled(self.current_location().is_none())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_directory(cx))),
-                "刷新",
+                tr!("preferences.refresh"),
             ))
             .child(with_tooltip(
                 title_icon_button("bookmark-directory", IconName::Bookmark, bookmark_label)
@@ -100,9 +108,11 @@ impl App {
             let can_split = self.can_split(layout);
             let merge_label = match layout {
                 SplitLayout::SideBySide if !can_split && self.can_merge_horizontal() => {
-                    Some("合并左右分栏")
+                    Some(tr!("toolbar.merge_horizontal_panes"))
                 }
-                SplitLayout::Stacked if self.can_merge_vertical() => Some("合并当前列"),
+                SplitLayout::Stacked if self.can_merge_vertical() => {
+                    Some(tr!("toolbar.merge_current_column"))
+                }
                 _ => None,
             };
             let merge = merge_label.is_some();
@@ -133,21 +143,24 @@ impl App {
                 SplitLayout::SideBySide,
                 "split-right",
                 IconName::Columns3,
-                "左右分栏",
+                tr!("toolbar.split_horizontally"),
                 shortcuts.split_pane.as_slice(),
             ))
             .child(split_button(
                 SplitLayout::Stacked,
                 "split-down",
                 IconName::Rows2,
-                "上下分栏",
+                tr!("toolbar.split_vertically"),
                 shortcuts.split_down.as_slice(),
             ));
         let show_hidden = self.pane().browser.show_hidden;
         let (hidden_icon, hidden_label) = if show_hidden {
-            (IconName::Eye, "在当前窗格关闭隐藏文件显示")
+            (IconName::Eye, tr!("toolbar.hide_hidden_files_in_this_pane"))
         } else {
-            (IconName::EyeOff, "在当前窗格显示隐藏文件")
+            (
+                IconName::EyeOff,
+                tr!("toolbar.show_hidden_files_in_this_pane"),
+            )
         };
         let hidden_files = with_tooltip(
             title_icon_button("toggle-hidden-files", hidden_icon, hidden_label)
@@ -207,10 +220,13 @@ impl App {
                 .child(hidden_files)
                 .child(split_controls)
                 .child(with_tooltip(
-                    title_icon_button("workspaces", IconName::PanelsTopLeft, "工作区").on_click(
-                        cx.listener(|app, _, window, cx| app.open_workspaces(window, cx)),
-                    ),
-                    "工作区",
+                    title_icon_button(
+                        "workspaces",
+                        IconName::PanelsTopLeft,
+                        tr!("toolbar.workspace"),
+                    )
+                    .on_click(cx.listener(|app, _, window, cx| app.open_workspaces(window, cx))),
+                    tr!("toolbar.workspace"),
                 ))
                 .child(self.theme_menu(cx)),
             self.sidebar_resizable_state
@@ -233,7 +249,8 @@ impl App {
             .anchor(Anchor::TopCenter)
             .p_1()
             .trigger(
-                title_icon_button("theme-trigger", icon, "主题").tooltip(format!("主题 · {label}")),
+                title_icon_button("theme-trigger", icon, tr!("preferences.theme"))
+                    .tooltip(tr!("toolbar.theme", label = label)),
             )
             .content(move |_, _, cx| {
                 let selected = cx.global::<ActivePreferences>().0.general.theme;
@@ -266,8 +283,8 @@ impl App {
 
 fn theme_appearance(mode: ThemePreference) -> (IconName, &'static str) {
     match mode {
-        ThemePreference::System => (IconName::Monitor, "系统"),
-        ThemePreference::Light => (IconName::Sun, "明亮"),
-        ThemePreference::Dark => (IconName::Moon, "黑暗"),
+        ThemePreference::System => (IconName::Monitor, tr!("preferences.system")),
+        ThemePreference::Light => (IconName::Sun, tr!("preferences.light")),
+        ThemePreference::Dark => (IconName::Moon, tr!("preferences.dark")),
     }
 }

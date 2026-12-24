@@ -1,5 +1,6 @@
 //! 复制冲突按任务处理，合并仅向已有目录添加项目。
 
+use crate::files::FileError;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -264,7 +265,7 @@ impl CopyBatch<'_> {
             self.record(
                 source,
                 Some(target.to_owned()),
-                Err(io::Error::other("冲突项目已变化")),
+                Err(io::Error::other(FileError::ConflictChanged)),
             );
             return;
         }
@@ -296,7 +297,7 @@ impl CopyBatch<'_> {
         let original_source = undo::inode(source)?;
         let source = source.canonicalize()?;
         if !fs::symlink_metadata(&target)?.is_dir() || target.starts_with(&source) {
-            return Err(io::Error::other("目标目录已变化或位于源目录内"));
+            return Err(io::Error::other(FileError::InvalidDestination));
         }
         let mut children = Vec::new();
         for child in fs::read_dir(&source)? {
@@ -312,11 +313,11 @@ impl CopyBatch<'_> {
             }
             // 处理子项冲突时可能等待很久，不能继续读写同路径下的替换目录。
             if undo::inode(&source)? != original_source {
-                return Err(io::Error::other("源目录已变化"));
+                return Err(io::Error::other(FileError::SourceChanged));
             }
             // 合并本身会改变目标目录时间，只检查路径和目录身份。
             if target.canonicalize()? != target || undo::inode(&target)? != original_target {
-                return Err(io::Error::other("目标目录已变化"));
+                return Err(io::Error::other(FileError::DestinationChanged));
             }
             let start = self.items.len();
             self.copy(

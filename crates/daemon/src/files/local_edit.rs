@@ -1,4 +1,5 @@
 #[cfg(target_os = "linux")]
+use crate::files::FileError;
 use std::fs;
 use std::{
     io::{self, Write},
@@ -37,7 +38,7 @@ impl LocalEdit {
             #[cfg(target_os = "linux")]
             Self::Soft(identity) => {
                 if vfs::FileIdentity::read(path)? != identity {
-                    return Err(io::Error::other("源项目已变化，请重新选择"));
+                    return Err(io::Error::other(FileError::ItemChanged));
                 }
                 std::os::unix::fs::symlink(path, self.target(path))?;
             }
@@ -84,7 +85,7 @@ impl LocalEdit {
 fn verify(file: &fs::File, identity: vfs::FileIdentity) -> io::Result<()> {
     let meta = file.metadata()?;
     if !meta.is_file() || vfs::FileIdentity::from_metadata(&meta)? != identity {
-        return Err(io::Error::other("源文件已变化，请重新选择"));
+        return Err(io::Error::other(FileError::FileChanged));
     }
     Ok(())
 }

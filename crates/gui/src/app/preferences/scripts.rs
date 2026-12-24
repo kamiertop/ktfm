@@ -29,11 +29,7 @@ fn field(
     window: &mut Window,
     cx: &mut Context<Preferences>,
 ) -> Entity<InputState> {
-    let input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder(hint)
-            .default_value(value)
-    });
+    let input = cx.new(|cx| crate::i18n::input(hint, window, cx).default_value(value));
     cx.subscribe(&input, |this, _, event, cx| {
         if matches!(event, InputEvent::Change)
             && let Some(editor) = &mut this.script_editor
@@ -60,9 +56,9 @@ fn parse_extensions(input: &str) -> Vec<String> {
 
 fn target_label(target: Target) -> &'static str {
     match target {
-        Target::Any => "全部",
-        Target::File => "文件",
-        Target::Directory => "文件夹",
+        Target::Any => tr!("preferences.all"),
+        Target::File => tr!("properties.file"),
+        Target::Directory => tr!("properties.folder"),
     }
 }
 
@@ -76,22 +72,27 @@ impl Editor {
             args: vec!["{path}".into()],
             ..CustomAction::default()
         });
-        let name = field(action.name.clone(), "例如：用编辑器打开", window, cx);
+        let name = field(action.name.clone(), "script.name_hint", window, cx);
         name.update(cx, |input, cx| input.focus(window, cx));
         Self {
             original,
             name,
-            command: field(action.command, "程序名或可执行脚本的绝对路径", window, cx),
+            command: field(
+                action.command,
+                "script.program_name_or_absolute_script_path",
+                window,
+                cx,
+            ),
             extensions: field(
                 action.extensions.join(", "),
-                "例如：jpg, png，留空匹配所有扩展名",
+                "script.extensions_hint",
                 window,
                 cx,
             ),
             args: action
                 .args
                 .into_iter()
-                .map(|arg| field(arg, "一个参数", window, cx))
+                .map(|arg| field(arg, "script.one_argument", window, cx))
                 .collect(),
             target: action.target,
             confirm_delete: false,
@@ -109,7 +110,7 @@ impl Editor {
         let name = self.name.read(cx).value().trim().to_owned();
         let command = self.command.read(cx).value().trim().to_owned();
         if name.is_empty() || command.is_empty() {
-            return Err("请填写菜单名称和要运行的程序".into());
+            return Err(tr!("script.missing_name_or_program").into());
         }
         let extensions = if self.target == Target::Directory {
             Vec::new()
@@ -159,7 +160,7 @@ impl Preferences {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择程序或脚本".into()),
+            prompt: Some(tr!("script.choose_program_or_script").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
@@ -173,7 +174,8 @@ impl Preferences {
                                     input.set_value(path.to_owned(), window, cx)
                                 });
                             } else {
-                                this.error = Some("程序路径无法转换为文本".into());
+                                this.error =
+                                    Some(tr!("script.program_path_is_not_valid_text").into());
                             }
                         }
                     }
@@ -200,7 +202,7 @@ impl Preferences {
             .as_ref()
             .and_then(|old| scripts.iter().position(|a| a == old));
         if editor.original.is_some() && index.is_none() {
-            self.error = Some("此脚本已更改，请取消后重新编辑".into());
+            self.error = Some(tr!("script.script_changed_cancel_and_edit_again").into());
             cx.notify();
             return;
         }
@@ -247,12 +249,12 @@ impl Preferences {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().font_semibold().child("自定义脚本"))
+                    .child(div().font_semibold().child(tr!("file.custom_scripts")))
                     .child(
                         Button::new("add-script")
                             .primary()
                             .small()
-                            .label("添加脚本")
+                            .label(tr!("script.add_script"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.edit_script(None, window, cx)
@@ -263,7 +265,7 @@ impl Preferences {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("单选文件或文件夹后，可从右键菜单运行匹配的脚本。只添加可信的程序。"),
+                    .child(tr!("script.usage_hint")),
             )
             .when(scripts.is_empty(), |panel| {
                 panel.child(
@@ -271,7 +273,7 @@ impl Preferences {
                         .py_6()
                         .text_center()
                         .text_color(muted)
-                        .child("还没有脚本"),
+                        .child(tr!("script.no_scripts_yet")),
                 )
             })
             .children(
@@ -307,7 +309,7 @@ impl Preferences {
                 Switch::new("enabled")
                     .checked(script.enabled)
                     .disabled(busy)
-                    .accessibility_label("启用脚本")
+                    .accessibility_label(tr!("script.enable_script"))
                     .on_change(cx.listener(move |this, value: &bool, window, cx| {
                         this.change(window, cx, |draft| {
                             if let Some(a) =
@@ -334,8 +336,8 @@ impl Preferences {
             )
             .children(
                 [
-                    (false, "up", IconName::ArrowUp, "上移"),
-                    (true, "down", IconName::ArrowDown, "下移"),
+                    (false, "up", IconName::ArrowUp, tr!("script.move_up")),
+                    (true, "down", IconName::ArrowDown, tr!("script.move_down")),
                 ]
                 .map(|(down, id, icon, label)| {
                     icon_button(id, icon, label)
@@ -370,7 +372,7 @@ impl Preferences {
             .child(
                 Button::new("edit")
                     .small()
-                    .label("编辑")
+                    .label(tr!("script.edit"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_script(Some(script_id), window, cx)
@@ -381,9 +383,9 @@ impl Preferences {
     fn script_form(&self, editor: &Editor, cx: &Context<Self>) -> impl IntoElement + use<> {
         let busy = self.busy();
         let title = if editor.original.is_some() {
-            "编辑脚本"
+            tr!("script.edit_script")
         } else {
-            "添加脚本"
+            tr!("script.add_script")
         };
         let label = |title: &'static str| div().text_sm().child(title);
         v_flex()
@@ -395,7 +397,7 @@ impl Preferences {
                     .child(
                         Button::new("cancel")
                             .small()
-                            .label("取消")
+                            .label(tr!("task.cancel"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.script_editor = None;
@@ -408,16 +410,16 @@ impl Preferences {
                         Button::new("save")
                             .small()
                             .primary()
-                            .label("保存")
+                            .label(tr!("script.save"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_script(false, window, cx)
                             })),
                     ),
             )
-            .child(label("菜单名称"))
+            .child(label(tr!("script.menu_name")))
             .child(Input::new(&editor.name).disabled(busy))
-            .child(label("程序或脚本"))
+            .child(label(tr!("script.program_or_script")))
             .child(
                 h_flex()
                     .gap_2()
@@ -430,7 +432,7 @@ impl Preferences {
                     .child(
                         Button::new("pick")
                             .small()
-                            .label("浏览…")
+                            .label(tr!("archive.browse"))
                             .disabled(busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.pick_script(window, cx)),
@@ -455,7 +457,7 @@ impl Preferences {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(label("适用对象"))
+                    .child(label(tr!("script.applies_to")))
                     .child(preference_segments(
                         cx,
                         [
@@ -478,7 +480,7 @@ impl Preferences {
             )
             .when(editor.target != Target::Directory, |panel| {
                 panel
-                    .child(label("扩展名（填写后只匹配文件）"))
+                    .child(label(tr!("script.extensions_files_only")))
                     .child(Input::new(&editor.extensions).disabled(busy))
             })
     }
@@ -491,15 +493,16 @@ impl Preferences {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(label("参数 · 每行一个，空格会保留"))
+                    .child(label(tr!("script.arguments_one_per_line_spaces_preserved")))
                     .child(
                         Button::new("add-arg")
                             .small()
-                            .label("添加参数")
+                            .label(tr!("script.add_argument"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(editor) = &mut this.script_editor {
-                                    let arg = field(String::new(), "一个参数", window, cx);
+                                    let arg =
+                                        field(String::new(), "script.one_argument", window, cx);
                                     arg.update(cx, |input, cx| input.focus(window, cx));
                                     editor.confirm_delete = false;
                                     editor.args.push(arg);
@@ -515,9 +518,12 @@ impl Preferences {
                     .enumerate()
                     .map(|(i, arg)| self.script_argument_row(i, arg, cx)),
             )
-            .child(div().text_xs().text_color(muted).child(
-                "{path} 完整路径   {parent} 父目录   {name} 文件名   {stem} 不含扩展名的名称",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr!("script.full_path_parent_folder_filename_name")),
+            )
     }
     fn script_argument_row(
         &self,
@@ -537,7 +543,7 @@ impl Preferences {
                     .child(Input::new(arg).disabled(busy)),
             )
             .child(
-                icon_button("remove", IconName::X, "移除参数")
+                icon_button("remove", IconName::X, tr!("script.remove_argument"))
                     .small()
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -567,9 +573,9 @@ impl Preferences {
                     .small()
                     .danger()
                     .label(if editor.confirm_delete {
-                        "确认删除"
+                        tr!("script.confirm_deletion")
                     } else {
-                        "删除脚本"
+                        tr!("script.delete_script")
                     })
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -587,7 +593,7 @@ impl Preferences {
                 row.child(
                     Button::new("cancel-delete")
                         .small()
-                        .label("取消删除")
+                        .label(tr!("script.cancel_deletion"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(editor) = &mut this.script_editor {
                                 editor.confirm_delete = false;
@@ -599,7 +605,7 @@ impl Preferences {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child("仅移除菜单配置，保留脚本文件"),
+                        .child(tr!("script.remove_hint")),
                 )
             })
     }

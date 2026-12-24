@@ -218,7 +218,7 @@ impl App {
                         });
                         None
                     }
-                    Err(error) => Some(format!("保存书签失败：{error}")),
+                    Err(error) => Some(tr!("properties.could_not_save_bookmark", error = error)),
                 };
                 let saved = error.is_none();
                 let _ = owner.update(cx, |this, cx| {
@@ -375,7 +375,11 @@ impl App {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("名称"))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr!("properties.name")),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -389,7 +393,7 @@ impl App {
                         Button::new("save-bookmark-name")
                             .primary()
                             .disabled(rename.saving)
-                            .label("重命名")
+                            .label(tr!("file.rename"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_bookmark_rename(window, cx);
                             })),
@@ -476,17 +480,20 @@ impl App {
         let owner = cx.weak_entity();
         let details = self.bookmarks.read(cx).get(properties.id).map(|item| {
             let kind = if item.kind == BookmarkKind::Directory {
-                "文件夹"
+                tr!("properties.folder")
             } else {
-                "文件"
+                tr!("properties.file")
             };
             v_flex()
                 .min_w_0()
                 .gap_1()
                 .text_sm()
-                .child(format!("名称　{}", self.bookmark_label(item)))
-                .child(format!("类型　{kind}"))
-                .child(format!("路径　{}", item.path.0.display()))
+                .child(tr!(
+                    "properties.name_value",
+                    value = self.bookmark_label(item)
+                ))
+                .child(tr!("properties.type_value", kind = kind))
+                .child(tr!("properties.path_value", value = item.path.0.display()))
         });
         Some(
             Dialog::new(cx)
@@ -507,7 +514,11 @@ impl App {
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("书签属性"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr!("properties.bookmark_properties")),
+                        )
                         .children(details)
                         .children(properties.video.clone())
                         .children(properties.directory.clone())
@@ -515,7 +526,7 @@ impl App {
                             h_flex().justify_end().child(
                                 Button::new("close-bookmark-properties")
                                     .ghost()
-                                    .label("关闭")
+                                    .label(tr!("common.close"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_bookmark_properties(window, cx)
                                     })),

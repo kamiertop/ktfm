@@ -121,22 +121,24 @@ impl App {
                 MenuEntries::default()
                     .item(
                         MenuItem::NewTab,
-                        PopupMenuItem::new("在新标签页打开").on_click(move |_, window, cx| {
-                            let _ = open.update(cx, |this, cx| {
-                                this.new_tab(Some(Location::Tag { id }), window, cx)
-                            });
-                        }),
+                        PopupMenuItem::new(tr!("file.open_in_new_tab")).on_click(
+                            move |_, window, cx| {
+                                let _ = open.update(cx, |this, cx| {
+                                    this.new_tab(Some(Location::Tag { id }), window, cx)
+                                });
+                            },
+                        ),
                     )
                     .item(
                         MenuItem::EditTag,
-                        PopupMenuItem::new("编辑标签").on_click(move |_, window, cx| {
+                        PopupMenuItem::new(tr!("file.edit_tag")).on_click(move |_, window, cx| {
                             let _ = edit
                                 .update(cx, |this, cx| this.edit_tag(Some(id), None, window, cx));
                         }),
                     )
                     .item(
                         MenuItem::DeleteTag,
-                        PopupMenuItem::new("删除标签").on_click(move |_, _, cx| {
+                        PopupMenuItem::new(tr!("file.delete_tag")).on_click(move |_, _, cx| {
                             let _ = delete.update(cx, |this, cx| this.delete_tag(id, cx));
                         }),
                     )
@@ -193,7 +195,7 @@ impl App {
                     .child(
                         sidebar_row(
                             "sidebar-home",
-                            "主文件夹".to_owned(),
+                            tr!("sidebar.home").to_owned(),
                             IconName::House,
                             None,
                             home_active,
@@ -214,7 +216,7 @@ impl App {
                             section.child(
                                 sidebar_row(
                                     "recent",
-                                    "最近访问".into(),
+                                    tr!("sidebar.recent").into(),
                                     IconName::Clock,
                                     None,
                                     self.current_location() == Some(&Location::Recent),
@@ -234,7 +236,7 @@ impl App {
                         section.child(
                             sidebar_row(
                                 "sidebar-trash",
-                                "回收站".to_owned(),
+                                tr!("search.trash").to_owned(),
                                 IconName::Trash,
                                 None,
                                 self.in_trash(),
@@ -250,7 +252,7 @@ impl App {
                                         MenuItem::NewTab,
                                         super::menu::app_menu_item(
                                             &owner,
-                                            "在新标签页打开",
+                                            tr!("file.open_in_new_tab"),
                                             |this, window, cx| {
                                                 this.new_tab(Some(Location::Trash), window, cx)
                                             },
@@ -292,13 +294,14 @@ impl App {
                                 div()
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("标签"),
+                                    .child(tr!("file.tags")),
                             )
-                            .child(icon_button("new-tag", IconName::Plus, "新建标签").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.edit_tag(None, None, window, cx)
-                                }),
-                            )),
+                            .child(
+                                icon_button("new-tag", IconName::Plus, tr!("sidebar.new_tag"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.edit_tag(None, None, window, cx)
+                                    })),
+                            ),
                     )
                     .children(tags),
             )
@@ -424,18 +427,18 @@ fn volume_row(
     };
     let status = if let Some(operation) = operation {
         if operation.unmounting {
-            "卸载中…"
+            tr!("sidebar.unmounting")
         } else if volume.locked {
-            "解锁中…"
+            tr!("sidebar.unlocking")
         } else {
-            "挂载中…"
+            tr!("sidebar.mounting")
         }
     } else if volume.locked {
-        "已锁定"
+        tr!("sidebar.locked")
     } else if !volume.mounted {
-        "未挂载"
+        tr!("sidebar.not_mounted")
     } else {
-        "已挂载"
+        tr!("sidebar.mounted")
     };
     // 界面用近似比例绘制占用条，百分比只显示整数。
     #[allow(clippy::cast_precision_loss)]
@@ -463,12 +466,21 @@ fn volume_row(
     let hover_background =
         volume_background(track.blend(hover_tint), filled.blend(hover_tint), ratio);
     let label = if let Some(used) = used {
-        format!("{}，{status}，已用 {:.0}%", volume.label, used * 100.)
+        tr!(
+            "sidebar.usage",
+            value = volume.label,
+            status = status,
+            other = format!("{:.0}", used * 100.)
+        )
     } else {
-        format!("{}，{status}", volume.label)
+        tr!(
+            "sidebar.device_status",
+            name = volume.label,
+            status = status
+        )
     };
     let label = if active {
-        format!("{label}，当前设备")
+        tr!("sidebar.current_device", label = label)
     } else {
         label
     };

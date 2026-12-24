@@ -141,7 +141,7 @@ impl StorageDevices {
                 self.replace_volumes(volumes, cx);
                 None
             }
-            Err(error) => Some(format!("无法读取设备：{error}")),
+            Err(error) => Some(tr!("device.could_not_read_device", error = error)),
         };
         let current = &mut self.discovery_errors[kind as usize];
         if *current != error {

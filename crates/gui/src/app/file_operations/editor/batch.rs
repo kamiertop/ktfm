@@ -49,21 +49,21 @@ impl App {
         if sources.len() != browser.selection_len()
             || sources.iter().any(|(p, _)| p.parent() != self.location())
         {
-            self.show_file_operation_notice("请在同一普通目录内选择可用项目".into(), true, cx);
+            self.show_file_operation_notice(
+                tr!("archive.select_available_items_in_the_same").into(),
+                true,
+                cx,
+            );
             return;
         }
         let fields = [
-            ("查找", ""),
-            ("替换为", ""),
-            ("起始编号", "1"),
-            ("步长", "1"),
+            ("rename.find", ""),
+            ("rename.replace_with", ""),
+            ("rename.start_number", "1"),
+            ("rename.step", "1"),
         ]
         .map(|(hint, value)| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(hint)
-                    .default_value(value)
-            })
+            cx.new(|cx| crate::i18n::input(hint, window, cx).default_value(value))
         });
         let sources: Arc<[_]> = sources.into();
         let paths = sources.clone();
@@ -86,7 +86,7 @@ impl App {
                             app.preview_batch(cx);
                         }
                         Err(error) => {
-                            editor.error = Some(error.to_string());
+                            editor.error = Some(crate::i18n::file_error(&error));
                             cx.notify();
                         }
                     }
@@ -134,7 +134,7 @@ impl App {
             .each_ref()
             .map(|field| field.read(cx).value().to_string());
         let (Ok(start), Ok(step)) = (start.parse(), step.parse()) else {
-            editor.error = Some("起始编号和步长请输入非负整数".into());
+            editor.error = Some(tr!("rename.enter_non_negative_integers_for_start").into());
             cx.notify();
             return;
         };
@@ -170,7 +170,7 @@ impl App {
                     }
                     match result {
                         Ok(plan) => batch.plan = Some(plan),
-                        Err(e) => editor.error = Some(e.to_string()),
+                        Err(e) => editor.error = Some(crate::i18n::file_error(&e)),
                     }
                     cx.notify();
                 }
@@ -200,12 +200,12 @@ impl Batch {
         let mut panel = v_flex()
             .gap_2()
             .text_sm()
-            .child("模板 · {stem} 原名   {num} 编号   {num:03} 三位编号（保留扩展名）")
+            .child(tr!("rename.template_hint"))
             .child(input)
             .child(
                 h_flex().gap_2().child(find).child(replace).child(
                     Button::new("batch-regex")
-                        .label("正则")
+                        .label(tr!("rename.regex"))
                         .when(self.regex, ButtonVariants::primary)
                         .disabled(running)
                         .on_click(cx.listener(|app, _, _, cx| {
@@ -221,15 +221,15 @@ impl Batch {
             .child(
                 h_flex()
                     .gap_2()
-                    .child("起始")
+                    .child(tr!("rename.start"))
                     .child(start)
-                    .child("步长")
+                    .child(tr!("rename.step"))
                     .child(step)
                     .children(
                         [
-                            ("保持", LetterCase::Original),
-                            ("大写", LetterCase::Upper),
-                            ("小写", LetterCase::Lower),
+                            (tr!("rename.keep"), LetterCase::Original),
+                            (tr!("rename.uppercase"), LetterCase::Upper),
+                            (tr!("rename.lowercase"), LetterCase::Lower),
                         ]
                         .into_iter()
                         .map(|(label, case)| {
@@ -254,15 +254,15 @@ impl Batch {
             let page = self.page;
             let pager = h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .child(format!("将修改 {count} / {} 项", self.sources.len())),
-                )
+                .child(div().flex_1().child(tr!(
+                    "rename.preview_count",
+                    count = count,
+                    value = self.sources.len()
+                )))
                 .when(pages > 1, |row| {
                     row.child(
                         Button::new("batch-prev")
-                            .label("上一页")
+                            .label(tr!("rename.previous"))
                             .disabled(page == 0)
                             .on_click(cx.listener(|app, _, _, cx| {
                                 if let Some(editor) = &mut app.file_name_editor
@@ -276,7 +276,7 @@ impl Batch {
                     .child(format!("{} / {pages}", page + 1))
                     .child(
                         Button::new("batch-next")
-                            .label("下一页")
+                            .label(tr!("rename.next"))
                             .disabled(page + 1 >= pages)
                             .on_click(cx.listener(|app, _, _, cx| {
                                 if let Some(editor) = &mut app.file_name_editor

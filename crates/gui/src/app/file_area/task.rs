@@ -30,7 +30,7 @@ impl App {
         Some(
             Dialog::new(cx)
                 .focus_handle(pending.focus.clone())
-                .accessibility_label("复制冲突")
+                .accessibility_label(tr!("task.copy_conflict"))
                 .close_on_backdrop_press(false)
                 .on_ok(|_, _, _| false)
                 .on_open_change(move |open, _, window, cx| {
@@ -150,9 +150,9 @@ impl App {
 fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + use<> {
     let cancelling = task.control.is_cancelled();
     let label = if cancelling {
-        "正在取消…"
+        tr!("task.cancelling")
     } else if task.control.is_estimating() {
-        "正在计算所需空间…"
+        tr!("task.calculating_space_required")
     } else {
         task_label(task.kind)
     };
@@ -167,11 +167,18 @@ fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + 
         }
         let remaining = elapsed * (total - done) as f64 / done as f64;
         let speed = if bytes > 0 {
-            format!("平均 {:.2} MiB/s · ", bytes as f64 / 1048576. / elapsed)
+            tr!(
+                "task.average_speed",
+                value = format!("{:.2}", bytes as f64 / 1048576. / elapsed)
+            )
         } else {
             String::new()
         };
-        Some(format!("{speed}约剩 {:.0} 秒", remaining.ceil()))
+        Some(tr!(
+            "task.remaining",
+            speed = speed,
+            value = format!("{:.0}", remaining.ceil())
+        ))
     });
     let percent = task.control.progress().map(|(completed, total)| {
         // 只有发布完成才算成功，任务执行期间最多显示到 99%。
@@ -202,7 +209,7 @@ fn task_row(task: &RunningFileJob, cx: &mut Context<App>) -> impl IntoElement + 
                     row.child(
                         Button::new("cancel-file-task")
                             .small()
-                            .label("取消")
+                            .label(tr!("task.cancel"))
                             .disabled(cancelling)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 control.cancel();
@@ -260,9 +267,9 @@ fn copy_conflict_content(
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if can_merge {
-                            "目标中已有同名文件夹"
+                            tr!("task.folder_exists")
                         } else {
-                            "目标中已有同名项目"
+                            tr!("task.item_exists")
                         }),
                 )
                 .child(
@@ -292,7 +299,7 @@ fn copy_conflict_content(
                 .text_sm()
                 .child(
                     Switch::new("copy-conflict-all")
-                        .accessibility_label("应用到后续同类冲突")
+                        .accessibility_label(tr!("task.apply_to_similar_conflicts"))
                         .checked(pending.apply_to_all)
                         .on_change(cx.listener(move |app, checked: &bool, _, cx| {
                             if let Some(task) = app.file_jobs.iter_mut().find(|task| task.id == id)
@@ -303,7 +310,7 @@ fn copy_conflict_content(
                             }
                         })),
                 )
-                .child("应用到后续同类冲突"),
+                .child(tr!("task.apply_to_similar_conflicts")),
         )
         .child(
             h_flex()
@@ -313,19 +320,30 @@ fn copy_conflict_content(
                 .child(button(
                     CopyDecision::Cancel,
                     "copy-conflict-cancel",
-                    "取消复制",
+                    tr!("task.cancel_copy"),
                     cx,
                 ))
-                .child(button(CopyDecision::Skip, "copy-conflict-skip", "跳过", cx))
+                .child(button(
+                    CopyDecision::Skip,
+                    "copy-conflict-skip",
+                    tr!("task.skip"),
+                    cx,
+                ))
                 .child(button(
                     CopyDecision::KeepBoth,
                     "copy-conflict-keep",
-                    "保留两份",
+                    tr!("task.keep_both"),
                     cx,
                 ))
                 .when(can_merge, |row| {
                     row.child(
-                        button(CopyDecision::Merge, "copy-conflict-merge", "合并", cx).primary(),
+                        button(
+                            CopyDecision::Merge,
+                            "copy-conflict-merge",
+                            tr!("task.merge"),
+                            cx,
+                        )
+                        .primary(),
                     )
                 }),
         )
@@ -333,27 +351,27 @@ fn copy_conflict_content(
 
 pub(in crate::app) fn task_label(kind: JobKind) -> &'static str {
     match kind {
-        JobKind::ExtractArchive => "正在解压",
-        JobKind::Compress => "正在压缩",
-        JobKind::LocalEdit => "正在处理文件",
-        JobKind::Create => "正在新建",
-        JobKind::Rename => "正在重命名",
+        JobKind::ExtractArchive => tr!("task.extracting"),
+        JobKind::Compress => tr!("task.compressing"),
+        JobKind::LocalEdit => tr!("task.processing_files"),
+        JobKind::Create => tr!("task.creating"),
+        JobKind::Rename => tr!("task.renaming"),
         JobKind::Transfer {
             mode: TransferMode::Copy,
         }
         | JobKind::TransferFromTrash {
             mode: TransferMode::Copy,
-        } => "正在复制",
+        } => tr!("task.copying"),
         JobKind::Transfer {
             mode: TransferMode::Move,
         }
         | JobKind::TransferFromTrash {
             mode: TransferMode::Move,
-        } => "正在移动",
-        JobKind::Trash => "正在移到回收站",
-        JobKind::RestoreTrash => "正在还原",
-        JobKind::DeleteFromTrash | JobKind::DeletePermanently => "正在彻底删除",
-        JobKind::EmptyTrash => "正在清空回收站",
-        JobKind::Undo => "正在撤销文件操作",
+        } => tr!("task.moving"),
+        JobKind::Trash => tr!("task.moving_to_trash"),
+        JobKind::RestoreTrash => tr!("task.restoring"),
+        JobKind::DeleteFromTrash | JobKind::DeletePermanently => tr!("task.permanently_deleting"),
+        JobKind::EmptyTrash => tr!("task.emptying_trash"),
+        JobKind::Undo => tr!("task.undoing_file_operation"),
     }
 }

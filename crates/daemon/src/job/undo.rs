@@ -1,5 +1,6 @@
 //! 文件任务成功后记录的逆操作。
 
+use crate::files::FileError;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -29,7 +30,7 @@ impl Destination {
         if parent.canonicalize()? != parent || inode(parent)? != self.parent {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "原目录已变化，无法撤销",
+                FileError::UndoFolderChanged,
             ));
         }
         Ok(())
@@ -110,7 +111,7 @@ impl UndoStep {
         if actual != self.fingerprint {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "项目已变化，无法撤销",
+                FileError::UndoItemChanged,
             ));
         }
         Ok(())
@@ -369,7 +370,7 @@ pub(super) fn fingerprint_with_cancel(
             if !directories.insert((metadata.dev(), metadata.ino())) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "目录包含循环挂载",
+                    FileError::MountLoop,
                 ));
             }
             let mut children = fs::read_dir(path)?

@@ -338,8 +338,8 @@ impl App {
         let pane = self.pane().id;
         let revision = self.pane().navigation_revision;
         let label = match mode {
-            TransferMode::Copy => "选择复制目标文件夹",
-            TransferMode::Move => "选择移动目标文件夹",
+            TransferMode::Copy => tr!("task.choose_copy_destination"),
+            TransferMode::Move => tr!("task.choose_move_destination"),
         };
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -379,7 +379,8 @@ impl App {
     }
 
     fn show_destination_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        self.pane_mut().browser.action_error = Some(format!("无法选择目标文件夹：{error}"));
+        self.pane_mut().browser.action_error =
+            Some(tr!("task.could_not_choose_destination", error = error));
         cx.notify();
     }
 }

@@ -213,14 +213,21 @@ impl Preferences {
             }))
             .when(
                 bindings.is_empty() && self.recording != Some((index, 0)),
-                |keys| keys.child(div().text_xs().text_color(muted).child("未绑定")),
+                |keys| {
+                    keys.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr!("shortcut.unbound")),
+                    )
+                },
             );
         let controls = h_flex()
             .min_w_0()
             .gap_1()
             .child(keys)
             .child(self.shortcut_binding(index, bindings.len(), "", true, cx));
-        preference_row(entry.label, controls)
+        preference_row(entry.label(), controls)
     }
 
     fn shortcut_binding(
@@ -260,9 +267,9 @@ impl Preferences {
                         .items_center()
                         .when(self.held_modifiers.is_empty(), |row| {
                             row.child(div().child(if entry.group == ShortcutGroup::Navigation {
-                                "按键或鼠标侧键…"
+                                tr!("shortcut.key_or_side_mouse_button")
                             } else {
-                                "按下新按键…"
+                                tr!("shortcut.press_a_new_key")
                             }))
                         })
                         .when(!self.held_modifiers.is_empty(), |row| {
@@ -278,7 +285,7 @@ impl Preferences {
                     div()
                         .flex_shrink_0()
                         .text_color(theme.muted_foreground)
-                        .child("Esc 取消"),
+                        .child(tr!("shortcut.esc_to_cancel")),
                 )
                 .into_any_element()
         } else if adding {
@@ -289,7 +296,7 @@ impl Preferences {
         } else if let Some(label) = mouse_binding_label(value) {
             keycap(label, border, theme.list_hover).into_any_element()
         } else {
-            match parse_shortcut(value, entry.label) {
+            match parse_shortcut(value, entry.label()) {
                 Ok(key) if !value.trim().is_empty() => h_flex()
                     .items_center()
                     .gap_1()
@@ -302,7 +309,7 @@ impl Preferences {
                 _ if value.trim().is_empty() => div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("未绑定")
+                    .child(tr!("shortcut.unbound"))
                     .into_any_element(),
                 _ => div()
                     .text_xs()
@@ -315,9 +322,9 @@ impl Preferences {
             .id(SharedString::from(format!("shortcut-{index}-{slot}")))
             .role(Role::Button)
             .aria_label(if adding {
-                format!("添加绑定：{}", entry.label)
+                tr!("shortcut.add_binding", value = entry.label())
             } else {
-                entry.label.to_owned()
+                entry.label().to_owned()
             })
             .items_center()
             .justify_center()
@@ -333,10 +340,14 @@ impl Preferences {
                     .hover(|style| style.bg(theme.list_hover.opacity(0.6)))
             })
             .when(recording, |row| {
-                row.tooltip(|window, cx| Tooltip::new("Esc 取消，退格清除绑定").build(window, cx))
+                row.tooltip(|window, cx| {
+                    Tooltip::new(tr!("shortcut.esc_to_cancel_backspace_to_clear")).build(window, cx)
+                })
             })
             .when(adding && !recording, |row| {
-                row.tooltip(|window, cx| Tooltip::new("添加绑定").build(window, cx))
+                row.tooltip(|window, cx| {
+                    Tooltip::new(tr!("shortcut.add_binding_dialog")).build(window, cx)
+                })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.busy()
@@ -417,7 +428,7 @@ impl Preferences {
             h_flex()
                 .id("shortcut-search-capture")
                 .role(Role::Button)
-                .aria_label("取消按键查找")
+                .aria_label(tr!("shortcut.cancel_key_search"))
                 .w_full()
                 .h(px(32.))
                 .px_3()
@@ -443,7 +454,7 @@ impl Preferences {
                         .items_center()
                         .text_sm()
                         .when(self.held_modifiers.is_empty(), |row| {
-                            row.child(div().child("按下要查找的按键…"))
+                            row.child(div().child(tr!("shortcut.press_a_key_to_find")))
                         })
                         .when(!self.held_modifiers.is_empty(), |row| {
                             row.children(
@@ -454,7 +465,12 @@ impl Preferences {
                             .child(div().text_color(muted).child("+"))
                         }),
                 )
-                .child(div().text_xs().text_color(muted).child("Esc 取消"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr!("shortcut.esc_to_cancel")),
+                )
                 .into_any_element()
         } else {
             div()
@@ -466,7 +482,7 @@ impl Preferences {
                             h_flex()
                                 .id("shortcut-search-capture-toggle")
                                 .role(Role::Button)
-                                .aria_label("按键查找")
+                                .aria_label(tr!("shortcut.find_by_key"))
                                 .cursor_pointer()
                                 .p(px(3.))
                                 .rounded(px(4.))
@@ -493,7 +509,12 @@ impl Preferences {
             .child(h_flex().gap_2().child(search_field))
             .children(sections)
             .when(query.is_some() && matched == 0, |page| {
-                page.child(div().text_sm().text_color(muted).child("没有匹配的快捷键"))
+                page.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(tr!("shortcut.no_matching_shortcuts")),
+                )
             })
     }
 }
@@ -577,9 +598,9 @@ fn keycap(label: &str, border: Hsla, surface: Hsla) -> impl IntoElement + use<> 
 /// 录制之外的展示文案：未绑定或规范化按键（如 ctrl+shift+n）。
 fn shortcut_caption(entry: &ShortcutEntry, value: &str) -> String {
     if value.trim().is_empty() {
-        "未绑定".to_owned()
+        tr!("shortcut.unbound").to_owned()
     } else {
-        parse_shortcut(value, entry.label).map_or_else(
+        parse_shortcut(value, entry.label()).map_or_else(
             |_| value.to_lowercase(),
             |key| {
                 let binding = key.unparse(shortcut_os());
@@ -647,14 +668,15 @@ fn shortcut_matches(
     let Some(query) = query else {
         return true;
     };
-    if entry.label.to_lowercase().contains(query) {
+    if entry.matches_label(query) {
         return true;
     }
     let values = (entry.get)(shortcuts);
-    (values.is_empty() && "未绑定".contains(query))
+    (values.is_empty() && tr!("shortcut.unbound").to_lowercase().contains(query))
         || values.iter().any(|value| {
             value.to_lowercase().contains(query)
-                || mouse_binding_label(value).is_some_and(|label| label.contains(query))
+                || mouse_binding_label(value)
+                    .is_some_and(|label| label.to_lowercase().replace(' ', "").contains(query))
                 || shortcut_caption(entry, value)
                     .to_lowercase()
                     .replace('+', "-")
@@ -667,6 +689,19 @@ mod tests {
     use super::{
         Keystroke, Modifiers, display_key_name, keycap_labels, parse_shortcut, shortcut_os,
     };
+
+    #[test]
+    fn shortcut_search_matches_english_phrases_and_chinese() {
+        let entry = super::SHORTCUTS.iter().find(|s| s.id == "new_tab").unwrap();
+        for phrase in ["New Tab", "newtab", "新建标签页"] {
+            let query = super::normalized_shortcut_query(phrase);
+            assert!(super::shortcut_matches(
+                entry,
+                &super::ShortcutConfig::default(),
+                query.as_deref()
+            ));
+        }
+    }
 
     #[test]
     fn keycap_labels_place_modifiers_before_the_key() {

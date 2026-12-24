@@ -86,7 +86,7 @@ impl App {
                     this.with_pane(pane, |this| {
                         if this.pane().navigation_revision == revision {
                             this.pane_mut().browser.action_error =
-                                Some(format!("无法快速预览：{error}"));
+                                Some(tr!("file.quick_preview_failed", error = error));
                             cx.notify();
                         }
                     });

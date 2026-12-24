@@ -154,11 +154,11 @@ impl App {
             Some(Location::Tag { id }) => (
                 self.tags(cx)
                     .get(*id)
-                    .map_or_else(|| "已删除的标签".into(), |tag| tag.name.clone()),
+                    .map_or_else(|| tr!("tab.deleted_tag").into(), |tag| tag.name.clone()),
                 IconName::Tag,
             ),
-            Some(Location::Recent) => ("最近访问".into(), IconName::Clock),
-            Some(Location::Trash) => ("回收站".into(), IconName::Trash),
+            Some(Location::Recent) => (tr!("sidebar.recent").into(), IconName::Clock),
+            Some(Location::Trash) => (tr!("search.trash").into(), IconName::Trash),
             Some(Location::TrashFolder { relative, name, .. }) => (
                 relative
                     .0
@@ -166,7 +166,7 @@ impl App {
                     .map_or_else(|| name.clone(), |name| name.to_string_lossy().into_owned()),
                 IconName::Folder,
             ),
-            None => ("主文件夹".into(), IconName::House),
+            None => (tr!("sidebar.home").into(), IconName::House),
         }
     }
 

@@ -97,11 +97,19 @@ impl App {
             self.breadcrumb_strip(window, cx).into_any_element()
         };
         let search_toggle = if searching {
-            icon_button("close-pane-search", IconName::X, "关闭导航输入")
-                .on_click(cx.listener(|this, _, window, cx| this.cancel_search(window, cx)))
+            icon_button(
+                "close-pane-search",
+                IconName::X,
+                tr!("search.close_navigation_input"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.cancel_search(window, cx)))
         } else {
-            icon_button("open-pane-search", IconName::Search, "编辑路径或搜索")
-                .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
+            icon_button(
+                "open-pane-search",
+                IconName::Search,
+                tr!("search.edit_path_or_search"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
         };
         let selected_path = self
             .pane()
@@ -148,9 +156,9 @@ impl App {
                                     .small()
                                     .when(compact, |button| button.with_size(px(20.))),
                                 if searching {
-                                    "关闭导航输入"
+                                    tr!("search.close_navigation_input")
                                 } else {
-                                    "编辑路径或搜索"
+                                    tr!("search.edit_path_or_search")
                                 },
                             )),
                     )
@@ -182,7 +190,7 @@ impl App {
                                     .label(".gitignore")
                                     .xsmall()
                                     .toggled(enabled)
-                                    .tooltip("遵循 .gitignore")
+                                    .tooltip(tr!("search.respect_gitignore"))
                                     .on_click(cx.listener(|app, _, window, cx| {
                                         let mut options = app.pane().browser.search_options.clone();
                                         options.git_ignore = !options.git_ignore;
@@ -245,7 +253,11 @@ impl App {
             name,
         }) = self.current_location()
         {
-            path.push((Some(Location::Trash), "回收站".to_owned(), IconName::Trash));
+            path.push((
+                Some(Location::Trash),
+                tr!("search.trash").to_owned(),
+                IconName::Trash,
+            ));
             path.extend(
                 relative
                     .0
@@ -364,7 +376,7 @@ impl App {
                                 .cursor(CursorStyle::OpenHand)
                                 .on_drag(
                                     PageDrag::Pane(pane_id),
-                                    Self::page_drag_preview("分栏".into(), cx),
+                                    Self::page_drag_preview(tr!("search.split_pane").into(), cx),
                                 ),
                         )
                     }),
@@ -427,7 +439,7 @@ impl App {
                 suffix.child(
                     div()
                         .id("search-regex-error")
-                        .aria_label("正则表达式无效")
+                        .aria_label(tr!("search.invalid_regular_expression"))
                         .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
                         .child(div().px_1().text_color(cx.theme().danger).child("!")),
                 )
@@ -436,7 +448,7 @@ impl App {
                 bar.child(button(
                     "search-ripgrep",
                     "rg",
-                    "搜索文件内容 (Tab)",
+                    tr!("search.search_file_contents_tab"),
                     options.content(),
                     options.clone().toggled(),
                 ))
@@ -444,7 +456,7 @@ impl App {
             .child(button(
                 "search-case-sensitive",
                 "Aa",
-                "区分大小写",
+                tr!("search.match_case"),
                 options.case_sensitive,
                 SearchOptions {
                     case_sensitive: !options.case_sensitive,
@@ -454,7 +466,7 @@ impl App {
             .child(button(
                 "search-regex",
                 ".*",
-                "使用正则表达式",
+                tr!("search.use_regular_expressions"),
                 options.regex,
                 SearchOptions {
                     regex: !options.regex,

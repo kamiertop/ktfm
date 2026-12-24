@@ -156,7 +156,7 @@ fn job_name(job: &FileJob) -> Option<String> {
             Some(format!("{}.{}", name.to_string_lossy(), format.extension()))
         }
         FileJob::Transfer { directory, .. } | FileJob::TransferFromTrash { directory, .. } => {
-            Some(format!("到 {}", directory.display()))
+            Some(tr!("archive.destination", value = directory.display()))
         }
         _ => None,
     }
@@ -215,7 +215,11 @@ impl App {
             if pasted {
                 cx.global_mut::<FileClipboard>().pasting = false;
             }
-            self.show_file_operation_notice("请等待当前文件任务完成".into(), true, cx);
+            self.show_file_operation_notice(
+                tr!("task.wait_for_the_current_file_operation").into(),
+                true,
+                cx,
+            );
             return;
         }
         let origin = JobOrigin::capture(self, &job);
@@ -251,11 +255,11 @@ impl App {
             #[cfg(target_os = "linux")]
             if started.elapsed().as_secs() >= 10 {
                 let status = if stopped_early(kind, &control) {
-                    "任务取消"
+                    tr!("task.task_cancelled")
                 } else if outcome.items.iter().any(|i| i.result.is_err()) {
-                    "任务存在失败项"
+                    tr!("task.some_operations_failed")
                 } else {
-                    "任务已结束"
+                    tr!("task.task_finished")
                 };
                 cx.background_spawn(async move {
                     let _ = std::process::Command::new("notify-send")
@@ -393,10 +397,14 @@ impl App {
                         if error.kind() == io::ErrorKind::AlreadyExists
                             && kind != JobKind::RestoreTrash =>
                     {
-                        format!("已存在同名项目：{}", path.display())
+                        tr!("task.an_item_already_exists", value = path.display())
                     }
-                    Some(path) => format!("{}：{error}", path.display()),
-                    None => error.to_string(),
+                    Some(path) => tr!(
+                        "operation.path_error",
+                        path = path.display(),
+                        error = crate::i18n::file_error(error)
+                    ),
+                    None => crate::i18n::file_error(error),
                 };
                 if owns_editor {
                     app.set_editor_error(Some(error), window, cx);
@@ -404,7 +412,11 @@ impl App {
                 }
                 let failure_count = 1 + failures.count();
                 app.show_file_operation_notice(
-                    format!("{failure_count} 项操作失败 · {error}"),
+                    tr!(
+                        "task.failed_count",
+                        failure_count = failure_count,
+                        error = error
+                    ),
                     true,
                     cx,
                 );
@@ -498,7 +510,8 @@ fn stopped_early(kind: JobKind, control: &JobControl) -> bool {
 fn completion_notice(outcome: &JobResult, trash: TrashSummary, cancelled: bool) -> Option<String> {
     if outcome.items.iter().any(|item| item.result.is_err()) {
         // 取消归档以错误结束，其他失败由错误提示统一处理。
-        return (cancelled && outcome.kind.is_archive()).then(|| "操作已取消".into());
+        return (cancelled && outcome.kind.is_archive())
+            .then(|| tr!("task.operation_cancelled").into());
     }
     let count = outcome.changed_items().count();
     let skipped = match outcome.kind {
@@ -511,14 +524,15 @@ fn completion_notice(outcome: &JobResult, trash: TrashSummary, cancelled: bool) 
     let mut message = completion_message(outcome.kind, count, trash.permanently_deleted);
     if skipped > 0 {
         message = Some(message.map_or_else(
-            || format!("已跳过 {skipped} 项"),
-            |text| format!("{text}，跳过 {skipped} 项"),
+            || tr!("task.skipped", skipped = skipped),
+            |text| tr!("task.partial_skip", text = text, skipped = skipped),
         ));
     }
     if cancelled {
-        return Some(
-            message.map_or_else(|| "操作已取消".into(), |text| format!("{text}，其余已取消")),
-        );
+        return Some(message.map_or_else(
+            || tr!("task.operation_cancelled").into(),
+            |text| tr!("task.partial_cancel", text = text),
+        ));
     }
     message
 }
@@ -528,34 +542,35 @@ fn completion_message(kind: JobKind, count: usize, permanently_deleted: usize) -
         return None;
     }
     Some(match kind {
-        JobKind::LocalEdit => "文件操作完成".into(),
-        JobKind::Create => "已新建项目".into(),
-        JobKind::Rename => "已重命名".into(),
+        JobKind::LocalEdit => tr!("task.file_operation_complete").into(),
+        JobKind::Create => tr!("task.item_created").into(),
+        JobKind::Rename => tr!("task.renamed").into(),
         JobKind::Transfer {
             mode: TransferMode::Copy,
         }
         | JobKind::TransferFromTrash {
             mode: TransferMode::Copy,
-        } => format!("已复制 {count} 项"),
+        } => tr!("task.copied", count = count),
         JobKind::Transfer {
             mode: TransferMode::Move,
         }
         | JobKind::TransferFromTrash {
             mode: TransferMode::Move,
-        } => format!("已移动 {count} 项"),
-        JobKind::ExtractArchive => "已解压".into(),
-        JobKind::Compress => "已压缩".into(),
-        JobKind::Trash if permanently_deleted == 0 => format!("已将 {count} 项移到回收站"),
-        JobKind::Trash if permanently_deleted < count => format!(
-            "已将 {} 项移到回收站，永久删除 {permanently_deleted} 项",
-            count - permanently_deleted
+        } => tr!("task.moved", count = count),
+        JobKind::ExtractArchive => tr!("task.extracted").into(),
+        JobKind::Compress => tr!("task.compressed").into(),
+        JobKind::Trash if permanently_deleted == 0 => tr!("task.moved_to_trash", count = count),
+        JobKind::Trash if permanently_deleted < count => tr!(
+            "task.trash_and_delete",
+            value = count - permanently_deleted,
+            permanently_deleted = permanently_deleted
         ),
-        JobKind::RestoreTrash => format!("已恢复 {count} 项"),
+        JobKind::RestoreTrash => tr!("task.restored", count = count),
         JobKind::Trash
         | JobKind::DeletePermanently
         | JobKind::DeleteFromTrash
-        | JobKind::EmptyTrash => format!("已永久删除 {count} 项"),
-        JobKind::Undo => "已撤销文件操作".into(),
+        | JobKind::EmptyTrash => tr!("task.permanently_deleted", count = count),
+        JobKind::Undo => tr!("task.file_operation_undone").into(),
     })
 }
 
@@ -604,7 +619,7 @@ mod tests {
         );
         assert_eq!(
             completion_notice(&outcome, TrashSummary::default(), false).as_deref(),
-            Some("已复制 3 项，跳过 1 项")
+            Some("Copied: 3, skipped: 1")
         );
     }
 
@@ -665,7 +680,7 @@ mod tests {
         };
         assert_eq!(
             completion_notice(&outcome, TrashSummary::default(), true).as_deref(),
-            Some("已永久删除 1 项，其余已取消")
+            Some("Permanently deleted: 1, remaining operations cancelled")
         );
     }
 
@@ -682,7 +697,7 @@ mod tests {
         };
         assert_eq!(
             completion_notice(&outcome, summary, false).as_deref(),
-            Some("已将 1 项移到回收站，永久删除 1 项，跳过 2 项")
+            Some("Moved to Trash: 1, permanently deleted: 1, skipped: 2")
         );
     }
 
@@ -699,7 +714,7 @@ mod tests {
         };
         assert_eq!(
             completion_notice(&outcome, TrashSummary::default(), false).as_deref(),
-            Some("已将 1 项移到回收站")
+            Some("Moved to Trash: 1")
         );
         assert_eq!(
             completion_notice(
@@ -711,7 +726,7 @@ mod tests {
                 false
             )
             .as_deref(),
-            Some("已永久删除 1 项")
+            Some("Permanently deleted: 1")
         );
         outcome.items[0].result = Err(io::ErrorKind::PermissionDenied.into());
         assert!(completion_notice(&outcome, TrashSummary::default(), false).is_none());
@@ -721,7 +736,7 @@ mod tests {
         };
         assert_eq!(
             completion_notice(&outcome, TrashSummary::default(), false).as_deref(),
-            Some("已跳过 1 项")
+            Some("Skipped: 1")
         );
     }
 }

@@ -9,6 +9,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+rust-i18n = "4.2.4"
+sys-locale = "0.3.2"
 archive = { path = "../archive" }
 globset = "0.4"
 url.workspace = true

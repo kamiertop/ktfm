@@ -200,13 +200,13 @@ impl App {
                 return;
             }
             _ if cx.global::<FileJobs>().undo_running => {
-                editor.error = Some("请等待撤销操作完成".into());
+                editor.error = Some(tr!("file.wait_for_undo_to_finish").into());
                 cx.notify();
                 return;
             }
             NameTarget::Batch(batch) => {
                 if batch.origin != origin {
-                    editor.error = Some("当前目录已经变化，请重新选择文件".into());
+                    editor.error = Some(tr!("file.folder_changed_select_the_files_again").into());
                     batch.plan = None;
                     cx.notify();
                     return;
@@ -245,7 +245,7 @@ impl App {
             }
             NameTarget::Rename(RenameTarget { source, .. }) => source
                 .parent()
-                .ok_or_else(|| io::Error::other("无法修改根目录名称"))
+                .ok_or_else(|| io::Error::other(tr!("file.cannot_rename_the_root_folder")))
                 .and_then(|parent| {
                     let value = editor.input.read(cx).value();
                     let original = source.file_name().unwrap_or_default();
@@ -268,7 +268,7 @@ impl App {
                 self.run_file_job(job, window, cx);
             }
             Err(error) => {
-                editor.error = Some(error.to_string());
+                editor.error = Some(crate::i18n::file_error(&error));
                 cx.notify();
             }
         }
@@ -283,16 +283,16 @@ impl App {
             NameTarget::Create {
                 kind: CreateKind::Directory,
                 ..
-            } => "新建文件夹",
+            } => tr!("file.new_folder"),
             NameTarget::Create {
                 kind: CreateKind::Document,
                 ..
-            } => "新建文档",
-            NameTarget::Rename(_) => "重命名",
-            NameTarget::Pattern { .. } => "按通配符选择",
-            NameTarget::Batch(_) => "批量重命名",
-            NameTarget::Compress { .. } => "压缩",
-            NameTarget::Extract { .. } => "解压",
+            } => tr!("file.new_document"),
+            NameTarget::Rename(_) => tr!("file.rename"),
+            NameTarget::Pattern { .. } => tr!("file.select_by_pattern"),
+            NameTarget::Batch(_) => tr!("file.batch_rename_dialog"),
+            NameTarget::Compress { .. } => tr!("archive.compress"),
+            NameTarget::Extract { .. } => tr!("archive.extract"),
         };
         let renaming = matches!(&editor.target, NameTarget::Rename(_));
         let running = self.editor_job_running();
@@ -353,13 +353,13 @@ impl App {
                                             ("archive-zip", "ZIP", CompressionFormat::Zip),
                                             (
                                                 "archive-encrypted-zip",
-                                                "加密 ZIP",
+                                                tr!("archive.encrypted_zip"),
                                                 CompressionFormat::EncryptedZip,
                                             ),
                                             ("archive-7z", "7z", CompressionFormat::SevenZip),
                                             (
                                                 "archive-encrypted-7z",
-                                                "加密 7z",
+                                                tr!("archive.encrypted_7z"),
                                                 CompressionFormat::EncryptedSevenZip,
                                             ),
                                             ("archive-tar", "TAR", CompressionFormat::Tar),
@@ -418,14 +418,14 @@ impl App {
                             .child(
                                 v_flex()
                                     .gap_1()
-                                    .child(div().text_sm().child("解压到"))
+                                    .child(div().text_sm().child(tr!("archive.extract_to")))
                                     .child(
                                         h_flex()
                                             .gap_2()
                                             .child(div().flex_1().min_w_0().child(input))
                                             .child(
                                                 Button::new("browse-extract-directory")
-                                                    .label("浏览…")
+                                                    .label(tr!("archive.browse"))
                                                     .on_click(cx.listener(
                                                         |this, _, window, cx| {
                                                             this.choose_extract_destination(
@@ -440,10 +440,16 @@ impl App {
                                 h_flex()
                                     .justify_between()
                                     .gap_2()
-                                    .child(div().text_sm().child("始终创建同名文件夹"))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .child(tr!("archive.create_matching_folder")),
+                                    )
                                     .child(
                                         Switch::new("extract-create-folder")
-                                            .accessibility_label("始终创建同名文件夹")
+                                            .accessibility_label(tr!(
+                                                "archive.create_matching_folder"
+                                            ))
                                             .checked(*always_create_folder)
                                             .on_change(cx.listener(
                                                 |this, enabled: &bool, _, cx| {
@@ -501,7 +507,7 @@ impl App {
                                         }
                                         _ => button,
                                     })
-                                    .label("取消")
+                                    .label(tr!("task.cancel"))
                                     .disabled(running)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_file_name(window, cx)

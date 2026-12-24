@@ -23,7 +23,7 @@ impl Preferences {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择外部终端程序".into()),
+            prompt: Some(tr!("preferences.choose_external_terminal").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = selection.await;
@@ -38,12 +38,17 @@ impl Preferences {
                                 });
                                 return;
                             }
-                            this.error = Some("程序路径无法转换为文本".into());
+                            this.error = Some(tr!("script.program_path_is_not_valid_text").into());
                         }
                     }
                     Ok(Ok(None)) => {}
-                    Ok(Err(error)) => this.error = Some(format!("无法打开文件选择器：{error}")),
-                    Err(error) => this.error = Some(format!("文件选择未完成：{error}")),
+                    Ok(Err(error)) => {
+                        this.error =
+                            Some(tr!("preferences.could_not_open_file_picker", error = error))
+                    }
+                    Err(error) => {
+                        this.error = Some(tr!("preferences.file_selection_failed", error = error))
+                    }
                 }
                 cx.notify();
             });
@@ -104,12 +109,20 @@ impl Preferences {
         v_flex()
             .gap_3()
             .child(preference_row(
-                "快捷键打开",
+                tr!("preferences.shortcut_opens"),
                 preference_segments(
                     cx,
                     [
-                        ("embedded-terminal", "内置终端", TerminalMode::Embedded),
-                        ("external-terminal", "外部终端", TerminalMode::External),
+                        (
+                            "embedded-terminal",
+                            tr!("preferences.embedded_terminal"),
+                            TerminalMode::Embedded,
+                        ),
+                        (
+                            "external-terminal",
+                            tr!("preferences.external_terminal"),
+                            TerminalMode::External,
+                        ),
                     ]
                     .into_iter()
                     .map(|(id, label, mode)| {
@@ -122,15 +135,23 @@ impl Preferences {
                 ),
             ))
             .child(preference_row(
-                "光标形状",
+                tr!("preferences.cursor_shape"),
                 preference_segments(
                     cx,
                     [
-                        ("terminal-cursor-block", "方块", TerminalCursorShape::Block),
-                        ("terminal-cursor-beam", "竖线", TerminalCursorShape::Beam),
+                        (
+                            "terminal-cursor-block",
+                            tr!("preferences.block"),
+                            TerminalCursorShape::Block,
+                        ),
+                        (
+                            "terminal-cursor-beam",
+                            tr!("preferences.bar"),
+                            TerminalCursorShape::Beam,
+                        ),
                         (
                             "terminal-cursor-underline",
-                            "下划线",
+                            tr!("preferences.underline"),
                             TerminalCursorShape::Underline,
                         ),
                     ]
@@ -149,12 +170,15 @@ impl Preferences {
                 ),
             ))
             .child(preference_row(
-                "背景颜色",
+                tr!("preferences.background_color"),
                 div().w(px(176.)).child(
                     Input::new(&self.terminal_background).disabled(self.embedded_disabled()),
                 ),
             ))
-            .child(preference_row("字号", self.font_size_control(cx)))
+            .child(preference_row(
+                tr!("preferences.font_size"),
+                self.font_size_control(cx),
+            ))
             .children(
                 SHORTCUTS
                     .iter()
@@ -173,25 +197,36 @@ impl Preferences {
         let modes = preference_segments(
             cx,
             vec![
-                preference_choice("automatic-terminal-program", "自动探测", automatic, cx)
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.draft.terminal.mode == TerminalMode::External {
-                            this.change(window, cx, |draft| {
-                                draft.terminal.external_program.clear()
-                            });
-                        }
-                    })),
-                preference_choice("browse-terminal-program", "指定程序…", !automatic, cx)
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.choose_terminal_program(window, cx);
-                    })),
+                preference_choice(
+                    "automatic-terminal-program",
+                    tr!("preferences.auto_detect"),
+                    automatic,
+                    cx,
+                )
+                .disabled(disabled)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.draft.terminal.mode == TerminalMode::External {
+                        this.change(window, cx, |draft| draft.terminal.external_program.clear());
+                    }
+                })),
+                preference_choice(
+                    "browse-terminal-program",
+                    tr!("preferences.choose_app"),
+                    !automatic,
+                    cx,
+                )
+                .disabled(disabled)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.choose_terminal_program(window, cx);
+                })),
             ],
         );
         v_flex()
             .gap_1()
-            .child(preference_row("外部终端程序", modes))
+            .child(preference_row(
+                tr!("preferences.external_terminal_program"),
+                modes,
+            ))
             .when_some(program_path, |row, path| {
                 row.child(
                     div()

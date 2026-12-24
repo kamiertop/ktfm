@@ -56,7 +56,11 @@ impl IoQueue {
                 previous.await;
             }
             let result = completion.recv().await.unwrap_or_else(|_| {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "存储线程已停止").into())
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    tr!("shortcut.storage_worker_stopped"),
+                )
+                .into())
             });
             cx.update(|cx| complete(result, cx));
         });

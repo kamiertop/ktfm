@@ -1,4 +1,5 @@
 //! 在后台生成批量重命名预览，执行时复核源项目身份。
+use crate::files::FileError;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -57,7 +58,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
 }
 
 fn changed(path: &Path) -> io::Error {
-    io::Error::other(format!("源项目已变化，请重新选择：{}", path.display()))
+    io::Error::other(FileError::ChangedPath(path.to_path_buf()))
 }
 
 pub struct RenamePlan(Vec<(PathBuf, PathBuf, FileIdentity)>);
@@ -83,7 +84,7 @@ impl RenamePlan {
                     return ItemResult {
                         source: Some(source),
                         target: None,
-                        result: Err(io::Error::other("预览后源项目已变化")),
+                        result: Err(io::Error::other(FileError::PreviewChanged)),
                     };
                 }
                 let item = rename_item(source, target, undo);
@@ -147,7 +148,7 @@ impl RenameRule {
             }
             let parent = source
                 .parent()
-                .ok_or_else(|| io::Error::other("无法修改根目录名称"))?;
+                .ok_or_else(|| io::Error::other(FileError::RenameRoot))?;
             let stem = if *directory {
                 source.file_name()
             } else {
@@ -155,7 +156,7 @@ impl RenameRule {
             };
             let stem = stem
                 .and_then(|s| s.to_str())
-                .ok_or_else(|| io::Error::other("文件名不是有效的 UTF-8"))?;
+                .ok_or_else(|| io::Error::other(FileError::InvalidUtf8))?;
             let stem = if let Some(pattern) = &pattern {
                 pattern
                     .replace_all(stem, self.replace.as_str())
@@ -168,13 +169,13 @@ impl RenameRule {
             let number = index
                 .checked_mul(self.step)
                 .and_then(|n| n.checked_add(self.start))
-                .ok_or_else(|| io::Error::other("编号过大"))?;
+                .ok_or_else(|| io::Error::other(FileError::NumberOverflow))?;
             let template = self
                 .template
                 .replace("{num}", &number.to_string())
                 .replace("{num:03}", &format!("{number:03}"));
             if template.contains("{num:") {
-                return Err(io::Error::other("请使用 {num} 或 {num:03}"));
+                return Err(io::Error::other(FileError::NumberFormat));
             }
             let name = template.replace("{stem}", &stem);
             let name = match self.case {
@@ -188,17 +189,14 @@ impl RenameRule {
                 target.as_mut_os_string().push(extension);
             }
             if !names.insert(target.clone()) {
-                return Err(io::Error::other(format!("目标重复：{}", target.display())));
+                return Err(io::Error::other(FileError::DuplicateTarget(target)));
             }
             if target == *source {
                 continue;
             }
             match fs::symlink_metadata(&target) {
                 Ok(_) => {
-                    return Err(io::Error::other(format!(
-                        "目标已存在：{}",
-                        target.display()
-                    )));
+                    return Err(io::Error::other(FileError::TargetExists(target)));
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),

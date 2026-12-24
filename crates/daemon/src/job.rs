@@ -1,5 +1,6 @@
 //! 文件任务和逐项执行结果。
 
+use crate::files::FileError;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,7 +58,7 @@ impl TrashItem {
 
     fn validate(&self) -> io::Result<()> {
         if Some(FileIdentity::read(&self.path)?) != self.identity {
-            return Err(io::Error::other("回收站项目已变化，请重新选中后再试"));
+            return Err(io::Error::other(FileError::TrashChanged));
         }
         Ok(())
     }
@@ -113,7 +114,7 @@ impl PermanentDeleteTarget {
 fn delete_local_item(path: PathBuf, expected: Option<FileIdentity>) -> ItemResult {
     let result = FileIdentity::read(&path).and_then(|identity| {
         if Some(identity) != expected {
-            return Err(io::Error::other("项目已变化，请重新选中后再删除"));
+            return Err(io::Error::other(FileError::DeleteChanged));
         }
         sys::trash::delete_permanently(&path)
     });
@@ -510,7 +511,7 @@ impl FileJob {
             }
             Self::RestoreTrash(items) => run_trash_job(items, control, |trash, item| {
                 let original = item.original_path.as_deref().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "回收站项目的原位置无效")
+                    io::Error::new(io::ErrorKind::InvalidData, FileError::InvalidTrashPath)
                 })?;
                 trash.restore_expected(&item.path, original).map(Some)
             }),

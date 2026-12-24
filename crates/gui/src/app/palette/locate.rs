@@ -40,9 +40,9 @@ impl Locator {
             return div()
                 .p_2()
                 .child(if self.work.is_some() {
-                    "正在定位…"
+                    tr!("palette.locating")
                 } else {
-                    "没有匹配的项目"
+                    tr!("browser.no_matches")
                 })
                 .into_any_element();
         }

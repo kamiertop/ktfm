@@ -148,8 +148,9 @@ async fn run_copy_job(
         }
     }
     drop(conflicts);
-    result
-        .recv()
-        .await
-        .unwrap_or_else(|_| failed(io::Error::other("复制工作线程意外退出")))
+    result.recv().await.unwrap_or_else(|_| {
+        failed(io::Error::other(tr!(
+            "task.copy_worker_exited_unexpectedly"
+        )))
+    })
 }

@@ -54,39 +54,42 @@ impl Render for DirectoryProperties {
         let details = v_flex().min_w_0().gap_1().text_sm();
         let muted = cx.theme().muted_foreground;
         let Some((stats, access)) = &self.result else {
-            return details.child(div().text_color(muted).child("正在统计文件夹内容…"));
+            return details.child(
+                div()
+                    .text_color(muted)
+                    .child(tr!("properties.counting_folder_contents")),
+            );
         };
         let details = match stats {
             Ok(stats) => details
-                .child(format!("直接包含　{} 项", stats.children))
-                .child(format!(
-                    "含子文件夹　{} 个文件、{} 个文件夹",
-                    stats.files, stats.folders
+                .child(tr!("properties.direct_children", value = stats.children))
+                .child(tr!(
+                    "properties.recursive_totals",
+                    value = stats.files,
+                    other = stats.folders
                 ))
                 .when(stats.other > 0, |details| {
-                    details.child(format!("其他项目　{} 项", stats.other))
+                    details.child(tr!("properties.other_items", value = stats.other))
                 })
                 .child(format!(
                     "{}　{}",
                     if stats.read_errors == 0 {
-                        "总大小"
+                        tr!("properties.total_size")
                     } else {
-                        "已读取内容大小"
+                        tr!("properties.size_of_items_read")
                     },
                     format_size(stats.bytes)
                 ))
                 .when(stats.read_errors > 0, |details| {
-                    details.child(
-                        div()
-                            .text_color(muted)
-                            .child(format!("{} 项无法读取，统计可能不完整", stats.read_errors)),
-                    )
+                    details.child(div().text_color(muted).child(tr!(
+                        "properties.unreadable_items_totals_may_be_incomplete",
+                        value = stats.read_errors
+                    )))
                 }),
-            Err(error) => details.child(
-                div()
-                    .text_color(muted)
-                    .child(format!("无法统计文件夹内容：{error}")),
-            ),
+            Err(error) => details.child(div().text_color(muted).child(tr!(
+                "properties.could_not_count_folder_contents",
+                error = error
+            ))),
         };
         details.when_some(access.as_ref(), |details, access| {
             details.child(access_details(access))
@@ -98,11 +101,11 @@ pub(super) fn access_details(access: &EntryAccess) -> impl IntoElement + use<> {
     v_flex()
         .min_w_0()
         .gap_1()
-        .child(format!("所有者　{}", access.owner))
-        .child(format!("所属组　{}", access.group))
-        .child(format!(
-            "权限　{} ({:04o})",
-            format_permissions(access.mode),
-            access.mode
+        .child(tr!("properties.owner", value = access.owner))
+        .child(tr!("properties.group", value = access.group))
+        .child(tr!(
+            "properties.permissions",
+            value = format_permissions(access.mode),
+            other = format!("{:04o}", access.mode)
         ))
 }

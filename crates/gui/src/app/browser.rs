@@ -418,7 +418,7 @@ impl Browser {
         self.refresh_pending = false;
         self.fail_snapshot(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "目录长时间无响应，可从命令面板重新读取",
+            tr!("search.slow_folder"),
         ));
         true
     }
@@ -1200,7 +1200,9 @@ impl App {
                         return Ok(Some(path));
                     }
                 } else if !target.is_file() {
-                    return Err(std::io::Error::other("链接目标不是普通文件或目录"));
+                    return Err(std::io::Error::other(tr!(
+                        "file.link_target_is_not_a_regular"
+                    )));
                 }
             }
             open(&path)?;
@@ -1222,7 +1224,7 @@ impl App {
                         }
                         Err(error) => {
                             this.pane_mut().browser.action_error =
-                                Some(format!("无法打开：{error}"));
+                                Some(tr!("file.could_not_open", error = error));
                             cx.notify();
                         }
                     }

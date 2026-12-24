@@ -88,7 +88,7 @@ actions!(
 );
 
 const CANCEL_CLIPBOARD_KEY: &str = "escape";
-const CANCEL_CLIPBOARD_LABEL: &str = "取消剪切或复制";
+const CANCEL_CLIPBOARD_LABEL_KEY: &str = "shortcut.cancel_cut_or_copy";
 
 #[cfg(target_os = "linux")]
 fn open_with_keys() -> [KeyBinding; 3] {
@@ -217,12 +217,12 @@ pub(super) enum ShortcutGroup {
 impl ShortcutGroup {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Tabs => "标签页与分栏",
-            Self::Navigation => "导航",
-            Self::Files => "文件操作",
-            Self::View => "视图",
-            Self::Terminal => "终端",
-            Self::App => "应用",
+            Self::Tabs => tr!("shortcut.tabs_and_panes"),
+            Self::Navigation => tr!("shortcut.navigation"),
+            Self::Files => tr!("shortcut.file_operations"),
+            Self::View => tr!("shortcut.view"),
+            Self::Terminal => tr!("terminal.terminal"),
+            Self::App => tr!("shortcut.application"),
         }
     }
 }
@@ -236,15 +236,28 @@ pub(super) struct ShortcutEntry {
     pub(super) get: fn(&ShortcutConfig) -> &[String],
     /// 写入偏好设置草稿。
     pub(super) set: fn(&mut ShortcutConfig, Vec<String>),
-    /// 偏好设置页展示的名称。
-    pub(super) label: &'static str,
+    /// 按配置字段生成的翻译键，界面渲染时再查词典。
+    pub(super) label_key: &'static str,
     /// 偏好设置页的分组。
     pub(super) group: ShortcutGroup,
     pub(super) scope: ShortcutScope,
 }
 
+impl ShortcutEntry {
+    pub(super) fn label(&self) -> &'static str {
+        crate::i18n::text(self.label_key)
+    }
+
+    pub(super) fn matches_label(&self, query: &str) -> bool {
+        ["zh-CN", "en"].iter().any(|locale| {
+            let label = crate::i18n::lookup(self.label_key, locale).to_lowercase();
+            label.contains(query) || label.replace(' ', "").contains(query)
+        })
+    }
+}
+
 macro_rules! shortcut_entries {
-    ($($(#[$meta:meta])* ($action:expr, $field:ident, $group:expr, $label:literal, $scope:expr)),* $(,)?) => {
+    ($($(#[$meta:meta])* ($action:expr, $field:ident, $group:expr, $scope:expr)),* $(,)?) => {
         /// 全部可配置快捷键，顺序即偏好设置页的展示顺序（按分组排列）。
         pub(super) const SHORTCUTS: &[ShortcutEntry] = &[
             $(
@@ -254,7 +267,7 @@ macro_rules! shortcut_entries {
                     action: || Box::new($action),
                     get: |config| &config.$field,
                     set: |config, value| config.$field = value,
-                    label: $label,
+                    label_key: concat!("command.", stringify!($field)),
                     group: $group,
                     scope: $scope,
                 }
@@ -265,58 +278,58 @@ macro_rules! shortcut_entries {
 
 shortcut_entries! {
     // 标签页与分栏
-    (NewTab, new_tab, ShortcutGroup::Tabs, "新建标签页", ShortcutScope::FileArea),
-    (NextTab, next_tab, ShortcutGroup::Tabs, "下一个标签页", ShortcutScope::FileArea),
-    (PreviousTab, previous_tab, ShortcutGroup::Tabs, "上一个标签页", ShortcutScope::FileArea),
-    (ReopenTab, reopen_tab, ShortcutGroup::Tabs, "恢复关闭的标签页", ShortcutScope::FileArea),
-    (CloseTab, close_tab, ShortcutGroup::Tabs, "关闭标签页", ShortcutScope::FileArea),
-    (SplitPane, split_pane, ShortcutGroup::Tabs, "向右分栏", ShortcutScope::FileArea),
-    (SplitDown, split_down, ShortcutGroup::Tabs, "向下分栏", ShortcutScope::FileArea),
-    (SplitLeft, split_left, ShortcutGroup::Tabs, "向左分栏", ShortcutScope::FileArea),
-    (SplitUp, split_up, ShortcutGroup::Tabs, "向上分栏", ShortcutScope::FileArea),
-    (PaneLeft, pane_left, ShortcutGroup::Tabs, "向左切换活动栏", ShortcutScope::FileArea),
-    (PaneRight, pane_right, ShortcutGroup::Tabs, "向右切换活动栏", ShortcutScope::FileArea),
-    (PaneUp, pane_up, ShortcutGroup::Tabs, "向上切换活动栏", ShortcutScope::FileArea),
-    (PaneDown, pane_down, ShortcutGroup::Tabs, "向下切换活动栏", ShortcutScope::FileArea),
-    (CloseCurrentPane, close_current_pane, ShortcutGroup::Tabs, "关闭当前窗格", ShortcutScope::FileArea),
+    (NewTab, new_tab, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (NextTab, next_tab, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (PreviousTab, previous_tab, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (ReopenTab, reopen_tab, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (CloseTab, close_tab, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (SplitPane, split_pane, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (SplitDown, split_down, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (SplitLeft, split_left, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (SplitUp, split_up, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (PaneLeft, pane_left, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (PaneRight, pane_right, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (PaneUp, pane_up, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (PaneDown, pane_down, ShortcutGroup::Tabs, ShortcutScope::FileArea),
+    (CloseCurrentPane, close_current_pane, ShortcutGroup::Tabs, ShortcutScope::FileArea),
     // 导航
-    (NavigateBack, navigate_back, ShortcutGroup::Navigation, "后退", ShortcutScope::FileArea),
-    (NavigateForward, navigate_forward, ShortcutGroup::Navigation, "前进", ShortcutScope::FileArea),
+    (NavigateBack, navigate_back, ShortcutGroup::Navigation, ShortcutScope::FileArea),
+    (NavigateForward, navigate_forward, ShortcutGroup::Navigation, ShortcutScope::FileArea),
     // 文件操作
-    (FocusSearch, focus_search, ShortcutGroup::Files, "搜索文件", ShortcutScope::FileArea),
+    (FocusSearch, focus_search, ShortcutGroup::Files, ShortcutScope::FileArea),
     #[cfg(target_os = "linux")]
-    (OpenFileWith, open_with, ShortcutGroup::Files, "打开方式", ShortcutScope::FileArea),
+    (OpenFileWith, open_with, ShortcutGroup::Files, ShortcutScope::FileArea),
     #[cfg(target_os = "linux")]
-    (QuickPreview, quick_preview, ShortcutGroup::Files, "文件预览 / 文件夹属性", ShortcutScope::FileArea),
-    (FileAction::InvertSelection, invert_selection, ShortcutGroup::Files, "反选", ShortcutScope::FileArea),
-    (FileAction::SelectPattern, select_pattern, ShortcutGroup::Files, "按通配符选择", ShortcutScope::FileArea),
-    (FileAction::CopyPath, copy_path, ShortcutGroup::Files, "复制绝对路径", ShortcutScope::FileArea),
-    (FileAction::SelectAll, select_all, ShortcutGroup::Files, "全选", ShortcutScope::FileArea),
-    (FileAction::Duplicate, duplicate, ShortcutGroup::Files, "创建副本", ShortcutScope::FileArea),
-    (FileAction::Copy, copy, ShortcutGroup::Files, "复制", ShortcutScope::FileArea),
-    (FileAction::Cut, cut, ShortcutGroup::Files, "剪切", ShortcutScope::FileArea),
-    (FileAction::Paste, paste, ShortcutGroup::Files, "粘贴", ShortcutScope::FileArea),
-    (FileAction::Undo, undo, ShortcutGroup::Files, "撤销文件操作", ShortcutScope::FileArea),
-    (FileAction::Rename, rename, ShortcutGroup::Files, "重命名", ShortcutScope::FileArea),
-    (FileAction::Trash, trash, ShortcutGroup::Files, "移到回收站", ShortcutScope::FileArea),
-    (FileAction::DeletePermanently, permanent_delete, ShortcutGroup::Files, "永久删除", ShortcutScope::FileArea),
-    (FileAction::NewFolder, new_folder, ShortcutGroup::Files, "新建文件夹", ShortcutScope::FileArea),
-    (FileAction::NewDocument, new_document, ShortcutGroup::Files, "新建文档", ShortcutScope::FileArea),
-    (FileAction::Properties, properties, ShortcutGroup::Files, "属性", ShortcutScope::FileArea),
+    (QuickPreview, quick_preview, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::InvertSelection, invert_selection, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::SelectPattern, select_pattern, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::CopyPath, copy_path, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::SelectAll, select_all, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Duplicate, duplicate, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Copy, copy, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Cut, cut, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Paste, paste, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Undo, undo, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Rename, rename, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Trash, trash, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::DeletePermanently, permanent_delete, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::NewFolder, new_folder, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::NewDocument, new_document, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (FileAction::Properties, properties, ShortcutGroup::Files, ShortcutScope::FileArea),
     // 视图
-    (ZoomIn, zoom_in, ShortcutGroup::View, "放大文件视图", ShortcutScope::FileArea),
-    (ZoomOut, zoom_out, ShortcutGroup::View, "缩小文件视图", ShortcutScope::FileArea),
-    (ViewGrid, view_grid, ShortcutGroup::View, "切换到网格视图", ShortcutScope::FileArea),
-    (ViewList, view_list, ShortcutGroup::View, "切换到列表视图", ShortcutScope::FileArea),
+    (ZoomIn, zoom_in, ShortcutGroup::View, ShortcutScope::FileArea),
+    (ZoomOut, zoom_out, ShortcutGroup::View, ShortcutScope::FileArea),
+    (ViewGrid, view_grid, ShortcutGroup::View, ShortcutScope::FileArea),
+    (ViewList, view_list, ShortcutGroup::View, ShortcutScope::FileArea),
     // 终端
-    (OpenTerminal, open_terminal, ShortcutGroup::Terminal, "打开终端", ShortcutScope::Everywhere),
-    (TerminalCopy, terminal_copy, ShortcutGroup::Terminal, "内置终端复制", ShortcutScope::Terminal),
-    (TerminalPaste, terminal_paste, ShortcutGroup::Terminal, "内置终端粘贴", ShortcutScope::Terminal),
+    (OpenTerminal, open_terminal, ShortcutGroup::Terminal, ShortcutScope::Everywhere),
+    (TerminalCopy, terminal_copy, ShortcutGroup::Terminal, ShortcutScope::Terminal),
+    (TerminalPaste, terminal_paste, ShortcutGroup::Terminal, ShortcutScope::Terminal),
     // 应用
-    (MoveAcross, move_across, ShortcutGroup::App, "移动到其他窗格", ShortcutScope::FileArea),
-    (CopyAcross, copy_across, ShortcutGroup::App, "复制到其他窗格", ShortcutScope::FileArea),
-    (Palette, command_palette, ShortcutGroup::App, "命令面板", ShortcutScope::FileArea),
-    (OpenPreferences, open_preferences, ShortcutGroup::App, "偏好设置", ShortcutScope::FileArea),
+    (MoveAcross, move_across, ShortcutGroup::App, ShortcutScope::FileArea),
+    (CopyAcross, copy_across, ShortcutGroup::App, ShortcutScope::FileArea),
+    (Palette, command_palette, ShortcutGroup::App, ShortcutScope::FileArea),
+    (OpenPreferences, open_preferences, ShortcutGroup::App, ShortcutScope::FileArea),
 }
 
 pub(super) fn mouse_binding(direction: NavigationDirection) -> &'static str {
@@ -339,8 +352,8 @@ fn mouse_button(value: &str) -> Option<NavigationDirection> {
 
 pub(super) fn mouse_binding_label(value: &str) -> Option<&'static str> {
     match mouse_button(value)? {
-        NavigationDirection::Back => Some("鼠标后退键"),
-        NavigationDirection::Forward => Some("鼠标前进键"),
+        NavigationDirection::Back => Some(tr!("shortcut.mouse_back")),
+        NavigationDirection::Forward => Some(tr!("shortcut.mouse_forward")),
     }
 }
 
@@ -393,25 +406,34 @@ fn parse_binding(value: &str, label: &str) -> Result<BindingInput, String> {
 pub(super) fn validate(shortcuts: &ShortcutConfig) -> Result<(), String> {
     let mut parsed = vec![(
         ShortcutScope::FileArea,
-        parse_binding(CANCEL_CLIPBOARD_KEY, CANCEL_CLIPBOARD_LABEL)?,
-        CANCEL_CLIPBOARD_LABEL,
+        parse_binding(
+            CANCEL_CLIPBOARD_KEY,
+            crate::i18n::text(CANCEL_CLIPBOARD_LABEL_KEY),
+        )?,
+        "cancel_clipboard",
+        CANCEL_CLIPBOARD_LABEL_KEY,
     )];
     for entry in SHORTCUTS {
         for value in (entry.get)(shortcuts) {
-            let key = parse_binding(value, entry.label)?;
+            let key = parse_binding(value, entry.label())?;
             if matches!(key, BindingInput::Mouse(_)) && entry.group != ShortcutGroup::Navigation {
-                return Err(format!("“{}”不支持鼠标侧键", entry.label));
+                return Err(tr!("shortcut.mouse_unsupported", value = entry.label()));
             }
-            if let Some((_, _, label)) = parsed
+            if let Some((_, _, id, label_key)) = parsed
                 .iter()
-                .find(|(scope, other, _)| scope.overlaps(entry.scope) && other == &key)
+                .find(|(scope, other, _, _)| scope.overlaps(entry.scope) && other == &key)
             {
-                if *label == entry.label {
-                    return Err(format!("“{label}”已绑定这个按键"));
+                let label = crate::i18n::text(label_key);
+                if *id == entry.id {
+                    return Err(tr!("shortcut.already_bound", label = label));
                 }
-                return Err(format!("“{label}”和“{}”不能使用相同的快捷键", entry.label));
+                return Err(tr!(
+                    "shortcut.conflict",
+                    label = label,
+                    value = entry.label()
+                ));
             }
-            parsed.push((entry.scope, key, entry.label));
+            parsed.push((entry.scope, key, entry.id, entry.label_key));
         }
     }
     Ok(())
@@ -483,7 +505,7 @@ pub(super) fn shortcut_os() -> OperatingSystem {
 pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, String> {
     let value = value.trim();
     let key = Keystroke::parse_with_os(value, shortcut_os())
-        .map_err(|error| format!("{label}的快捷键无效：{error}"))?;
+        .map_err(|error| tr!("shortcut.invalid", label = label, error = error))?;
     let modifier = key.modifiers.control || key.modifiers.alt || key.modifiers.platform;
     // 无修饰时只接受功能键：字符键名不会只有一个字符（"f2"、"delete"）。
     let bare_typing_key = key.key.chars().count() == 1;
@@ -492,9 +514,7 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
         || key.key_char.is_some()
         || (!modifier && bare_typing_key)
     {
-        return Err(format!(
-            "{label}需要 Ctrl、Alt 或 Super 组合键，或 F2、Delete 这类功能键"
-        ));
+        return Err(tr!("shortcut.requires_modifier", label = label));
     }
     Ok(key)
 }
@@ -511,6 +531,56 @@ mod tests {
         assert_eq!(ids.len(), super::SHORTCUTS.len());
         assert!(ids.contains("copy") && ids.contains("new_tab"));
     }
+    #[test]
+    fn labels_are_searchable_in_both_languages() {
+        for entry in super::SHORTCUTS {
+            assert_eq!(entry.label_key, format!("command.{}", entry.id));
+            for locale in ["en", "zh-CN"] {
+                assert_ne!(
+                    crate::i18n::lookup(entry.label_key, locale),
+                    entry.label_key
+                );
+            }
+        }
+        let copy = super::SHORTCUTS.iter().find(|s| s.id == "copy").unwrap();
+        assert!(copy.matches_label("copy") && copy.matches_label("复制"));
+        assert!(!copy.matches_label("paste"));
+    }
+
+    #[test]
+    fn language_switch_preserves_shortcut_identity() {
+        // 全局语言影响所有线程，单独启动子测试，避免干扰并行测试。
+        const CHILD: &str = "KTFM_TEST_LANGUAGE_SWITCH";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "app::keymap::tests::language_switch_preserves_shortcut_identity",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let copy = super::SHORTCUTS.iter().find(|s| s.id == "copy").unwrap();
+        let mut config = ShortcutConfig::default();
+        config.trash = config.copy.clone();
+        for (locale, name, conflict) in [
+            ("zh-CN", "复制", "“复制”和“移到回收站”不能使用相同的快捷键"),
+            (
+                "en",
+                "Copy",
+                "“Copy” and “Move to Trash” cannot share a shortcut",
+            ),
+        ] {
+            gpui_kit::component::set_locale(locale);
+            assert_eq!(copy.label(), name);
+            assert_eq!(copy.id, "copy");
+            assert_eq!(validate(&config).unwrap_err(), conflict);
+        }
+    }
+
     #[test]
     fn default_shortcuts_are_valid() {
         validate(&ShortcutConfig::default()).unwrap();
@@ -714,7 +784,7 @@ mod tests {
         config.trash = config.rename.clone();
         assert_eq!(
             validate(&config).unwrap_err(),
-            "“重命名”和“移到回收站”不能使用相同的快捷键"
+            "“Rename” and “Move to Trash” cannot share a shortcut"
         );
 
         let mut config = ShortcutConfig {
@@ -725,7 +795,7 @@ mod tests {
         config.trash = vec!["escape".into()];
         assert_eq!(
             validate(&config).unwrap_err(),
-            "“取消剪切或复制”和“移到回收站”不能使用相同的快捷键"
+            "“Cancel Cut or Copy” and “Move to Trash” cannot share a shortcut"
         );
     }
 
@@ -748,7 +818,7 @@ mod tests {
         };
         assert_eq!(
             validate(&config).unwrap_err(),
-            "“复制”和“移到回收站”不能使用相同的快捷键"
+            "“Copy” and “Move to Trash” cannot share a shortcut"
         );
     }
 
@@ -761,7 +831,7 @@ mod tests {
             let values = vec!["f11".into(), "f12".into()];
             (entry.set)(&mut shortcuts, values.clone());
             assert_eq!((entry.get)(&shortcuts), values);
-            assert!(validate(&shortcuts).is_ok(), "{}", entry.label);
+            assert!(validate(&shortcuts).is_ok(), "{}", entry.label());
         }
     }
 

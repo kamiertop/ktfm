@@ -94,7 +94,7 @@ impl App {
         }
         let tab = &self.tabs[index];
         if tab.pinned {
-            self.show_file_operation_notice("请先取消固定标签页".into(), false, cx);
+            self.show_file_operation_notice(tr!("tab.unpin_the_tab_first").into(), false, cx);
             return;
         }
         if !tab.panes.iter().any(|pane| pane.terminal.is_running(cx)) {
@@ -105,11 +105,11 @@ impl App {
         let panes: Vec<_> = tab.panes.iter().map(|pane| pane.id).collect();
         let answer = window.prompt(
             PromptLevel::Warning,
-            "关闭标签页和终端？",
-            Some("此标签页中仍有终端在运行，关闭后可能中断其中的任务。"),
+            tr!("tab.close_tab_and_terminal"),
+            Some(tr!("tab.closing_this_tab_may_interrupt_tasks")),
             &[
-                PromptButton::cancel("取消"),
-                PromptButton::new("关闭标签页和终端"),
+                PromptButton::cancel(tr!("task.cancel")),
+                PromptButton::new(tr!("tab.close_tab_and_terminal_dialog")),
             ],
             cx,
         );

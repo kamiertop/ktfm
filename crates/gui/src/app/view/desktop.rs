@@ -10,8 +10,8 @@ use sys::file_manager::{self, Action, Request};
 pub(in crate::app) struct Desktop {
     bookmarks: Entity<Bookmarks>,
     listener: Option<Task<()>>,
-    pub(in crate::app) service: String,
-    pub(in crate::app) update: String,
+    service: Service,
+    update: Option<Result<Option<String>, String>>,
     pub(in crate::app) checking: bool,
     available: Option<String>,
 }
@@ -20,8 +20,8 @@ pub(super) fn install(bookmarks: Entity<Bookmarks>, normal: bool, cx: &mut Gui) 
     cx.set_global(Desktop {
         bookmarks,
         listener: None,
-        service: String::new(),
-        update: String::new(),
+        service: Service::Disabled,
+        update: None,
         checking: false,
         available: None,
     });
@@ -36,14 +36,46 @@ pub(super) fn install(bookmarks: Entity<Bookmarks>, normal: bool, cx: &mut Gui) 
 }
 impl Global for Desktop {}
 
+enum Service {
+    Disabled,
+    Connecting,
+    Connected,
+    Failed(String),
+}
+
+impl Desktop {
+    pub(in crate::app) fn update_label(&self) -> Option<String> {
+        if self.checking {
+            return Some(tr!("updates.checking").into());
+        }
+        self.update.as_ref().map(|result| match result {
+            Ok(Some(version)) => tr!("updates.new_version_available", version = version),
+            Ok(None) => tr!("updates.up_to_date").into(),
+            Err(error) => error.clone(),
+        })
+    }
+
+    pub(in crate::app) fn service_label(&self) -> String {
+        match &self.service {
+            Service::Disabled => tr!("preferences.uses_d_bus_filemanager1_while_ktfm").into(),
+            Service::Connecting => tr!("desktop.connecting_to_session_bus").into(),
+            Service::Connected => tr!("desktop.connected_while_ktfm_is_running").into(),
+            Service::Failed(error) => tr!(
+                "desktop.disconnected_another_file_manager_may_own",
+                error = error
+            ),
+        }
+    }
+}
+
 pub(in crate::app) fn listen(enabled: bool, cx: &mut Gui) {
     let desktop = cx.global_mut::<Desktop>();
     desktop.listener = None;
-    desktop.service.clear();
+    desktop.service = Service::Disabled;
     if !enabled {
         return;
     }
-    desktop.service = "正在连接会话总线…".into();
+    desktop.service = Service::Connecting;
     let (tx, rx) = async_channel::bounded(16);
     let connect = cx.background_spawn(async move {
         file_manager::register(move |request| tx.try_send(request).is_ok()).await
@@ -51,15 +83,12 @@ pub(in crate::app) fn listen(enabled: bool, cx: &mut Gui) {
     let task = cx.spawn(async move |cx| {
         let _connection = match connect.await {
             Ok(connection) => {
-                cx.update(|cx| {
-                    cx.global_mut::<Desktop>().service = "已连接，仅在 ktfm 运行期间提供服务".into()
-                });
+                cx.update(|cx| cx.global_mut::<Desktop>().service = Service::Connected);
                 connection
             }
             Err(error) => {
                 cx.update(|cx| {
-                    cx.global_mut::<Desktop>().service =
-                        format!("未连接，请检查其他文件管理器是否占用服务名：{error}")
+                    cx.global_mut::<Desktop>().service = Service::Failed(error.to_string())
                 });
                 return;
             }
@@ -167,9 +196,9 @@ fn latest() -> Result<Option<String>, String> {
             "https://api.github.com/repos/kamiertop/ktfm/releases/latest",
         ])
         .output()
-        .map_err(|e| format!("无法启动 curl：{e}"))?;
+        .map_err(|e| tr!("updates.could_not_start_curl", e = e))?;
     if !output.status.success() {
-        return Err("无法获取 GitHub 发布信息，请检查网络或稍后重试".into());
+        return Err(tr!("updates.could_not_fetch_github_releases_check").into());
     }
     parse_release(&output.stdout)
 }
@@ -178,15 +207,19 @@ fn parse_release(response: &[u8]) -> Result<Option<String>, String> {
     let (body, status) = str::from_utf8(response)
         .map_err(|err| err.to_string())?
         .rsplit_once('\n')
-        .ok_or("未收到发布信息")?;
+        .ok_or(tr!("updates.no_release_information_received"))?;
     match status.as_bytes() {
         b"200" => {}
-        b"404" => return Err("未找到公开的正式版本".into()),
-        b"403" | b"429" => return Err("GitHub 限制了请求，请稍后重试".into()),
-        _ => return Err("无法获取 GitHub 发布信息，请稍后重试".into()),
+        b"404" => return Err(tr!("updates.no_public_stable_release_found").into()),
+        b"403" | b"429" => return Err(tr!("updates.github_rate_limit_reached_try_again").into()),
+        _ => return Err(tr!("updates.could_not_fetch_github_releases_try").into()),
     }
     let release: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    newer(release["tag_name"].as_str().ok_or("未找到版本号")?)
+    newer(
+        release["tag_name"]
+            .as_str()
+            .ok_or(tr!("updates.version_number_not_found"))?,
+    )
 }
 
 pub(in crate::app) fn check_updates(cx: &mut Gui) {
@@ -195,24 +228,17 @@ pub(in crate::app) fn check_updates(cx: &mut Gui) {
         return;
     }
     desktop.checking = true;
-    desktop.update = "正在检查…".into();
+    desktop.update = None;
     let work = cx.background_spawn(async { latest() });
     cx.spawn(async move |cx| {
         let result = work.await;
         cx.update(|cx| {
             let desktop = cx.global_mut::<Desktop>();
             desktop.checking = false;
-            desktop.update = match result {
-                Ok(Some(version)) => {
-                    desktop.available = Some(version.clone());
-                    format!("有新版本 {version}")
-                }
-                Ok(None) => {
-                    desktop.available = None;
-                    "已是最新版本".into()
-                }
-                Err(error) => error,
-            };
+            if let Ok(version) = &result {
+                desktop.available.clone_from(version);
+            }
+            desktop.update = Some(result);
         });
     })
     .detach();

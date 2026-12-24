@@ -359,10 +359,10 @@ impl SplitEdge {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Left => "向左分屏",
-            Self::Right => "向右分屏",
-            Self::Top => "向上分屏",
-            Self::Bottom => "向下分屏",
+            Self::Left => tr!("pane.split_left"),
+            Self::Right => tr!("pane.split_right"),
+            Self::Top => tr!("pane.split_up"),
+            Self::Bottom => tr!("pane.split_down"),
         }
     }
 }
@@ -437,7 +437,7 @@ impl App {
             };
             let highlight_internal = highlight_edge.clone();
             let zone = h_flex()
-                .id(edge.label())
+                .id(("split-edge", edge as usize))
                 .absolute()
                 .items_center()
                 .justify_center();

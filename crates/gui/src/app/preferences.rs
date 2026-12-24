@@ -91,17 +91,17 @@ impl Page {
 
     fn appearance(self) -> (&'static str, IconName) {
         match self {
-            Self::General => ("通用", IconName::Settings),
-            Self::Appearance => ("外观", IconName::Sun),
-            Self::View => ("文件视图", IconName::LayoutGrid),
-            Self::Behavior => ("操作行为", IconName::Mouse),
-            Self::Terminal => ("终端", IconName::Terminal),
-            Self::Shortcuts => ("快捷键", IconName::Keyboard),
-            Self::Scripts => ("自定义脚本", IconName::SquareTerminal),
-            Self::ContextMenus => ("右键菜单", IconName::MousePointer2),
+            Self::General => (tr!("preferences.general"), IconName::Settings),
+            Self::Appearance => (tr!("preferences.appearance"), IconName::Sun),
+            Self::View => (tr!("preferences.file_view"), IconName::LayoutGrid),
+            Self::Behavior => (tr!("preferences.behavior"), IconName::Mouse),
+            Self::Terminal => (tr!("terminal.terminal"), IconName::Terminal),
+            Self::Shortcuts => (tr!("preferences.shortcuts"), IconName::Keyboard),
+            Self::Scripts => (tr!("file.custom_scripts"), IconName::SquareTerminal),
+            Self::ContextMenus => (tr!("preferences.context_menu"), IconName::MousePointer2),
             #[cfg(target_os = "linux")]
-            Self::Cache => ("缓存", IconName::Database),
-            Self::About => ("关于", IconName::Info),
+            Self::Cache => (tr!("preferences.cache"), IconName::Database),
+            Self::About => (tr!("preferences.about"), IconName::Info),
         }
     }
 }
@@ -158,6 +158,9 @@ impl PreferenceValues {
         }
         if self.general.startup_behavior != baseline.general.startup_behavior {
             config.general.startup_behavior = self.general.startup_behavior;
+        }
+        if self.general.language != baseline.general.language {
+            config.general.language = self.general.language;
         }
         if self.general.theme != baseline.general.theme {
             config.general.theme = self.general.theme;
@@ -299,7 +302,7 @@ impl App {
             window_bounds: Some(WindowBounds::centered(None, size(px(820.), px(580.)), cx)),
             window_min_size: Some(size(px(640.), px(460.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("ktfm — 偏好设置".into()),
+                title: Some(tr!("preferences.ktfm_preferences").into()),
                 ..TitleBar::title_bar_options()
             }),
             window_background: WindowBackgroundAppearance::Transparent,
@@ -310,8 +313,26 @@ impl App {
         let request = cx.open_window(options, move |window, cx| {
             let handle = window.window_handle();
             cx.new(|cx| {
+                cx.observe_global_in::<crate::i18n::LanguageChanged>(
+                    window,
+                    |this: &mut Preferences, window, cx| {
+                        window.set_window_title(tr!("preferences.ktfm_preferences"));
+                        this.font_controls
+                            .sync_families(&this.draft.fonts, true, window, cx);
+                        cx.notify();
+                    },
+                )
+                .detach();
                 cx.observe_global::<ActivePreferences>(|this: &mut Preferences, cx| {
-                    let theme = cx.global::<ActivePreferences>().0.general.theme;
+                    let general = &cx.global::<ActivePreferences>().0.general;
+                    let theme = general.theme;
+                    if this.baseline.general.language != general.language {
+                        if this.draft.general.language == this.baseline.general.language {
+                            this.draft.general.language = general.language;
+                        }
+                        this.baseline.general.language = general.language;
+                        cx.notify();
+                    }
                     if this.baseline.general.theme != theme {
                         if this.draft.general.theme == this.baseline.general.theme {
                             this.draft.general.theme = theme;
@@ -344,9 +365,8 @@ impl App {
                 let terminal_background = cx.new(|cx| {
                     InputState::new(window, cx).default_value(baseline.terminal.background.clone())
                 });
-                let shortcut_search = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("搜索名称，或直接按下组合键")
-                });
+                let shortcut_search =
+                    cx.new(|cx| crate::i18n::input("preferences.shortcut_search_hint", window, cx));
                 cx.subscribe_in(
                     &shortcut_search,
                     window,
@@ -370,8 +390,9 @@ impl App {
                         }
                         let value = input.read(cx).value().trim().to_owned();
                         if parse_background(&value).is_none() {
-                            this.error =
-                                Some("终端背景色需要使用 #RRGGBB 格式，例如 #161A22".into());
+                            this.error = Some(
+                                tr!("preferences.use_rrggbb_for_the_terminal_background").into(),
+                            );
                             cx.notify();
                             return;
                         }
@@ -420,7 +441,8 @@ impl App {
             Err(error) => {
                 let _ = owner.update(cx, |this, cx| {
                     this.preferences_opening = false;
-                    this.workspace_error = Some(format!("无法打开偏好设置：{error}"));
+                    this.workspace_error =
+                        Some(tr!("preferences.could_not_open_preferences", error = error));
                     cx.notify();
                 });
             }
@@ -448,7 +470,8 @@ pub(super) fn save_theme_preference(theme: ThemePreference, cx: &mut Context<App
             }
             Err(error) => {
                 let _ = owner.update(cx, |app, cx| {
-                    app.workspace_error = Some(format!("无法保存主题：{error}"));
+                    app.workspace_error =
+                        Some(tr!("preferences.could_not_save_theme", error = error));
                     cx.notify();
                 });
             }
@@ -464,6 +487,9 @@ fn install_preferences(config: AppConfig, cx: &mut gpui_kit::App) -> Result<(), 
         let old = cx.global::<ActivePreferences>().0.shortcuts.clone();
         unbind_all(&old, cx);
         bind_all(&config.shortcuts, cx)?;
+    }
+    if config.general.language != cx.global::<ActivePreferences>().0.general.language {
+        crate::i18n::apply(config.general.language, cx);
     }
     if config.general.theme != cx.global::<ActivePreferences>().0.general.theme {
         apply_theme(config.general.theme, cx.window_appearance(), cx);
@@ -588,7 +614,7 @@ impl Preferences {
                     None
                 };
                 let result = result
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::i18n::settings_error)
                     .and_then(|config| {
                         let saved = PreferenceValues::from(&config);
                         install_preferences(config, cx)?;
@@ -670,7 +696,7 @@ impl Preferences {
                 let (label, icon) = page.appearance();
                 let active = self.page == page;
                 h_flex()
-                    .id(label)
+                    .id(("preferences-page", page as usize))
                     .role(Role::Tab)
                     .aria_selected(active)
                     .h_9()
@@ -708,23 +734,26 @@ impl Preferences {
         v_flex()
             .gap_3()
             .child(preference_row(
-                "显示方式",
+                tr!("preferences.view_mode"),
                 preference_segments(
                     cx,
-                    [(ViewMode::List, "列表"), (ViewMode::Grid, "网格")]
-                        .into_iter()
-                        .map(|(mode, label)| {
-                            preference_choice(label, label, self.draft.view.view_mode == mode, cx)
-                                .disabled(self.busy())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.change(window, cx, |draft| draft.view.view_mode = mode);
-                                }))
-                        }),
+                    [
+                        (ViewMode::List, "view-list", tr!("preferences.list")),
+                        (ViewMode::Grid, "view-grid", tr!("preferences.grid")),
+                    ]
+                    .into_iter()
+                    .map(|(mode, id, label)| {
+                        preference_choice(id, label, self.draft.view.view_mode == mode, cx)
+                            .disabled(self.busy())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change(window, cx, |draft| draft.view.view_mode = mode);
+                            }))
+                    }),
                 ),
             ))
             .child(self.view_switch(
                 "remember-recent",
-                "记录最近访问的文件和目录（关闭后清空）",
+                tr!("preferences.remember_recent_files_and_folders_cleared"),
                 self.draft.view.recent.enabled,
                 |view, checked| view.recent.enabled = checked,
                 cx,
@@ -732,7 +761,7 @@ impl Preferences {
             .when(self.draft.view.recent.enabled, |panel| {
                 let limit = self.draft.view.recent.capacity();
                 panel.child(preference_row(
-                    "最近访问条数",
+                    tr!("preferences.recent_items_limit"),
                     h_flex()
                         .gap_2()
                         .child(
@@ -762,42 +791,43 @@ impl Preferences {
             })
             .child(self.view_switch(
                 "remember-tab-state",
-                "切换标签页时保留浏览状态",
+                tr!("preferences.keep_browsing_state_when_switching_tabs"),
                 self.draft.view.remember_tab_state,
                 |view, checked| view.remember_tab_state = checked,
                 cx,
             ))
             .child(self.view_switch(
                 "use-gnome-thumbnail-factory",
-                "使用 GNOME 缩略图工厂",
+                tr!("preferences.use_gnome_thumbnail_factory"),
                 self.draft.view.use_gnome_thumbnail_factory,
                 |view, checked| view.use_gnome_thumbnail_factory = checked,
                 cx,
             ))
             .child(preference_row(
-                "日期和时间格式",
+                tr!("preferences.date_and_time_format"),
                 preference_segments(
                     cx,
                     [
-                        (FileDateFormat::Simple, "简单"),
-                        (FileDateFormat::Detailed, "详细"),
+                        (
+                            FileDateFormat::Simple,
+                            "date-simple",
+                            tr!("preferences.simple"),
+                        ),
+                        (
+                            FileDateFormat::Detailed,
+                            "date-detailed",
+                            tr!("preferences.detailed"),
+                        ),
                     ]
                     .into_iter()
-                    .map(|(format, label)| {
-                        preference_choice(
-                            label,
-                            label,
-                            self.draft.view.file_date_format == format,
-                            cx,
-                        )
-                        .disabled(self.busy())
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
+                    .map(|(format, id, label)| {
+                        preference_choice(id, label, self.draft.view.file_date_format == format, cx)
+                            .disabled(self.busy())
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.change(window, cx, |draft| {
                                     draft.view.file_date_format = format
                                 });
-                            },
-                        ))
+                            }))
                     }),
                 ),
             ))
@@ -832,14 +862,22 @@ impl Preferences {
         v_flex()
             .gap_3()
             .when(cfg!(target_os = "linux"), |page| {
-                let label = "点击打开压缩包时";
+                let label = tr!("preferences.when_opening_archives");
                 page.child(preference_row(
                     label,
                     preference_segments(
                         cx,
                         [
-                            ("archive-activate-extract", "就地解压", true),
-                            ("archive-activate-open", "用默认应用打开", false),
+                            (
+                                "archive-activate-extract",
+                                tr!("preferences.extract_here"),
+                                true,
+                            ),
+                            (
+                                "archive-activate-open",
+                                tr!("preferences.open_with_default_app"),
+                                false,
+                            ),
                         ]
                         .into_iter()
                         .map(|(id, title, extract)| {
@@ -862,12 +900,20 @@ impl Preferences {
                 ))
             })
             .child(preference_row(
-                "复制后粘贴回原目录",
+                tr!("preferences.paste_into_original_folder"),
                 preference_segments(
                     cx,
                     [
-                        ("same-directory-paste-duplicate", "创建副本", true),
-                        ("same-directory-paste-skip", "无操作", false),
+                        (
+                            "same-directory-paste-duplicate",
+                            tr!("file.duplicate"),
+                            true,
+                        ),
+                        (
+                            "same-directory-paste-skip",
+                            tr!("preferences.do_nothing"),
+                            false,
+                        ),
                     ]
                     .into_iter()
                     .map(|(id, label, duplicate)| {
@@ -889,23 +935,23 @@ impl Preferences {
                 ),
             ))
             .child(preference_row(
-                "双击文件区空白处",
+                tr!("preferences.double_click_empty_space"),
                 preference_segments(
                     cx,
                     [
                         (
                             "blank-double-click-up",
-                            "返回上一级",
+                            tr!("preferences.go_up"),
                             BlankDoubleClickAction::GoUp,
                         ),
                         (
                             "blank-double-click-refresh",
-                            "刷新",
+                            tr!("preferences.refresh"),
                             BlankDoubleClickAction::Refresh,
                         ),
                         (
                             "blank-double-click-none",
-                            "无操作",
+                            tr!("preferences.do_nothing"),
                             BlankDoubleClickAction::None,
                         ),
                     ]
@@ -920,13 +966,25 @@ impl Preferences {
                 ),
             ))
             .child(preference_row(
-                "中键点击标签页",
+                tr!("preferences.middle_click_tab"),
                 preference_segments(
                     cx,
                     [
-                        ("middle-click-close", "关闭", TabMiddleClickAction::CloseTab),
-                        ("middle-click-copy", "复制", TabMiddleClickAction::CopyTab),
-                        ("middle-click-none", "无操作", TabMiddleClickAction::None),
+                        (
+                            "middle-click-close",
+                            tr!("common.close"),
+                            TabMiddleClickAction::CloseTab,
+                        ),
+                        (
+                            "middle-click-copy",
+                            tr!("file.copy"),
+                            TabMiddleClickAction::CopyTab,
+                        ),
+                        (
+                            "middle-click-none",
+                            tr!("preferences.do_nothing"),
+                            TabMiddleClickAction::None,
+                        ),
                     ]
                     .into_iter()
                     .map(|(id, label, action)| {
@@ -939,23 +997,23 @@ impl Preferences {
                 ),
             ))
             .child(preference_row(
-                "中键点击文件夹",
+                tr!("preferences.middle_click_folder"),
                 preference_segments(
                     cx,
                     [
                         (
                             "folder-middle-click-tab",
-                            "新标签页",
+                            tr!("preferences.new_tab"),
                             FolderMiddleClickAction::OpenInNewTab,
                         ),
                         (
                             "folder-middle-click-window",
-                            "新窗口",
+                            tr!("preferences.new_window"),
                             FolderMiddleClickAction::OpenInNewWindow,
                         ),
                         (
                             "folder-middle-click-none",
-                            "无操作",
+                            tr!("preferences.do_nothing"),
                             FolderMiddleClickAction::None,
                         ),
                     ]
@@ -984,12 +1042,15 @@ impl Preferences {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
+                    .child(tr!(
+                        "preferences.version",
+                        value = env!("CARGO_PKG_VERSION")
+                    )),
             )
             .child(
                 Button::new("project-source")
                     .ghost()
-                    .label("查看项目源码")
+                    .label(tr!("preferences.view_source"))
                     .on_click(|_, _, cx| cx.open_url("https://github.com/kamiertop/ktfm")),
             )
     }
@@ -1009,11 +1070,11 @@ impl Render for Preferences {
         let notice = self
             .error
             .as_ref()
-            .map(|error| ("设置提示", error))
+            .map(|error| (tr!("preferences.preferences_notice"), error))
             .or_else(|| {
                 self.save_error
                     .as_ref()
-                    .map(|error| ("无法保存设置", error))
+                    .map(|error| (tr!("preferences.could_not_save_preferences"), error))
             })
             .map(|(title, error)| (title, error.clone()));
         let (title, _) = self.page.appearance();
@@ -1152,7 +1213,7 @@ impl Render for Preferences {
                             Button::new("dismiss-preferences-error")
                                 .ghost()
                                 .small()
-                                .label("关闭")
+                                .label(tr!("common.close"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dismiss_notice();
                                     cx.notify();
@@ -1287,6 +1348,23 @@ mod tests {
         draft.custom_actions[0].enabled = false;
         draft.merge_into(baseline, &mut config);
         assert!(!config.custom_actions[0].enabled);
+    }
+
+    #[test]
+    fn language_changes_merge_independently() {
+        use settings::config::general::LanguagePreference;
+        let mut config = AppConfig::default();
+        let baseline = PreferenceValues::from(&config);
+        config.general.language = LanguagePreference::English;
+        baseline.clone().merge_into(baseline.clone(), &mut config);
+        assert_eq!(config.general.language, LanguagePreference::English);
+        let mut draft = baseline.clone();
+        draft.general.language = LanguagePreference::ChineseSimplified;
+        draft.merge_into(baseline, &mut config);
+        assert_eq!(
+            config.general.language,
+            LanguagePreference::ChineseSimplified
+        );
     }
 
     #[test]

@@ -20,6 +20,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: 检查中英文词典
+        run: python3 build/check-locales.py
       - name: 检查版本标签
         if: github.ref_type == 'tag'
         run: |

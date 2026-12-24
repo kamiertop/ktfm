@@ -176,7 +176,8 @@ impl App {
         cx.spawn(async move |owner, cx| {
             if let Err(error) = request.await {
                 let _ = owner.update(cx, |this, cx| {
-                    this.workspace_error = Some(format!("无法打开新窗口：{error}"));
+                    this.workspace_error =
+                        Some(tr!("tab.could_not_open_new_window", error = error));
                     cx.notify();
                 });
             }
@@ -216,6 +217,7 @@ impl App {
                 tracing::warn!(%error, "无法加载配置");
                 AppConfig::default()
             });
+            crate::i18n::apply(config.general.language, cx);
             if let Err(error) = keymap::bind_all(&config.shortcuts, cx) {
                 // 键位无效时退回默认配置，保证窗口按键始终可用。
                 tracing::warn!(%error, "无法加载快捷键");
@@ -243,7 +245,7 @@ impl App {
             }
             Err(error) => (
                 Workspace::default(),
-                Some(format!("无法加载工作区：{error}")),
+                Some(tr!("workspace.could_not_load_workspace", error = error)),
             ),
         };
         if main_window {
@@ -378,6 +380,11 @@ impl App {
         };
         cx.observe_global::<super::file_table::FileColumnPreferences>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global_in::<crate::i18n::LanguageChanged>(window, |this, _, cx| {
+            this.refresh_command_labels(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe_global::<ActivePreferences>(|this, cx| {
             this.thumbnails.set_desktop_preference(
                 cx.global::<ActivePreferences>()
@@ -728,7 +735,10 @@ fn update_notice(cx: &mut Context<App>) -> Option<impl IntoElement> {
                 div()
                     .id("open-release")
                     .cursor_pointer()
-                    .child(format!("发现新版本 {version}，查看发布说明 ↗"))
+                    .child(tr!(
+                        "workspace.version_available_view_release_notes",
+                        version = version
+                    ))
                     .on_click(|_, _, cx| {
                         cx.open_url("https://github.com/kamiertop/ktfm/releases/latest")
                     }),
@@ -737,7 +747,7 @@ fn update_notice(cx: &mut Context<App>) -> Option<impl IntoElement> {
                 div()
                     .id("dismiss-release")
                     .cursor_pointer()
-                    .child("关闭")
+                    .child(tr!("common.close"))
                     .on_click(|_, _, cx| {
                         #[cfg(target_os = "linux")]
                         desktop::dismiss(cx);

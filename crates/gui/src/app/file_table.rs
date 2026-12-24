@@ -52,17 +52,17 @@ const TABLE_END_PADDING: Pixels = px(12.);
 
 fn column_label(column: FileColumn) -> &'static str {
     match column {
-        FileColumn::Tags => "标签",
-        FileColumn::Name => "名称",
-        FileColumn::Size => "大小",
-        FileColumn::Kind => "类型",
-        FileColumn::Modified => "修改时间",
-        FileColumn::Created => "创建时间",
-        FileColumn::Accessed => "访问时间",
-        FileColumn::Location => "所在文件夹",
-        FileColumn::Owner => "所有者",
-        FileColumn::Group => "组",
-        FileColumn::Permissions => "权限",
+        FileColumn::Tags => tr!("file.tags"),
+        FileColumn::Name => tr!("properties.name"),
+        FileColumn::Size => tr!("column.size"),
+        FileColumn::Kind => tr!("column.type"),
+        FileColumn::Modified => tr!("column.modified"),
+        FileColumn::Created => tr!("column.created"),
+        FileColumn::Accessed => tr!("column.accessed"),
+        FileColumn::Location => tr!("column.containing_folder"),
+        FileColumn::Owner => tr!("column.owner"),
+        FileColumn::Group => tr!("column.group"),
+        FileColumn::Permissions => tr!("column.permissions"),
     }
 }
 
@@ -131,9 +131,10 @@ fn column_text(
             .join("  ")
             .into(),
         FileColumn::Name => entry.name.to_string_lossy().into_owned().into(),
-        FileColumn::Size if entry.kind == EntryKind::Directory => {
-            child_count.map_or_else(|| "—".into(), |count| format!("{count} 个项目").into())
-        }
+        FileColumn::Size if entry.kind == EntryKind::Directory => child_count.map_or_else(
+            || "—".into(),
+            |count| tr_count!("browser.items", "browser.items_one", count = count).into(),
+        ),
         FileColumn::Size => entry
             .size
             .map_or_else(|| "—".into(), |size| format_size(size).into()),
@@ -204,14 +205,14 @@ fn format_local_date(time: NaiveDateTime, today: NaiveDate, format: FileDateForm
 
     let days = today.signed_duration_since(time.date()).num_days();
     match days {
-        -1 => format!("明天 {}", time.format("%H:%M")),
-        0 => format!("今天 {}", time.format("%H:%M")),
-        1 => format!("昨天 {}", time.format("%H:%M")),
+        -1 => tr!("date.tomorrow", value = time.format("%H:%M")),
+        0 => tr!("date.today", value = time.format("%H:%M")),
+        1 => tr!("date.yesterday", value = time.format("%H:%M")),
         ..=-2 => time.format("%Y-%m-%d").to_string(),
-        2..=6 => format!("{days} 天前"),
-        7..=30 => format!("{} 周前", days / 7),
-        31..=364 => format!("{} 个月前", days / 31),
-        _ => format!("{} 年前", days / 365),
+        2..=6 => tr!("date.days_ago", days = days),
+        7..=30 => tr_count!("date.weeks_ago", "date.weeks_ago_one", value = days / 7),
+        31..=364 => tr_count!("date.months_ago", "date.months_ago_one", value = days / 31),
+        _ => tr_count!("date.years_ago", "date.years_ago_one", value = days / 365),
     }
 }
 
@@ -670,7 +671,7 @@ pub(super) fn file_columns_controls(cx: &mut Context<PopoverState>) -> impl Into
             let column = setting.column;
             let label = column_label(column);
             h_flex()
-                .id(label)
+                .id(column_key_and_width(column).0)
                 .gap_2()
                 .child(
                     Switch::new("visible")
@@ -692,7 +693,7 @@ pub(super) fn file_columns_controls(cx: &mut Context<PopoverState>) -> impl Into
                 )
                 .child(div().flex_1().child(label))
                 .child(
-                    icon_button("move-up", IconName::ArrowUp, "上移列")
+                    icon_button("move-up", IconName::ArrowUp, tr!("column.move_column_up"))
                         .small()
                         .disabled(index <= 1)
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -701,13 +702,17 @@ pub(super) fn file_columns_controls(cx: &mut Context<PopoverState>) -> impl Into
                         })),
                 )
                 .child(
-                    icon_button("move-down", IconName::ArrowDown, "下移列")
-                        .small()
-                        .disabled(index == 0 || index == last)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            move_column(cx, column, 1);
-                            cx.notify();
-                        })),
+                    icon_button(
+                        "move-down",
+                        IconName::ArrowDown,
+                        tr!("column.move_column_down"),
+                    )
+                    .small()
+                    .disabled(index == 0 || index == last)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        move_column(cx, column, 1);
+                        cx.notify();
+                    })),
                 )
         }))
 }
@@ -742,6 +747,10 @@ impl App {
             table.clone()
         } else {
             let table = cx.new(|cx| {
+                cx.observe_global::<crate::i18n::LanguageChanged>(|table: &mut FileTable, cx| {
+                    table.refresh(cx);
+                })
+                .detach();
                 TableState::new(
                     FileTableDelegate {
                         owner: owner.clone(),
@@ -833,7 +842,7 @@ impl App {
             .pr(RIGHT_CLICK_WIDTH + SCROLLBAR_WIDTH)
             .child(
                 DataTable::new(&table)
-                    .accessibility_label("文件列表")
+                    .accessibility_label(tr!("column.file_list"))
                     .bordered(false)
                     .focus_ring(false)
                     .header_row_height(HEADER_HEIGHT)
@@ -896,7 +905,7 @@ mod tests {
         let timestamp = date.and_hms_opt(8, 30, 0).unwrap();
         assert_eq!(
             super::format_local_date(timestamp, today, FileDateFormat::Simple),
-            "昨天 08:30"
+            "Yesterday 08:30"
         );
         assert_eq!(
             super::format_local_date(timestamp, today, FileDateFormat::Detailed),

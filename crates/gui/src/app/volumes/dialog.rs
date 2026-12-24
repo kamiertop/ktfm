@@ -33,7 +33,7 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("密码"));
+        let input = cx.new(|cx| crate::i18n::input("archive.password", window, cx).masked(true));
         input.update(cx, |input, cx| input.focus(window, cx));
         self.volume_unlock = Some(VolumeUnlock {
             source: volume.source,
@@ -56,14 +56,14 @@ impl App {
         }
         let password = Zeroizing::new(unlock.input.read(cx).text().to_string());
         if password.is_empty() {
-            unlock.error = Some("请输入密码".into());
+            unlock.error = Some(tr!("device.enter_password").into());
             cx.notify();
             return;
         }
         let source = unlock.source.clone();
         let target = unlock.target;
         let Some(volume) = self.storage.read(cx).volume(&source) else {
-            unlock.error = Some("设备已断开".into());
+            unlock.error = Some(tr!("device.device_disconnected").into());
             cx.notify();
             return;
         };
@@ -89,7 +89,7 @@ impl App {
     ) {
         if let Some(unlock) = &mut self.volume_unlock {
             unlock.running = false;
-            unlock.error = Some(format!("无法解锁：{error}"));
+            unlock.error = Some(tr!("device.could_not_unlock", error = error));
             unlock.input.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
         }
@@ -112,7 +112,7 @@ impl App {
         Some(
             Dialog::new(cx)
                 .focus_handle(unlock.focus.clone())
-                .accessibility_label("解锁存储设备")
+                .accessibility_label(tr!("device.unlock_storage_device"))
                 .on_ok(move |_, window, cx| {
                     let _ = confirm.update(cx, |this, cx| this.submit_volume_unlock(window, cx));
                     false
@@ -135,7 +135,7 @@ impl App {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("解锁存储设备"),
+                                        .child(tr!("device.unlock_storage_device")),
                                 )
                                 .child(
                                     div()
@@ -155,7 +155,7 @@ impl App {
                                         .child(
                                             Button::new("cancel-volume-unlock")
                                                 .ghost()
-                                                .label("取消")
+                                                .label(tr!("task.cancel"))
                                                 .disabled(running)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_volume_unlock(window, cx)
@@ -165,9 +165,9 @@ impl App {
                                             Button::new("submit-volume-unlock")
                                                 .primary()
                                                 .label(if running {
-                                                    "正在解锁…"
+                                                    tr!("device.unlocking")
                                                 } else {
-                                                    "解锁并挂载"
+                                                    tr!("device.unlock_and_mount")
                                                 })
                                                 .disabled(busy)
                                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -183,24 +183,24 @@ impl App {
 
 pub(in crate::app) fn volume_details(details: Div, volume: &Volume) -> Div {
     let status = if volume.locked {
-        "已锁定"
+        tr!("sidebar.locked")
     } else if volume.mounted {
-        "已挂载"
+        tr!("sidebar.mounted")
     } else {
-        "未挂载"
+        tr!("sidebar.not_mounted")
     };
     details
-        .child(format!("名称　{}", volume.label))
-        .child(format!("设备　{}", volume.source))
-        .child(format!("状态　{status}"))
+        .child(tr!("properties.name_value", value = volume.label))
+        .child(tr!("device.device", value = volume.source))
+        .child(tr!("device.status", status = status))
         .when_some(volume.mountpoint.as_ref(), |details, path| {
-            details.child(format!("挂载点　{}", path.display()))
+            details.child(tr!("device.mount_point", value = path.display()))
         })
         .when_some(
             volume.usage.map(|usage| usage.total).or(volume.capacity),
-            |details, total| details.child(format!("容量　{}", format_size(total))),
+            |details, total| details.child(tr!("device.capacity", value = format_size(total))),
         )
         .when_some(volume.usage, |details, usage| {
-            details.child(format!("已用　{}", format_size(usage.used)))
+            details.child(tr!("device.used", value = format_size(usage.used)))
         })
 }

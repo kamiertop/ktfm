@@ -57,8 +57,10 @@ impl App {
                     let _ = this.update(cx, |this, cx| {
                         this.with_pane(pane_id, |this| {
                             if this.pane().navigation_revision == revision {
-                                this.pane_mut().browser.action_error =
-                                    Some(format!("无法启动外部终端：{error}"));
+                                this.pane_mut().browser.action_error = Some(tr!(
+                                    "terminal.could_not_start_external_terminal",
+                                    error = error
+                                ));
                                 cx.notify();
                             }
                         });

@@ -41,7 +41,11 @@ impl App {
             let (name, result) = task.await;
             if let Err(error) = result {
                 let _ = this.update(cx, |app, cx| {
-                    app.show_file_operation_notice(format!("运行 {name} 失败：{error}"), true, cx)
+                    app.show_file_operation_notice(
+                        tr!("file.could_not_run", name = name, error = error),
+                        true,
+                        cx,
+                    )
                 });
             }
         })

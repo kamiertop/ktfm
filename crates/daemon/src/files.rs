@@ -1,4 +1,6 @@
 //! 在后台执行本地文件操作，目标同名时保留原有文件。
+mod error;
+pub use error::FileError;
 mod local_edit;
 pub use local_edit::LocalEdit;
 
@@ -34,7 +36,7 @@ pub fn named_path(parent: &Path, name: &str) -> io::Result<PathBuf> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "请输入有效的文件名",
+            FileError::InvalidName,
         ));
     }
     Ok(parent.join(name))
@@ -170,12 +172,12 @@ pub(crate) fn transfer_with_progress(
             || vfs::FileIdentity::from_metadata(&metadata)? != expected
             || !destination.same_inode(vfs::FileIdentity::read(&resolved_directory)?))
     {
-        return Err(io::Error::other("比较后源文件或目标目录已变化，请重新比较"));
+        return Err(io::Error::other(FileError::CompareChanged));
     }
     if metadata.is_dir() && resolved_directory.starts_with(source.canonicalize()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "不能将目录放入自身或子目录",
+            FileError::RecursiveMove,
         ));
     }
     let source_parent = source
@@ -287,7 +289,7 @@ fn copy_payload(
             || vfs::FileIdentity::read(source)? != expected
             || !destination.same_inode(vfs::FileIdentity::read(directory)?))
     {
-        return Err(io::Error::other("复制期间文件已变化，请重新比较"));
+        return Err(io::Error::other(FileError::CopyChanged));
     }
     progress.check_cancelled()?;
     if action != TransferAction::KeepBoth {
@@ -419,7 +421,7 @@ fn move_by_copying(
     // 发布之前始终保留源项目，取消只会清理临时副本。
     progress.check_cancelled()?;
     if snapshot_move_source(&source, || progress.control.is_cancelled())?.0 != original {
-        return Err(io::Error::other("源项目或其内容在移动期间发生变化"));
+        return Err(io::Error::other(FileError::MoveChanged));
     }
     progress.check_cancelled()?;
     before_publish(&staged);
@@ -428,7 +430,7 @@ fn move_by_copying(
     // 发布后完成源清理，即使此时取消也保留完整目标项目。
     let remove_source = || {
         if snapshot_move_source(&source, || false)?.0 != original {
-            return Err(io::Error::other("源项目或其内容已变化"));
+            return Err(io::Error::other(FileError::ContentChanged));
         }
         sys::trash::delete_permanently(&source)
     };

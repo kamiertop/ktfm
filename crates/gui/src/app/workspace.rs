@@ -287,7 +287,7 @@ impl WorkspaceWriter {
                 }
             })
             .err()
-            .map(|error| format!("保存工作区失败：{error}"));
+            .map(|error| tr!("workspace.could_not_save_workspace", error = error));
             if let Some(error) = &error {
                 tracing::error!("{error}");
             }

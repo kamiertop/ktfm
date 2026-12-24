@@ -9,12 +9,12 @@ use settings::config::context_menu::{ContextMenuConfig, ContextMenuLayout};
 use super::menu::MENU_ICON_EXTRA_GAP;
 
 macro_rules! menu_items {
-    ($($name:ident => ($key:literal, $label:literal, $icon:ident)),+ $(,)?) => {
+    ($($name:ident => ($key:literal, $label:expr, $icon:ident)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(super) enum MenuItem { $($name),+ }
 
         impl MenuItem {
-            pub(super) const fn appearance(self) -> (&'static str, &'static str, IconName) {
+            pub(super) fn appearance(self) -> (&'static str, &'static str, IconName) {
                 match self {
                     $(Self::$name => ($key, $label, IconName::$icon)),+
                 }
@@ -24,44 +24,44 @@ macro_rules! menu_items {
 }
 
 menu_items! {
-    Open => ("open", "打开", FolderOpen),
-    NewTab => ("new_tab", "在新标签页打开", PanelsTopLeft),
-    NewSplit => ("new_split", "在分屏中打开", Columns2),
-    NewWindow => ("new_window", "在新窗口打开", AppWindow),
-    Terminal => ("terminal", "打开外部终端", SquareTerminal),
-    OpenWith => ("open_with", "打开方式…", AppWindowMac),
-    Cut => ("cut", "剪切", Scissors),
-    Duplicate => ("duplicate", "创建副本", Copy),
-    CopyPath => ("copy_path","复制路径",Copy),
-    InvertSelection => ("invert_selection","反选",RefreshCw),
-    SelectPattern => ("select_pattern","按通配符选择",Search),
-    Copy => ("copy", "复制", Copy),
-    Paste => ("paste", "粘贴", ClipboardPaste),
-    Undo => ("undo", "撤销文件操作", Undo2),
-    Rename => ("rename", "重命名", PenLine),
-    Compress => ("compress_zip", "压缩…", Archive),
-    Extract => ("extract", "解压…", FolderOutput),
-    Bookmark => ("bookmark", "切换侧栏书签", Bookmark),
-    Scripts => ("scripts", "自定义脚本", SquareTerminal),
-    Tags => ("tags", "标签", Tags),
-    Trash => ("trash", "移到回收站", Trash),
-    Properties => ("properties", "属性", Info),
-    MoveTo => ("move_to", "移动到…", FolderInput),
-    CopyTo => ("copy_to", "复制到…", FolderOutput),
-    Restore => ("restore", "从回收站恢复", Undo2),
-    Delete => ("delete", "从回收站删除", Trash),
-    EmptyTrash => ("empty_trash", "清空回收站", Trash),
-    NewFolder => ("new_folder", "新建文件夹", FolderPlus),
-    NewDocument => ("new_document", "新建文档", FilePlus),
-    SelectAll => ("select_all", "全选", ListChecks),
-    RemoveBookmark => ("remove_bookmark", "从书签移除", BookmarkMinus),
-    EditTag => ("edit_tag", "编辑标签", PenLine),
-    DeleteTag => ("delete_tag", "删除标签", Trash),
-    Unmount => ("unmount", "卸载", Eject),
+    Open => ("open", tr!("file.open"), FolderOpen),
+    NewTab => ("new_tab", tr!("file.open_in_new_tab"), PanelsTopLeft),
+    NewSplit => ("new_split", tr!("file.open_in_split_pane"), Columns2),
+    NewWindow => ("new_window", tr!("file.open_in_new_window"), AppWindow),
+    Terminal => ("terminal", tr!("file.open_external_terminal"), SquareTerminal),
+    OpenWith => ("open_with", tr!("file.open_with"), AppWindowMac),
+    Cut => ("cut", tr!("file.cut"), Scissors),
+    Duplicate => ("duplicate", tr!("file.duplicate"), Copy),
+    CopyPath => ("copy_path",tr!("file.copy_path"),Copy),
+    InvertSelection => ("invert_selection",tr!("file.invert_selection"),RefreshCw),
+    SelectPattern => ("select_pattern",tr!("file.select_by_pattern"),Search),
+    Copy => ("copy", tr!("file.copy"), Copy),
+    Paste => ("paste", tr!("file.paste"), ClipboardPaste),
+    Undo => ("undo", tr!("file.undo_file_operation"), Undo2),
+    Rename => ("rename", tr!("file.rename"), PenLine),
+    Compress => ("compress_zip", tr!("file.compress"), Archive),
+    Extract => ("extract", tr!("file.extract"), FolderOutput),
+    Bookmark => ("bookmark", tr!("file.toggle_sidebar_bookmark"), Bookmark),
+    Scripts => ("scripts", tr!("file.custom_scripts"), SquareTerminal),
+    Tags => ("tags", tr!("file.tags"), Tags),
+    Trash => ("trash", tr!("file.move_to_trash"), Trash),
+    Properties => ("properties", tr!("file.properties"), Info),
+    MoveTo => ("move_to", tr!("file.move_to"), FolderInput),
+    CopyTo => ("copy_to", tr!("file.copy_to"), FolderOutput),
+    Restore => ("restore", tr!("file.restore_from_trash"), Undo2),
+    Delete => ("delete", tr!("file.delete_from_trash"), Trash),
+    EmptyTrash => ("empty_trash", tr!("file.empty_trash"), Trash),
+    NewFolder => ("new_folder", tr!("file.new_folder"), FolderPlus),
+    NewDocument => ("new_document", tr!("file.new_document"), FilePlus),
+    SelectAll => ("select_all", tr!("file.select_all"), ListChecks),
+    RemoveBookmark => ("remove_bookmark", tr!("file.remove_bookmark"), BookmarkMinus),
+    EditTag => ("edit_tag", tr!("file.edit_tag"), PenLine),
+    DeleteTag => ("delete_tag", tr!("file.delete_tag"), Trash),
+    Unmount => ("unmount", tr!("file.unmount"), Eject),
 }
 
 impl MenuItem {
-    pub(super) const fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         self.appearance().0
     }
 
@@ -101,21 +101,21 @@ impl MenuScope {
         Self::SidebarTrash,
     ];
 
-    pub(super) const fn appearance(self) -> (&'static str, &'static str) {
+    pub(super) fn appearance(self) -> (&'static str, &'static str) {
         match self {
-            Self::File => ("file", "文件条目"),
-            Self::Folder => ("folder", "文件夹条目"),
-            Self::Background => ("background", "文件区空白处"),
-            Self::TrashEntry => ("trash_entry", "回收站条目"),
-            Self::TrashBackground => ("trash_background", "回收站空白处"),
-            Self::SidebarBookmark => ("sidebar_bookmark", "侧栏书签"),
-            Self::SidebarTag => ("sidebar_tag", "侧栏标签"),
-            Self::SidebarDevice => ("sidebar_device", "侧栏设备"),
-            Self::SidebarTrash => ("sidebar_trash", "侧栏回收站"),
+            Self::File => ("file", tr!("context.file")),
+            Self::Folder => ("folder", tr!("context.folder")),
+            Self::Background => ("background", tr!("context.folder_background")),
+            Self::TrashEntry => ("trash_entry", tr!("context.item_in_trash")),
+            Self::TrashBackground => ("trash_background", tr!("context.trash_background")),
+            Self::SidebarBookmark => ("sidebar_bookmark", tr!("context.sidebar_bookmark")),
+            Self::SidebarTag => ("sidebar_tag", tr!("context.sidebar_tag")),
+            Self::SidebarDevice => ("sidebar_device", tr!("context.sidebar_device")),
+            Self::SidebarTrash => ("sidebar_trash", tr!("context.sidebar_trash")),
         }
     }
 
-    pub(super) const fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         self.appearance().0
     }
 

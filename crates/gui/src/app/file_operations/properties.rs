@@ -26,7 +26,7 @@ pub(in crate::app) struct FileProperties {
 enum PropertiesTarget {
     Entry {
         path: PathBuf,
-        path_label: &'static str,
+        path_label_key: &'static str,
         kind: EntryKind,
         size: Option<u64>,
         directory: Option<Entity<DirectoryProperties>>,
@@ -52,7 +52,7 @@ impl App {
         self.show_file_properties(
             PropertiesTarget::Entry {
                 path,
-                path_label: "路径",
+                path_label_key: "properties.path",
                 kind: EntryKind::Directory,
                 size: None,
                 directory: Some(directory),
@@ -94,12 +94,12 @@ impl App {
         let displayed_path = entry.display_path().unwrap_or(&entry.path).to_owned();
         let video_path = entry.path.clone();
         let kind = entry.kind;
-        let path_label = match &entry.origin {
+        let path_label_key = match &entry.origin {
             EntryOrigin::Trash {
                 original_path: Some(_),
                 ..
-            } => "原位置",
-            _ => "路径",
+            } => "properties.original_location",
+            _ => "properties.path",
         };
         let size = entry.size.filter(|_| entry.kind == EntryKind::File);
         let access = entry
@@ -114,7 +114,7 @@ impl App {
             .then(|| DirectoryProperties::load(video_path.clone(), cx));
         let target = PropertiesTarget::Entry {
             path: displayed_path.clone(),
-            path_label,
+            path_label_key,
             kind,
             size,
             directory,
@@ -168,7 +168,7 @@ impl App {
         let details = match &properties.target {
             PropertiesTarget::Entry {
                 path,
-                path_label,
+                path_label_key,
                 kind,
                 size,
                 directory,
@@ -178,14 +178,18 @@ impl App {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 let (_, kind, _) = entry_appearance(*kind, path);
                 details
-                    .child(format!("名称　{}", name.to_string_lossy()))
-                    .child(format!("类型　{kind}"))
-                    .child(format!("{path_label}　{}", path.display()))
+                    .child(tr!("properties.name_value", value = name.to_string_lossy()))
+                    .child(tr!("properties.type_value", kind = kind))
+                    .child(tr!(
+                        "properties.labeled_path",
+                        label = crate::i18n::text(path_label_key),
+                        path = path.display()
+                    ))
                     .when_some(deletion_date.as_ref(), |details, date| {
-                        details.child(format!("删除时间　{}", date.replace('T', " ")))
+                        details.child(tr!("properties.deleted", value = date.replace('T', " ")))
                     })
                     .when_some(*size, |details, size| {
-                        details.child(format!("大小　{}", format_size(size)))
+                        details.child(tr!("properties.size", value = format_size(size)))
                     })
                     .when_some(access.as_ref(), |details, access| {
                         details.child(access_details(access))
@@ -194,7 +198,7 @@ impl App {
             }
             PropertiesTarget::Volume(volume) => volume_details(details, volume),
             PropertiesTarget::Selection { count } => {
-                details.child(format!("已选中　{count} 个项目"))
+                details.child(tr!("properties.selected", count = count))
             }
         };
         Some(
@@ -217,14 +221,18 @@ impl App {
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("属性"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr!("file.properties")),
+                        )
                         .child(details)
                         .children(properties.video.clone())
                         .child(
                             h_flex().justify_end().child(
                                 Button::new("close-directory-properties")
                                     .ghost()
-                                    .label("关闭")
+                                    .label(tr!("common.close"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_file_properties(window, cx);
                                     })),

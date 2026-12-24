@@ -386,21 +386,21 @@ fn validate_location(
     base: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<(PathBuf, vfs::EntryKind), String> {
-    let path = resolve_path(value, base, home).ok_or("无法解析此路径，请输入绝对路径")?;
+    let path = resolve_path(value, base, home).ok_or(tr!("pane.enter_a_valid_absolute_path"))?;
     let path = path.canonicalize().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => "找不到该目录".into(),
-        std::io::ErrorKind::PermissionDenied => "没有权限访问该路径".into(),
-        _ => format!("无法打开目录：{error}"),
+        std::io::ErrorKind::NotFound => tr!("pane.folder_not_found").into(),
+        std::io::ErrorKind::PermissionDenied => tr!("pane.permission_denied_for_this_path").into(),
+        _ => tr!("pane.could_not_open_folder", error = error),
     })?;
     let metadata = path
         .metadata()
-        .map_err(|error| format!("无法访问路径：{error}"))?;
+        .map_err(|error| tr!("pane.could_not_access_path", error = error))?;
     let kind = if metadata.is_dir() {
         vfs::EntryKind::Directory
     } else if metadata.is_file() {
         vfs::EntryKind::File
     } else {
-        return Err("此路径不是普通文件或目录".into());
+        return Err(tr!("pane.not_a_regular_file_or_folder").into());
     };
     Ok((path, kind))
 }

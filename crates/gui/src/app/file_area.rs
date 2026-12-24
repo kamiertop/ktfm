@@ -77,7 +77,7 @@ pub(super) fn entry_source(entry: &Entry) -> Option<String> {
             ..
         }
     ) {
-        return Some("原位置未知".to_owned());
+        return Some(tr!("task.original_location_unknown").to_owned());
     }
     let parent = entry.display_path()?.parent()?;
     Some(parent.to_string_lossy().into_owned())
@@ -219,8 +219,8 @@ impl App {
         let selection_details = browser.single_selected_entry().map(|entry| {
             let size = match browser.selected_size() {
                 Some(SelectedSize::Ready(bytes)) => format_size(*bytes),
-                Some(SelectedSize::Loading) => "正在计算大小…".to_owned(),
-                _ => "大小未知".to_owned(),
+                Some(SelectedSize::Loading) => tr!("task.calculating_size").to_owned(),
+                _ => tr!("task.unknown_size").to_owned(),
             };
             (size, entry.name.clone())
         });
@@ -228,18 +228,21 @@ impl App {
         let filtering_search = browser.filtering == FilterPhase::Search;
         let recursive_search = self.recursive_search();
         let search_label = if recursive_search {
-            "正在搜索…"
+            tr!("browser.searching")
         } else {
-            "正在筛选…"
+            tr!("browser.filtering")
         };
         let (message, status) = match &self.pane().browser.state {
-            DirectoryState::Unavailable => (Some("无法定位主文件夹".to_owned()), String::new()),
+            DirectoryState::Unavailable => (
+                Some(tr!("browser.could_not_find_home_folder").to_owned()),
+                String::new(),
+            ),
             DirectoryState::Loading { show_message } => (
                 show_message.then(|| {
                     if self.in_trash() {
-                        "正在读取回收站…"
+                        tr!("browser.reading_trash")
                     } else {
-                        "正在读取目录…"
+                        tr!("browser.reading_folder")
                     }
                     .to_owned()
                 }),
@@ -247,48 +250,51 @@ impl App {
             ),
             DirectoryState::Failed(error) => {
                 let message = if recursive_search {
-                    "无法搜索目录"
+                    tr!("browser.could_not_search_folder")
                 } else if self.in_trash() {
-                    "无法读取回收站"
+                    tr!("browser.could_not_read_trash")
                 } else {
-                    "无法读取目录"
+                    tr!("browser.could_not_read_folder")
                 };
-                (Some(format!("{message}：{error}")), String::new())
+                (
+                    Some(tr!("browser.read_error", message = message, error = error)),
+                    String::new(),
+                )
             }
             DirectoryState::Ready(snapshot) => {
                 let directory = &snapshot.directory;
                 let message = if browser.search_error().is_some() {
-                    Some("正则表达式无效")
+                    Some(tr!("search.invalid_regular_expression"))
                 } else if filtering_search && count == 0 {
                     Some(search_label)
                 } else if recent && directory.entries.is_empty() {
-                    Some("暂无记录")
+                    Some(tr!("browser.no_history"))
                 } else if self.at_trash_root()
                     && directory.entries.is_empty()
                     && directory.read_errors == 0
                 {
-                    Some("回收站是空的")
+                    Some(tr!("browser.trash_is_empty"))
                 } else if count == 0 && self.pane().browser.query.is_empty() {
-                    Some("没有可显示的项目")
+                    Some(tr!("browser.no_items_to_display"))
                 } else if count == 0 {
-                    Some("没有匹配的项目")
+                    Some(tr!("browser.no_matches"))
                 } else {
                     None
                 };
                 let mut status = if recursive_search {
-                    format!("{count} 个结果")
+                    tr_count!("browser.results", "browser.results_one", count = count)
                 } else {
-                    format!("{count} 个项目")
+                    tr_count!("browser.items", "browser.items_one", count = count)
                 };
                 if selected > 1 {
-                    status.push_str(&format!(" · 已选中 {selected} 项"));
+                    status.push_str(&tr!("browser.selected", selected = selected));
                 }
                 if filtering_search {
                     status.push_str(" · ");
                     status.push_str(search_label);
                 }
                 if directory.read_errors > 0 {
-                    status.push_str(&format!(" · {} 项读取失败", directory.read_errors));
+                    status.push_str(&tr!("browser.unreadable", value = directory.read_errors));
                 }
                 (message.map(str::to_owned), status)
             }
@@ -566,9 +572,9 @@ impl App {
                                     let display_name = name.to_string_lossy().into_owned();
                                     let clipboard_name = name.into_string().ok();
                                     let label = if clipboard_name.is_some() {
-                                        "复制名称"
+                                        tr!("file.copy_name")
                                     } else {
-                                        "无法复制名称：文件名不是有效的 UTF-8 文本"
+                                        tr!("file.invalid_name_encoding")
                                     };
                                     let name = h_flex()
                                         .id("copy-selected-name")

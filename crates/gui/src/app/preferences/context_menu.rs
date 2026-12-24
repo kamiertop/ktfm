@@ -86,7 +86,7 @@ impl Preferences {
                                         Button::new("retry-context-menu-save")
                                             .small()
                                             .outline()
-                                            .label("重试保存")
+                                            .label(tr!("preferences.retry_save"))
                                             .disabled(self.busy())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.save(window, cx)
@@ -98,7 +98,7 @@ impl Preferences {
                                 Button::new("reset-context-menu")
                                     .small()
                                     .outline()
-                                    .label("恢复默认")
+                                    .label(tr!("preferences.restore_defaults"))
                                     .disabled(self.choosing_path)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.change_context_menus(window, cx, |menus| {
@@ -134,7 +134,7 @@ impl Preferences {
             .border_color(palette.border)
             .bg(palette.sidebar)
             .p_1p5()
-            .child(section("文件区"));
+            .child(section(tr!("preferences.file_area")));
 
         for scope in MenuScope::ALL.iter().copied().filter(|scope| {
             cfg!(target_os = "linux")
@@ -152,10 +152,12 @@ impl Preferences {
                             .border_t_1()
                             .border_color(palette.border),
                     )
-                    .child(section("侧栏"));
+                    .child(section(tr!("preferences.sidebar")));
             }
             let (key, label) = scope.appearance();
-            let label = label.strip_prefix("侧栏").unwrap_or(label);
+            let label = label
+                .strip_prefix(tr!("preferences.sidebar"))
+                .unwrap_or(label);
             let active = self.menu_scope == scope;
             let icon = match scope {
                 MenuScope::File => IconName::File,

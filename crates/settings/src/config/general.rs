@@ -10,6 +10,7 @@ pub struct GeneralConfig {
     pub activation_policy: ActivationPolicy,
     pub startup_behavior: StartupBehavior,
     pub theme: ThemePreference,
+    pub language: LanguagePreference,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -41,4 +42,34 @@ pub enum StartupBehavior {
     OpenSpecifiedDir(PathBuf),
     /// 启动时打开用户的主目录
     HomeDir,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguagePreference {
+    #[default]
+    System,
+    English,
+    ChineseSimplified,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GeneralConfig, LanguagePreference};
+
+    #[test]
+    fn language_defaults_and_round_trips() {
+        let mut general: GeneralConfig = toml::from_str("check_updates = true").unwrap();
+        assert_eq!(general.language, LanguagePreference::System);
+        for (language, value) in [
+            (LanguagePreference::System, "system"),
+            (LanguagePreference::English, "english"),
+            (LanguagePreference::ChineseSimplified, "chinese_simplified"),
+        ] {
+            general.language = language;
+            let encoded = toml::to_string(&general).unwrap();
+            assert!(encoded.contains(&format!("language = \"{value}\"")));
+            assert_eq!(toml::from_str::<GeneralConfig>(&encoded).unwrap(), general);
+        }
+    }
 }

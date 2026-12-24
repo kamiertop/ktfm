@@ -8,24 +8,24 @@ const DIRECTORY: &str = "inode/directory";
 const NAME: &str = "org.freedesktop.FileManager1";
 const PATH: &str = "/org/freedesktop/FileManager1";
 
-pub fn directory_handler(id: &str, set: bool) -> io::Result<(String, bool)> {
+pub fn directory_handler(id: &str, set: bool) -> io::Result<(Option<String>, bool)> {
     if set {
         let app = gio::AppInfo::all_for_type(DIRECTORY)
             .into_iter()
             .find(|app| app.id().as_deref() == Some(id))
-            .ok_or_else(|| io::Error::other("请先安装 ktfm 桌面入口"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "请先安装 ktfm 桌面入口"))?;
         app.set_as_default_for_type(DIRECTORY)
             .map_err(io::Error::other)?;
     }
     let current = gio::AppInfo::default_for_type(DIRECTORY, false);
     let active = current.as_ref().and_then(AppInfoExt::id).as_deref() == Some(id);
     if set && !active {
-        return Err(io::Error::other("桌面环境未应用目录关联"));
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "桌面环境未应用目录关联",
+        ));
     }
-    Ok((
-        current.map_or_else(|| "未设置".into(), |app| app.display_name().to_string()),
-        active,
-    ))
+    Ok((current.map(|app| app.display_name().to_string()), active))
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

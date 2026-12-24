@@ -3,8 +3,8 @@ use super::*;
 #[cfg(target_os = "linux")]
 pub(super) enum Handler {
     Loading,
-    Known(String, bool),
-    Failed(String),
+    Known(Option<String>, bool),
+    Failed(std::io::Error),
 }
 
 impl Preferences {
@@ -18,7 +18,7 @@ impl Preferences {
             let _ = preferences.update(cx, |this, cx| {
                 this.handler = match result {
                     Ok((name, active)) => Handler::Known(name, active),
-                    Err(error) => Handler::Failed(error.to_string()),
+                    Err(error) => Handler::Failed(error),
                 };
                 cx.notify();
             });
@@ -28,25 +28,61 @@ impl Preferences {
     }
 
     pub(super) fn general_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let page = v_flex().gap_3().child(self.startup_preferences(cx));
+        use settings::config::general::LanguagePreference;
+        let page = v_flex()
+            .gap_3()
+            .child(preference_row(
+                tr!("preferences.language"),
+                preference_segments(
+                    cx,
+                    [
+                        (
+                            LanguagePreference::System,
+                            "language-system",
+                            tr!("preferences.follow_system"),
+                        ),
+                        (
+                            LanguagePreference::ChineseSimplified,
+                            "language-zh",
+                            "简体中文",
+                        ),
+                        (LanguagePreference::English, "language-en", "English"),
+                    ]
+                    .into_iter()
+                    .map(|(language, id, label)| {
+                        preference_choice(id, label, self.draft.general.language == language, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change(window, cx, |draft| draft.general.language = language);
+                            }))
+                    }),
+                ),
+            ))
+            .child(self.startup_preferences(cx));
         #[cfg(target_os = "linux")]
         let page = {
             let desktop = cx.global::<Desktop>();
             let muted = cx.theme().muted_foreground;
             let note = |text: String| div().text_sm().text_color(muted).child(text);
             let handler = match &self.handler {
-                Handler::Loading => "正在查询…".to_owned(),
-                Handler::Known(name, _) => format!("当前默认应用：{name}"),
-                Handler::Failed(error) => error.clone(),
+                Handler::Loading => tr!("preferences.checking").to_owned(),
+                Handler::Known(name, _) => tr!(
+                    "preferences.current_default",
+                    name = name.as_deref().unwrap_or(tr!("preferences.unset"))
+                ),
+                Handler::Failed(error) => match error.kind() {
+                    std::io::ErrorKind::NotFound => tr!("preferences.install_desktop_entry").into(),
+                    std::io::ErrorKind::Unsupported => tr!("preferences.association_failed").into(),
+                    _ => error.to_string(),
+                },
             };
             let active = matches!(self.handler, Handler::Known(_, true));
             page.child(preference_row(
-                "默认文件管理器",
+                tr!("preferences.default_file_manager"),
                 Button::new("set-default-manager")
                     .label(if active {
-                        "已设为默认"
+                        tr!("preferences.already_default")
                     } else {
-                        "设为默认"
+                        tr!("preferences.set_as_default")
                     })
                     .disabled(active || matches!(self.handler, Handler::Loading))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -56,9 +92,9 @@ impl Preferences {
             ))
             .child(note(handler))
             .child(preference_row(
-                "接收「在文件夹中显示」请求",
+                tr!("preferences.handle_show_in_folder_requests"),
                 Switch::new("file-manager-service")
-                    .accessibility_label("接收文件管理器请求")
+                    .accessibility_label(tr!("preferences.handle_file_manager_requests"))
                     .checked(self.draft.general.file_manager_service)
                     .disabled(self.busy())
                     .on_change(cx.listener(|this, value: &bool, window, cx| {
@@ -67,15 +103,11 @@ impl Preferences {
                         })
                     })),
             ))
-            .child(note(if desktop.service.is_empty() {
-                "使用 D-Bus FileManager1，仅在 ktfm 运行时生效。".into()
-            } else {
-                desktop.service.clone()
-            }))
+            .child(note(desktop.service_label()))
             .child(preference_row(
-                "启动时自动检查更新",
+                tr!("preferences.check_for_updates_at_startup"),
                 Switch::new("auto-update")
-                    .accessibility_label("启动时自动检查更新")
+                    .accessibility_label(tr!("preferences.check_for_updates_at_startup"))
                     .checked(self.draft.general.check_updates)
                     .disabled(self.busy())
                     .on_change(cx.listener(|this, value: &bool, window, cx| {
@@ -83,31 +115,29 @@ impl Preferences {
                     })),
             ))
             .child(note(
-                "从 GitHub 查询正式版本，仅提示，不会自动下载或安装。".into(),
+                tr!("preferences.checks_github_for_stable_releases_updates").into(),
             ))
             .child(preference_row(
-                "当前版本",
+                tr!("preferences.current_version"),
                 h_flex()
                     .gap_2()
                     .child(env!("CARGO_PKG_VERSION"))
                     .child(
                         Button::new("check-updates")
-                            .label("检查更新")
+                            .label(tr!("preferences.check_for_updates"))
                             .disabled(desktop.checking)
                             .on_click(|_, _, cx| desktop::check_updates(cx)),
                     )
                     .child(
                         Button::new("open-releases")
                             .ghost()
-                            .label("发布页面 ↗")
+                            .label(tr!("preferences.releases"))
                             .on_click(|_, _, cx| {
                                 cx.open_url("https://github.com/kamiertop/ktfm/releases")
                             }),
                     ),
             ))
-            .when(!desktop.update.is_empty(), |p| {
-                p.child(note(desktop.update.clone()))
-            })
+            .when_some(desktop.update_label(), |p, message| p.child(note(message)))
         };
         page
     }

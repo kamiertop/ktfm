@@ -16,10 +16,12 @@ use crate::app::file_table::file_columns_controls;
 use crate::app::preferences::ActivePreferences;
 use crate::components::{button_group, icon_button, with_anchored_tooltip};
 
-const VIEW_MODES: [(ViewMode, IconName, &str); 2] = [
-    (ViewMode::List, IconName::Rows3, "列表视图"),
-    (ViewMode::Grid, IconName::LayoutGrid, "网格视图"),
-];
+fn view_modes() -> [(ViewMode, IconName, &'static str); 2] {
+    [
+        (ViewMode::List, IconName::Rows3, tr!("view.list_view")),
+        (ViewMode::Grid, IconName::LayoutGrid, tr!("view.grid_view")),
+    ]
+}
 
 impl App {
     pub(in crate::app) fn copy_path_button(
@@ -28,7 +30,7 @@ impl App {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let label = "复制路径";
+        let label = tr!("file.copy_path");
         let tooltip = path.as_ref().map_or_else(
             || label.to_owned(),
             |path| format!("{label}\n{}", path.display()),
@@ -46,7 +48,7 @@ impl App {
                         this.pane_mut().browser.action_error = None;
                     } else {
                         this.pane_mut().browser.action_error =
-                            Some("无法复制路径：文件名不是有效的 UTF-8 文本".into());
+                            Some(tr!("view.invalid_path_encoding").into());
                     }
                     cx.notify();
                 })),
@@ -67,11 +69,11 @@ impl App {
         let external = cx.global::<ActivePreferences>().0.terminal.mode == TerminalMode::External;
         let terminal_visible = !external && self.embedded_terminal_visible();
         let terminal_label = if external {
-            "打开外部终端"
+            tr!("file.open_external_terminal")
         } else if terminal_visible {
-            "隐藏内嵌终端"
+            tr!("view.hide_embedded_terminal")
         } else {
-            "打开内嵌终端"
+            tr!("view.open_embedded_terminal")
         };
         h_flex()
             .flex_shrink_0()
@@ -102,13 +104,13 @@ impl App {
                         (
                             FileAction::RestoreTrash,
                             IconName::RotateCcw,
-                            "还原",
+                            tr!("view.restore"),
                             self.can_restore_trash(),
                         ),
                         (
                             FileAction::EmptyTrash,
                             IconName::Trash,
-                            "清空回收站",
+                            tr!("file.empty_trash"),
                             self.can_empty_trash(),
                         ),
                     ]
@@ -133,17 +135,20 @@ impl App {
             .when(!in_trash, |tools| {
                 tools.child(with_anchored_tooltip(
                     "file-status-properties",
-                    icon_button("file-status-properties-trigger", IconName::Info, "属性")
-                        .small()
-                        .when(tight, |button| button.with_size(px(16.)))
-                        .disabled(
-                            pane.browser.single_selected_entry().is_none()
-                                && self.location().is_none(),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.with_pane(pane_id, |this| this.open_status_properties(window, cx));
-                        })),
-                    "属性",
+                    icon_button(
+                        "file-status-properties-trigger",
+                        IconName::Info,
+                        tr!("file.properties"),
+                    )
+                    .small()
+                    .when(tight, |button| button.with_size(px(16.)))
+                    .disabled(
+                        pane.browser.single_selected_entry().is_none() && self.location().is_none(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.with_pane(pane_id, |this| this.open_status_properties(window, cx));
+                    })),
+                    tr!("file.properties"),
                 ))
             })
     }
@@ -163,7 +168,7 @@ impl App {
             .flex_shrink_0()
             .gap_1()
             .when(!compact, |tools| {
-                tools.child(button_group(cx.theme().border).children(VIEW_MODES.map(
+                tools.child(button_group(cx.theme().border).children(view_modes().map(
                     |(view, icon, label)| {
                         with_anchored_tooltip(
                             label,
@@ -194,7 +199,7 @@ impl App {
                     Popover::new("browser-view-menu")
                         .anchor(Anchor::TopRight)
                         .trigger(
-                            icon_button("browser-view-trigger", icon, "显示选项")
+                            icon_button("browser-view-trigger", icon, tr!("view.view_options"))
                                 .small()
                                 .when(tight, |button| button.with_size(px(20.))),
                         )
@@ -214,7 +219,7 @@ impl App {
                                 .gap_2()
                                 .min_w(px(174.))
                                 .when(compact, |panel| {
-                                    panel.children(VIEW_MODES.map(|(view, _, label)| {
+                                    panel.children(view_modes().map(|(view, _, label)| {
                                         let owner = owner.clone();
                                         Button::new(label)
                                             .small()
@@ -236,7 +241,7 @@ impl App {
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child("列表列设置"),
+                                                .child(tr!("view.list_columns")),
                                         )
                                         .child(file_columns_controls(cx))
                                 })

@@ -19,9 +19,9 @@ impl App {
             && let Some(path) = self.location()
         {
             let (kind, default_name) = if action == FileAction::NewFolder {
-                (CreateKind::Directory, "新建文件夹")
+                (CreateKind::Directory, tr!("file.new_folder"))
             } else {
-                (CreateKind::Document, "新建文档.txt")
+                (CreateKind::Document, tr!("file.new_document_txt"))
             };
             self.edit_file_name(
                 NameTarget::Create {

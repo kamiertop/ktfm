@@ -54,9 +54,12 @@ pub(super) fn build_tag_menu(
             action,
             focus: cx.focus_handle().tab_stop(true),
         };
-        rows.push(row("新建并添加".into(), TagAction::New));
+        rows.push(row(tr!("tag.create_and_add").into(), TagAction::New));
         if let Some(id) = current_tag {
-            rows.push(row("移除".into(), TagAction::Set { id, present: false }));
+            rows.push(row(
+                tr!("tag.remove").into(),
+                TagAction::Set { id, present: false },
+            ));
         }
         let fixed_rows = rows.len();
         rows.extend(tags.iter().map(|(id, name, checked)| {

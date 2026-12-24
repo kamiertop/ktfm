@@ -36,22 +36,25 @@ const COMMANDS: [Command; 7] = [
 impl Command {
     fn appearance(self, kind: BookmarkKind) -> (&'static str, MenuItem) {
         match self {
-            Self::Open => ("打开", MenuItem::Open),
-            Self::NewTab if kind == BookmarkKind::File => {
-                ("在新标签页打开所在目录", MenuItem::NewTab)
-            }
-            Self::NewWindow if kind == BookmarkKind::File => {
-                ("在新窗口打开所在目录", MenuItem::NewWindow)
-            }
-            Self::NewSplit if kind == BookmarkKind::File => {
-                ("在分屏中打开所在目录", MenuItem::NewSplit)
-            }
-            Self::NewSplit => ("在分屏中打开", MenuItem::NewSplit),
-            Self::NewTab => ("在新标签页打开", MenuItem::NewTab),
-            Self::NewWindow => ("在新窗口打开", MenuItem::NewWindow),
-            Self::Remove => ("从书签移除", MenuItem::RemoveBookmark),
-            Self::Rename => ("重命名", MenuItem::Rename),
-            Self::Properties => ("属性", MenuItem::Properties),
+            Self::Open => (tr!("file.open"), MenuItem::Open),
+            Self::NewTab if kind == BookmarkKind::File => (
+                tr!("file.open_containing_folder_in_new_tab"),
+                MenuItem::NewTab,
+            ),
+            Self::NewWindow if kind == BookmarkKind::File => (
+                tr!("file.open_containing_folder_in_new_window"),
+                MenuItem::NewWindow,
+            ),
+            Self::NewSplit if kind == BookmarkKind::File => (
+                tr!("file.open_containing_folder_in_split_pane"),
+                MenuItem::NewSplit,
+            ),
+            Self::NewSplit => (tr!("file.open_in_split_pane"), MenuItem::NewSplit),
+            Self::NewTab => (tr!("file.open_in_new_tab"), MenuItem::NewTab),
+            Self::NewWindow => (tr!("file.open_in_new_window"), MenuItem::NewWindow),
+            Self::Remove => (tr!("file.remove_bookmark"), MenuItem::RemoveBookmark),
+            Self::Rename => (tr!("file.rename"), MenuItem::Rename),
+            Self::Properties => (tr!("file.properties"), MenuItem::Properties),
         }
     }
 }

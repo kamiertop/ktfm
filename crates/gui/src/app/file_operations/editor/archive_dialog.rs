@@ -29,13 +29,16 @@ impl App {
                 } else {
                     source.file_name()
                 };
-                basename.map_or_else(|| "归档".into(), |name| name.to_string_lossy())
+                basename.map_or_else(
+                    || tr!("archive.archive").into(),
+                    |name| name.to_string_lossy(),
+                )
             } else {
-                "归档".into()
+                tr!("archive.archive").into()
             }
             .into_owned();
             let password =
-                cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("密码"));
+                cx.new(|cx| crate::i18n::input("archive.password", window, cx).masked(true));
             self.edit_file_name(
                 NameTarget::Compress {
                     sources,
@@ -67,11 +70,11 @@ impl App {
         let value = directory.to_string_lossy().into_owned();
         let password = cx.new(|cx| {
             let hint = if password_error.is_some() {
-                "密码"
+                "archive.password"
             } else {
-                "密码（加密归档时填写）"
+                "archive.password_for_encrypted_archives"
             };
-            InputState::new(window, cx).masked(true).placeholder(hint)
+            crate::i18n::input(hint, window, cx).masked(true)
         });
         self.edit_file_name(
             NameTarget::Extract {
@@ -87,7 +90,14 @@ impl App {
         if let Some(password_error) = password_error {
             password.update(cx, |input, cx| input.focus(window, cx));
             if let Some(editor) = &mut self.file_name_editor {
-                editor.error = Some(password_error.to_string());
+                editor.error = Some(
+                    if password_error.retry {
+                        tr!("archive.wrong_password")
+                    } else {
+                        tr!("archive.password_required")
+                    }
+                    .into(),
+                );
             }
         }
     }
@@ -109,7 +119,7 @@ impl App {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择解压目标文件夹".into()),
+            prompt: Some(tr!("archive.select_extraction_folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = selection.await;
@@ -185,12 +195,12 @@ pub(super) fn extract_job(
     if value.trim().is_empty() || value.contains('\0') {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "请输入目标文件夹",
+            tr!("archive.enter_a_destination_folder"),
         ))
     } else if password.contains('\0') {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "请输入有效的密码",
+            tr!("archive.enter_a_valid_password"),
         ))
     } else {
         let directory = if directory.to_string_lossy() == value {
@@ -230,7 +240,7 @@ pub(super) fn compress_job(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "请输入有效的密码",
+                tr!("archive.enter_a_valid_password"),
             ));
         }
         Ok(FileJob::Compress {

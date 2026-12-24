@@ -111,7 +111,7 @@ impl App {
             return;
         }
         let focus = cx.focus_handle();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索应用"));
+        let search = cx.new(|cx| crate::i18n::input("open_with.search_apps", window, cx));
         let search_events = cx.subscribe_in(&search, window, |app, input, event, _, cx| {
             if !matches!(event, InputEvent::Change) {
                 return;
@@ -159,7 +159,9 @@ impl App {
                         dialog.choices = Some(choices);
                         dialog.reset_results();
                     }
-                    Err(error) => dialog.error = Some(format!("无法查询打开方式：{error}")),
+                    Err(error) => {
+                        dialog.error = Some(tr!("open_with.could_not_find_apps", error = error))
+                    }
                 }
                 cx.notify();
             });
@@ -258,7 +260,7 @@ impl App {
                     }
                     Err(error) => {
                         dialog.opening = false;
-                        dialog.error = Some(format!("无法打开：{error}"));
+                        dialog.error = Some(tr!("file.could_not_open", error = error));
                         cx.notify();
                     }
                 }

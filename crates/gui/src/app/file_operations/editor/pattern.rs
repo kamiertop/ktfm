@@ -57,7 +57,11 @@ impl App {
                     .select_matching(|entry, _| matcher.is_match(&entry.name));
                 self.close_file_name(window, cx);
             }
-            _ => self.set_editor_error(Some("请输入有效的通配符，例如 *.jpg".into()), window, cx),
+            _ => self.set_editor_error(
+                Some(tr!("file.enter_a_valid_pattern_e_g").into()),
+                window,
+                cx,
+            ),
         }
     }
 }

@@ -220,7 +220,13 @@ impl TerminalView {
         .detach();
         let (session, error) = match Session::start(directory, cx) {
             Ok(session) => (Some(session), None),
-            Err(error) => (None, Some(format!("无法启动内置终端：{error:#}"))),
+            Err(error) => (
+                None,
+                Some(tr!(
+                    "terminal.could_not_start_embedded_terminal",
+                    error = format!("{:#}", error)
+                )),
+            ),
         };
         Self {
             owner,
@@ -482,7 +488,7 @@ impl Render for TerminalView {
                 )
             });
         let title = self.session.as_ref().map_or_else(
-            || SharedString::from("终端"),
+            || SharedString::from(tr!("terminal.terminal")),
             |session| session.title.clone(),
         );
         let owner = self.owner.clone();

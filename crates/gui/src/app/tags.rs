@@ -20,17 +20,19 @@ use super::App;
 use super::io_queue::IoQueue;
 use crate::components::{popup_surface, with_tooltip};
 
-const TAG_COLORS: [(&str, u32); 9] = [
-    ("红色", 0xc94246),
-    ("橙色", 0xb65c24),
-    ("金色", 0xa16d13),
-    ("绿色", 0x38824b),
-    ("青色", 0x227f76),
-    ("蓝色", 0x376fb5),
-    ("紫色", 0x7853b4),
-    ("粉色", 0xb34e79),
-    ("灰色", 0x647383),
-];
+fn tag_colors() -> [(&'static str, u32); 9] {
+    [
+        (tr!("tag.red"), 0xc94246),
+        (tr!("tag.orange"), 0xb65c24),
+        (tr!("tag.gold"), 0xa16d13),
+        (tr!("tag.green"), 0x38824b),
+        (tr!("tag.cyan"), 0x227f76),
+        (tr!("tag.blue"), 0x376fb5),
+        (tr!("tag.purple"), 0x7853b4),
+        (tr!("tag.pink"), 0xb34e79),
+        (tr!("tag.gray"), 0x647383),
+    ]
+}
 
 pub(super) struct TagState {
     tags: Tag,
@@ -62,7 +64,10 @@ impl TagState {
                 Self {
                     tags: Tag::default(),
                     database: TagDatabase::Failed {
-                        message: format!("无法打开标签数据库：{error}"),
+                        message: tr!(
+                            "tag.could_not_open_tag_database",
+                            error = crate::i18n::settings_error(error)
+                        ),
                         retryable,
                     },
                 }
@@ -218,21 +223,13 @@ impl App {
             .map_or_else(String::new, |color| color.display_rgb().to_string());
         let note = tag.and_then(|tag| tag.note.clone()).unwrap_or_default();
         let original = (name.clone(), color.clone(), note.clone());
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("名称")
-                .default_value(name)
-        });
+        let name =
+            cx.new(|cx| crate::i18n::input("properties.name", window, cx).default_value(name));
         let color = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("颜色 #RRGGBB（可选）")
-                .default_value(color)
+            crate::i18n::input("tag.color_rrggbb_optional", window, cx).default_value(color)
         });
-        let note = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("备注（可选）")
-                .default_value(note)
-        });
+        let note =
+            cx.new(|cx| crate::i18n::input("tag.note_optional", window, cx).default_value(note));
         let enter = [&name, &color, &note].map(|input| {
             cx.subscribe_in(input, window, |this, _, event, window, cx| {
                 if matches!(
@@ -287,7 +284,7 @@ impl App {
         let color = editor.color.read(cx).value().trim().to_owned();
         let note = editor.note.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            editor.error = Some("请输入标签名称".into());
+            editor.error = Some(tr!("tag.enter_a_tag_name").into());
             cx.notify();
             return;
         }
@@ -300,7 +297,7 @@ impl App {
         } else if let Ok(color) = HexColor::parse_rgb(&color) {
             Some(color)
         } else {
-            editor.error = Some("颜色格式应为 #RRGGBB".into());
+            editor.error = Some(tr!("tag.use_rrggbb_for_the_color").into());
             cx.notify();
             return;
         };
@@ -342,7 +339,7 @@ impl App {
                     .filter(|editor| editor.name == editor_name)
                 {
                     if let Some(error) = error {
-                        editor.error = Some(format!("保存标签失败：{error}"));
+                        editor.error = Some(tr!("tag.could_not_save_tag", error = error));
                         editor.saving = false;
                     } else {
                         this.tag_editor = None;
@@ -378,7 +375,8 @@ impl App {
                 Ok(TagMutation::Saved(tag, TagChange::Paths(id)))
             },
             |this, error, cx| {
-                this.tag_error = error.map(|error| format!("更新标签关联失败：{error}"));
+                this.tag_error =
+                    error.map(|error| tr!("tag.could_not_update_tag_associations", error = error));
                 cx.notify();
             },
             cx,
@@ -392,7 +390,7 @@ impl App {
                 Ok(TagMutation::Removed(id))
             },
             |this, error, cx| {
-                this.tag_error = error.map(|error| format!("删除标签失败：{error}"));
+                this.tag_error = error.map(|error| tr!("tag.could_not_delete_tag", error = error));
                 cx.notify();
             },
             cx,
@@ -409,7 +407,11 @@ impl App {
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    complete(this, Some("标签数据库不可用".to_owned()), cx);
+                    complete(
+                        this,
+                        Some(tr!("tag.tag_database_unavailable").to_owned()),
+                        cx,
+                    );
                 });
             });
             return;
@@ -441,7 +443,7 @@ impl App {
                         });
                         None
                     }
-                    Err(error) => Some(error.to_string()),
+                    Err(error) => Some(crate::i18n::settings_error(error)),
                 };
                 let _ = owner.update(cx, |this, cx| complete(this, error, cx));
             },
@@ -472,12 +474,12 @@ impl App {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().text_sm().child("颜色"))
+                    .child(div().text_sm().child(tr!("tag.color")))
                     .child(
                         Button::new("no-tag-color")
                             .ghost()
                             .small()
-                            .label("无颜色")
+                            .label(tr!("tag.no_color"))
                             .disabled(editor.saving || value.trim().is_empty())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_tag_editor_color(String::new(), window, cx);
@@ -493,7 +495,7 @@ impl App {
                     .border_1()
                     .border_color(border)
                     .bg(surface)
-                    .children(TAG_COLORS.map(|(name, color)| {
+                    .children(tag_colors().map(|(name, color)| {
                         let hex = format!("#{color:06X}");
                         let active = selected.is_some_and(|selected| {
                             u32::from_be_bytes([0, selected.r, selected.g, selected.b]) == color
@@ -544,9 +546,9 @@ impl App {
         let editor = self.tag_editor.as_ref()?;
         let danger = cx.theme().danger;
         let title = if editor.id.is_some() {
-            "编辑标签"
+            tr!("file.edit_tag")
         } else {
-            "新建标签"
+            tr!("sidebar.new_tag")
         };
         Some(
             div()
@@ -575,14 +577,14 @@ impl App {
                                 .child(
                                     v_flex()
                                         .gap_1()
-                                        .child(div().text_sm().child("名称"))
+                                        .child(div().text_sm().child(tr!("properties.name")))
                                         .child(Input::new(&editor.name).disabled(editor.saving)),
                                 )
                                 .child(self.tag_color_palette(editor, cx))
                                 .child(
                                     v_flex()
                                         .gap_1()
-                                        .child(div().text_sm().child("备注"))
+                                        .child(div().text_sm().child(tr!("tag.note")))
                                         .child(Input::new(&editor.note).disabled(editor.saving)),
                                 )
                                 .when_some(editor.error.clone(), |form, error| {
@@ -595,7 +597,7 @@ impl App {
                                         .child(
                                             Button::new("cancel-tag")
                                                 .ghost()
-                                                .label("取消")
+                                                .label(tr!("task.cancel"))
                                                 .disabled(editor.saving)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_tag_editor(window, cx)
@@ -605,9 +607,9 @@ impl App {
                                             Button::new("save-tag")
                                                 .primary()
                                                 .label(if editor.saving {
-                                                    "正在保存…"
+                                                    tr!("tag.saving")
                                                 } else {
-                                                    "保存"
+                                                    tr!("script.save")
                                                 })
                                                 .disabled(editor.saving)
                                                 .on_click(cx.listener(|this, _, window, cx| {

@@ -8,9 +8,9 @@ use gpui_kit::{App, IntoElement, ParentElement, Styled, Window};
 pub(super) fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
     let supported = window.window_controls();
     let (zoom_icon, zoom_label) = if window.is_maximized() {
-        (window_restore(), "还原窗口")
+        (window_restore(), tr!("window.restore_window"))
     } else {
-        (Icon::new(IconName::Square), "最大化")
+        (Icon::new(IconName::Square), tr!("window.maximize"))
     };
     let theme = cx.theme();
     let normal = ButtonCustomVariant::new(cx)
@@ -28,7 +28,7 @@ pub(super) fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
                 control(
                     "window-minimize",
                     Icon::new(IconName::Minus),
-                    "最小化",
+                    tr!("window.minimize"),
                     normal,
                 )
                 .on_click(|_, window, _| window.minimize_window()),
@@ -41,8 +41,13 @@ pub(super) fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
             )
         })
         .child(
-            control("window-close", Icon::new(IconName::X), "关闭窗口", close)
-                .on_click(|_, window, _| window.remove_window()),
+            control(
+                "window-close",
+                Icon::new(IconName::X),
+                tr!("window.close_window"),
+                close,
+            )
+            .on_click(|_, window, _| window.remove_window()),
         )
 }
 

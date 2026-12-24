@@ -25,9 +25,9 @@ impl App {
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let heading = if dialog.is_directory {
-            "用其他应用打开文件夹"
+            tr!("open_with.open_folder_with_another_app")
         } else {
-            "打开方式"
+            tr!("command.open_with")
         };
         let header = Self::open_with_header(dialog, heading, window, cx);
         let content = Self::open_with_results(dialog, window, cx);
@@ -72,7 +72,7 @@ impl App {
                         .child(
                             div().px_4().pt_3().child(
                                 Input::new(&dialog.search)
-                                    .aria_label("搜索应用")
+                                    .aria_label(tr!("open_with.search_apps"))
                                     .prefix(
                                         Icon::new(IconName::Search).size(px(16.)).text_color(muted),
                                     )
@@ -161,7 +161,7 @@ impl App {
         let mut content = v_flex().gap_3().px_4().py_3();
         if !associated.is_empty() {
             content = content.child(Self::application_group(
-                "关联应用",
+                tr!("open_with.associated_apps"),
                 associated,
                 dialog,
                 window,
@@ -170,7 +170,7 @@ impl App {
         }
         if !other.is_empty() {
             content = content.child(Self::application_group(
-                "其他应用",
+                tr!("open_with.other_apps"),
                 other,
                 dialog,
                 window,
@@ -180,12 +180,12 @@ impl App {
         if results.is_empty() {
             let status = if dialog.choices.is_some() {
                 Some(if dialog.query.is_empty() {
-                    "没有可用的关联应用"
+                    tr!("open_with.no_associated_apps_available")
                 } else {
-                    "没有匹配的应用"
+                    tr!("open_with.no_matching_apps")
                 })
             } else if dialog.error.is_none() {
-                Some("正在查找应用…")
+                Some(tr!("open_with.finding_apps"))
             } else {
                 None
             };
@@ -231,9 +231,9 @@ impl App {
                             Button::new("open-with-toggle-all")
                                 .ghost()
                                 .label(if dialog.show_all {
-                                    "只看关联应用"
+                                    tr!("open_with.show_associated_apps_only")
                                 } else {
-                                    "显示所有应用"
+                                    tr!("open_with.show_all_apps")
                                 })
                                 .disabled(dialog.opening)
                                 .on_click(cx.listener(|app, _, _, cx| {
@@ -255,7 +255,7 @@ impl App {
                     .child(
                         Button::new("cancel-open-with")
                             .ghost()
-                            .label("取消")
+                            .label(tr!("task.cancel"))
                             .on_click(
                                 cx.listener(|app, _, window, cx| app.close_open_with(window, cx)),
                             ),
@@ -264,9 +264,9 @@ impl App {
                         Button::new("launch-open-with")
                             .primary()
                             .label(if dialog.opening {
-                                "正在打开…"
+                                tr!("open_with.opening")
                             } else {
-                                "打开"
+                                tr!("file.open")
                             })
                             .disabled(dialog.selected.is_none() || dialog.opening)
                             .on_click(
@@ -292,7 +292,7 @@ impl App {
             let selected = dialog.selected == Some(index);
             let icon = application_icon(application, px(24.), window, cx);
             let label = if application.is_default {
-                format!("{}（默认）", application.name)
+                tr!("open_with.default_app", value = application.name)
             } else {
                 application.name.clone()
             };
@@ -326,7 +326,7 @@ impl App {
                                     .flex_shrink_0()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child("默认"),
+                                    .child(tr!("open_with.default")),
                             )
                         })
                         .child(h_flex().w(px(16.)).flex_shrink_0().when(selected, |mark| {

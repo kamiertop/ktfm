@@ -32,32 +32,33 @@ pub enum FileType {
 }
 
 impl FileType {
-    pub fn label(self) -> &'static str {
+    /// 稳定的类型排序键，不受界面语言影响。
+    pub fn sort_key(self) -> &'static str {
         match self {
-            Self::Folder => "文件夹",
-            Self::Video => "视频",
-            Self::Audio => "音频",
-            Self::ImagePreview | Self::Image => "图片",
-            Self::Archive => "压缩包",
-            Self::Pdf => "PDF 文档",
-            Self::Word => "Word 文档",
-            Self::PowerPoint => "PowerPoint 演示文稿",
-            Self::Excel => "Excel 工作簿",
-            Self::Csv => "CSV 表格",
-            Self::Tsv => "TSV 表格",
-            Self::Document => "文字文档",
-            Self::Presentation => "演示文稿",
-            Self::Spreadsheet => "电子表格",
-            Self::Text => "文本文件",
-            Self::Book => "电子书",
-            Self::Mail => "邮件",
-            Self::Calendar => "日历文件",
-            Self::Contact => "联系人文件",
-            Self::Code => "代码",
-            Self::File => "文件",
-            Self::Symlink => "符号链接",
-            Self::Other => "其他",
-            Self::Missing => "不可用",
+            Self::Folder => "folder",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::ImagePreview | Self::Image => "image",
+            Self::Archive => "archive",
+            Self::Pdf => "pdf",
+            Self::Word => "word",
+            Self::PowerPoint => "powerpoint",
+            Self::Excel => "excel",
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::Document => "document",
+            Self::Presentation => "presentation",
+            Self::Spreadsheet => "spreadsheet",
+            Self::Text => "text",
+            Self::Book => "book",
+            Self::Mail => "mail",
+            Self::Calendar => "calendar",
+            Self::Contact => "contact",
+            Self::Code => "code",
+            Self::File => "file",
+            Self::Symlink => "symlink",
+            Self::Other => "other",
+            Self::Missing => "missing",
         }
     }
 

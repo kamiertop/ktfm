@@ -39,10 +39,14 @@ impl App {
                         .min_w_0()
                         .cursor_pointer()
                         .tooltip(|window, cx| {
-                            Tooltip::new("在编辑器中跳转到此行").build(window, cx)
+                            Tooltip::new(tr!("view.go_to_this_line_in_editor")).build(window, cx)
                         })
                         .hover(move |s| s.bg(hover))
-                        .child(div().text_color(muted).child(format!("第 {number} 行")))
+                        .child(
+                            div()
+                                .text_color(muted)
+                                .child(tr!("view.line", number = number)),
+                        )
                         .child(
                             div().min_w_0().flex_1().truncate().child(
                                 StyledText::new(line.text.clone())

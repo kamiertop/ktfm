@@ -76,7 +76,7 @@ impl App {
         Some(
             Dialog::new(cx)
                 .focus_handle(prompt.focus.clone())
-                .accessibility_label("无法移到回收站")
+                .accessibility_label(tr!("trash.could_not_move_to_trash"))
                 .on_ok(move |_, window, cx| {
                     let _ = skip.update(cx, |this, cx| {
                         this.answer_trash_failure(TrashDecision::Skip, window, cx);
@@ -127,7 +127,9 @@ impl App {
                                                     div()
                                                         .text_lg()
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .child("无法移到回收站"),
+                                                        .child(tr!(
+                                                            "trash.could_not_move_to_trash"
+                                                        )),
                                                 )
                                                 .child(
                                                     div()
@@ -150,9 +152,9 @@ impl App {
                                         .child(
                                             Button::new("trash-failure-details")
                                                 .label(if prompt.details_visible {
-                                                    "隐藏错误详情"
+                                                    tr!("trash.hide_error_details")
                                                 } else {
-                                                    "显示错误详情"
+                                                    tr!("trash.show_error_details")
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if let Some(prompt) =
@@ -180,7 +182,7 @@ impl App {
                                     div()
                                         .text_sm()
                                         .text_color(muted)
-                                        .child("永久删除会立即移除这个项目，且无法撤销。"),
+                                        .child(tr!("trash.this_item_will_be_permanently_deleted")),
                                 ),
                         )
                         .child(
@@ -191,24 +193,32 @@ impl App {
                                 .py_3()
                                 .border_t_1()
                                 .border_color(border)
-                                .child(Button::new("trash-failure-cancel").label("取消").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.answer_trash_failure(
-                                            TrashDecision::Cancel,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                ))
-                                .child(Button::new("trash-failure-skip").label("跳过").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.answer_trash_failure(TrashDecision::Skip, window, cx);
-                                    }),
-                                ))
+                                .child(
+                                    Button::new("trash-failure-cancel")
+                                        .label(tr!("task.cancel"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.answer_trash_failure(
+                                                TrashDecision::Cancel,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("trash-failure-skip")
+                                        .label(tr!("task.skip"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.answer_trash_failure(
+                                                TrashDecision::Skip,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
                                 .child(
                                     Button::new("trash-failure-delete")
                                         .danger()
-                                        .label("删除")
+                                        .label(tr!("trash.delete"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.answer_trash_failure(
                                                 TrashDecision::Delete,
@@ -401,16 +411,19 @@ impl App {
         let confirmation = self.trash_confirmation.as_ref()?;
         let (title, button_label, message) = match &confirmation.job {
             FileJob::EmptyTrash(items) => (
-                "清空回收站",
-                "清空",
-                format!("回收站中的 {} 个项目将被永久删除，无法撤销。", items.len()),
+                tr!("file.empty_trash"),
+                tr!("trash.empty"),
+                tr!(
+                    "trash.permanently_delete_all_items_in_trash",
+                    value = items.len()
+                ),
             ),
             FileJob::DeleteFromTrash(_) | FileJob::DeletePermanently(_) => (
-                "永久删除",
-                "删除",
-                format!(
-                    "以下 {} 个项目将被永久删除，无法撤销。",
-                    confirmation.names.len()
+                tr!("command.permanent_delete"),
+                tr!("trash.delete"),
+                tr!(
+                    "trash.permanently_delete_the_following_items_this",
+                    value = confirmation.names.len()
                 ),
             ),
             _ => return None,
@@ -447,7 +460,7 @@ impl App {
             .gap_3()
             .child(
                 Button::new("cancel-trash")
-                    .label("取消")
+                    .label(tr!("task.cancel"))
                     .outline()
                     .focus_ring(false)
                     .track_focus(&confirmation.cancel_focus)

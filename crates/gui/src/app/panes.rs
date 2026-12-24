@@ -123,9 +123,9 @@ impl BrowserPane {
         let view = &cx.global::<ActivePreferences>().0.view;
         let view_mode = view.view_mode;
         let show_hidden = navigation.show_hidden;
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径或搜索文件"));
-        let filters = ["扩展名 rs,toml", "排除目录 target,.git"].map(|hint| {
-            let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let search = cx.new(|cx| crate::i18n::input("pane.search_hint", window, cx));
+        let filters = ["pane.extensions_hint", "pane.excluded_hint"].map(|hint| {
+            let field = cx.new(|cx| crate::i18n::input(hint, window, cx));
             cx.subscribe(&field, move |app, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     app.with_pane(id, |app| {
@@ -389,11 +389,11 @@ impl App {
         let target_id = target.id;
         let answer = window.prompt(
             PromptLevel::Warning,
-            "关闭窗格和终端？",
-            Some("此窗格中的终端仍在运行，关闭后可能中断其中的任务。"),
+            tr!("pane.close_pane_and_terminal"),
+            Some(tr!("pane.closing_this_pane_may_interrupt_tasks")),
             &[
-                PromptButton::cancel("取消"),
-                PromptButton::new("关闭窗格和终端"),
+                PromptButton::cancel(tr!("task.cancel")),
+                PromptButton::new(tr!("pane.close_pane_and_terminal_dialog")),
             ],
             cx,
         );
