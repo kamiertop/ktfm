@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct GeneralConfig {
     pub check_updates: bool,
+    pub ignored_update_version: Option<String>,
     pub file_manager_service: bool,
     pub activation_policy: ActivationPolicy,
     pub startup_behavior: StartupBehavior,

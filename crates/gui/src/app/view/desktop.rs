@@ -7,13 +7,28 @@ use settings::config::bookmark::Bookmarks;
 use std::{collections::HashSet, path::PathBuf, process::Command};
 use sys::file_manager::{self, Action, Request};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct ReleaseAsset {
+    pub name: String,
+    pub url: String,
+    pub install_command: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct ReleaseInfo {
+    pub version: String,
+    pub notes: String,
+    pub html_url: String,
+    pub asset: Option<ReleaseAsset>,
+}
+
 pub(in crate::app) struct Desktop {
     bookmarks: Entity<Bookmarks>,
     listener: Option<Task<()>>,
     service: Service,
-    update: Option<Result<Option<String>, String>>,
+    update: Option<Result<Option<ReleaseInfo>, String>>,
     pub(in crate::app) checking: bool,
-    available: Option<String>,
+    available: Option<ReleaseInfo>,
 }
 
 pub(super) fn install(bookmarks: Entity<Bookmarks>, normal: bool, cx: &mut Gui) {
@@ -49,7 +64,7 @@ impl Desktop {
             return Some(tr!("updates.checking").into());
         }
         self.update.as_ref().map(|result| match result {
-            Ok(Some(version)) => tr!("updates.new_version_available", version = version),
+            Ok(Some(info)) => tr!("updates.new_version_available", version = info.version),
             Ok(None) => tr!("updates.up_to_date").into(),
             Err(error) => error.clone(),
         })
@@ -163,11 +178,89 @@ fn group(request: Request) -> Vec<(PathBuf, Vec<PathBuf>)> {
     groups
 }
 
-pub(super) fn available_update(cx: &Gui) -> Option<String> {
-    cx.global::<Desktop>().available.clone()
+pub(super) fn available_update(cx: &Gui) -> Option<ReleaseInfo> {
+    let info = cx.global::<Desktop>().available.clone()?;
+    let ignored = cx
+        .global::<ActivePreferences>()
+        .0
+        .general
+        .ignored_update_version
+        .as_deref();
+    (ignored != Some(info.version.as_str())).then_some(info)
 }
+
 pub(super) fn dismiss(cx: &mut Gui) {
     cx.global_mut::<Desktop>().available = None;
+}
+
+/// 将指定版本写入配置为已忽略，后续启动检查不再重复提示该版本。
+pub(in crate::app) fn ignore_update(version: String, cx: &mut Gui) {
+    cx.global_mut::<Desktop>().available = None;
+    let mut config = cx.global::<ActivePreferences>().0.clone();
+    config.general.ignored_update_version = Some(version.clone());
+    cx.set_global(ActivePreferences(config));
+    cx.background_spawn(async move {
+        if let Ok(mut disk) = settings::config::AppConfig::load_from_file() {
+            disk.general.ignored_update_version = Some(version);
+            if let Err(error) = disk.save_to_file() {
+                tracing::warn!(%error, "无法保存忽略的更新版本");
+            }
+        }
+    })
+    .detach();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DistroFamily {
+    Debian,
+    Fedora,
+    Arch,
+}
+
+fn detect_distro() -> Option<DistroFamily> {
+    let content = std::fs::read_to_string("/etc/os-release").ok()?;
+    parse_distro(&content)
+}
+
+fn parse_distro(os_release: &str) -> Option<DistroFamily> {
+    let lower = os_release.to_ascii_lowercase();
+    if lower.contains("arch") || lower.contains("manjaro") || lower.contains("endeavouros") {
+        Some(DistroFamily::Arch)
+    } else if lower.contains("fedora") || lower.contains("rhel") || lower.contains("centos") {
+        Some(DistroFamily::Fedora)
+    } else if lower.contains("debian") || lower.contains("ubuntu") || lower.contains("linuxmint") {
+        Some(DistroFamily::Debian)
+    } else {
+        None
+    }
+}
+
+fn match_asset(
+    assets: Option<&[serde_json::Value]>,
+    arch: &str,
+    distro: Option<DistroFamily>,
+) -> Option<ReleaseAsset> {
+    let (suffix, cmd_prefix) = match (distro?, arch) {
+        (DistroFamily::Debian, "x86_64") => ("_amd64.deb", "sudo apt install ./"),
+        (DistroFamily::Debian, "aarch64") => ("_arm64.deb", "sudo apt install ./"),
+        (DistroFamily::Fedora, "x86_64") => (".x86_64.rpm", "sudo dnf install ./"),
+        (DistroFamily::Fedora, "aarch64") => (".aarch64.rpm", "sudo dnf install ./"),
+        (DistroFamily::Arch, "x86_64") => ("-x86_64.pkg.tar.zst", "sudo pacman -U ./"),
+        (DistroFamily::Arch, "aarch64") => ("-aarch64.pkg.tar.zst", "sudo pacman -U ./"),
+        _ => return None,
+    };
+    let item = assets?.iter().find(|entry| {
+        entry["name"]
+            .as_str()
+            .is_some_and(|name| name.ends_with(suffix))
+    })?;
+    let name = item["name"].as_str()?.to_owned();
+    let url = item["browser_download_url"].as_str()?.to_owned();
+    Some(ReleaseAsset {
+        install_command: format!("{cmd_prefix}{name}"),
+        name,
+        url,
+    })
 }
 
 fn newer(tag: &str) -> Result<Option<String>, String> {
@@ -180,7 +273,7 @@ fn newer(tag: &str) -> Result<Option<String>, String> {
     )
 }
 
-fn latest() -> Result<Option<String>, String> {
+fn latest() -> Result<Option<ReleaseInfo>, String> {
     let output = Command::new("curl")
         .args([
             "-q",
@@ -203,7 +296,7 @@ fn latest() -> Result<Option<String>, String> {
     parse_release(&output.stdout)
 }
 
-fn parse_release(response: &[u8]) -> Result<Option<String>, String> {
+fn parse_release(response: &[u8]) -> Result<Option<ReleaseInfo>, String> {
     let (body, status) = str::from_utf8(response)
         .map_err(|err| err.to_string())?
         .rsplit_once('\n')
@@ -215,11 +308,34 @@ fn parse_release(response: &[u8]) -> Result<Option<String>, String> {
         _ => return Err(tr!("updates.could_not_fetch_github_releases_try").into()),
     }
     let release: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    newer(
+    let Some(version) = newer(
         release["tag_name"]
             .as_str()
             .ok_or(tr!("updates.version_number_not_found"))?,
-    )
+    )?
+    else {
+        return Ok(None);
+    };
+    let notes = release["body"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let html_url = release["html_url"]
+        .as_str()
+        .unwrap_or("https://github.com/kamiertop/ktfm/releases/latest")
+        .to_owned();
+    let asset = match_asset(
+        release["assets"].as_array().map(Vec::as_slice),
+        std::env::consts::ARCH,
+        detect_distro(),
+    );
+    Ok(Some(ReleaseInfo {
+        version,
+        notes,
+        html_url,
+        asset,
+    }))
 }
 
 pub(in crate::app) fn check_updates(cx: &mut Gui) {
@@ -235,8 +351,8 @@ pub(in crate::app) fn check_updates(cx: &mut Gui) {
         cx.update(|cx| {
             let desktop = cx.global_mut::<Desktop>();
             desktop.checking = false;
-            if let Ok(version) = &result {
-                desktop.available.clone_from(version);
+            if let Ok(info) = &result {
+                desktop.available.clone_from(info);
             }
             desktop.update = Some(result);
         });
@@ -254,10 +370,32 @@ mod tests {
         assert!(parse_release(b"{}\n429").is_err());
         assert!(parse_release(b"{}\n200").is_err());
         assert_eq!(
-            parse_release(b"{\"tag_name\":\"v999.0.0\"}\n200")
+            parse_release(b"{\"tag_name\":\"v999.0.0\",\"body\":\"Hello\"}\n200")
                 .unwrap()
-                .as_deref(),
-            Some("999.0.0")
+                .map(|info| (info.version, info.notes)),
+            Some(("999.0.0".into(), "Hello".into()))
+        );
+    }
+
+    #[test]
+    fn parses_release_notes_and_matches_platform_asset() {
+        let distro = parse_distro("ID=fedora\nVERSION_ID=43\n");
+        assert_eq!(distro, Some(DistroFamily::Fedora));
+        let assets = vec![
+            serde_json::json!({
+                "name": "ktfm_9.9.9-1_amd64.deb",
+                "browser_download_url": "https://example.com/deb"
+            }),
+            serde_json::json!({
+                "name": "ktfm-9.9.9-1.x86_64.rpm",
+                "browser_download_url": "https://example.com/rpm"
+            }),
+        ];
+        let matched = match_asset(Some(&assets), "x86_64", distro).unwrap();
+        assert_eq!(matched.name, "ktfm-9.9.9-1.x86_64.rpm");
+        assert_eq!(
+            matched.install_command,
+            "sudo dnf install ./ktfm-9.9.9-1.x86_64.rpm"
         );
     }
 

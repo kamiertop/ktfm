@@ -150,6 +150,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         ),
         KeyBinding::new("escape", CancelWorkspace, Some("WorkspaceDialog")),
         KeyBinding::new("escape", CancelWorkspace, Some("ArchivePreviewDialog")),
+        KeyBinding::new("escape", CancelWorkspace, Some("UpdateDialog")),
         KeyBinding::new("escape", CancelFileName, Some("FileNameEditor")),
         KeyBinding::new("escape", CancelSearch, Some("SearchField > Input")),
         KeyBinding::new(

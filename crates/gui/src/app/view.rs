@@ -78,6 +78,7 @@ pub struct App {
     pub(super) preview: QuickPreview,
     pub(super) archive_preview: Option<super::archive_preview::ArchivePreview>,
     pub(super) terminal_close: Option<super::terminal_close_dialog::TerminalCloseConfirmation>,
+    pub(super) update_dialog: Option<super::update_dialog::UpdateDialog>,
     pub(super) bookmarks: Entity<Bookmarks>,
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
@@ -349,6 +350,7 @@ impl App {
             preview: QuickPreview::default(),
             archive_preview: None,
             terminal_close: None,
+            update_dialog: None,
             tabs,
             active_tab,
             thumbnails: Thumbnails::new(
@@ -691,7 +693,7 @@ impl Render for App {
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
             .child(self.title_bar(window, cx))
-            .children(update_notice(cx))
+            .children(update_notice(self, cx))
             .child(
                 div()
                     .flex_1()
@@ -718,6 +720,7 @@ impl Render for App {
             .children(self.copy_conflict_dialog(cx))
             .children(self.archive_preview_dialog(cx))
             .children(self.terminal_close_dialog(window, cx))
+            .children(self.update_dialog_view(cx))
     }
 }
 
@@ -728,11 +731,17 @@ fn launch_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn update_notice(cx: &mut Context<App>) -> Option<impl IntoElement> {
+fn update_notice(_app: &App, cx: &mut Context<App>) -> Option<impl IntoElement> {
     #[cfg(target_os = "linux")]
-    let version = desktop::available_update(cx)?;
+    let info = desktop::available_update(cx)?;
     #[cfg(not(target_os = "linux"))]
-    let version = None::<String>?;
+    let info = None::<()>;
+    #[cfg(not(target_os = "linux"))]
+    let _ = info?;
+    #[cfg(target_os = "linux")]
+    let version = info.version.clone();
+    #[cfg(target_os = "linux")]
+    let click_info = info.clone();
     Some(
         gpui_kit::component::h_flex()
             .justify_between()
@@ -747,9 +756,10 @@ fn update_notice(cx: &mut Context<App>) -> Option<impl IntoElement> {
                         "workspace.version_available_view_release_notes",
                         version = version
                     ))
-                    .on_click(|_, _, cx| {
-                        cx.open_url("https://github.com/kamiertop/ktfm/releases/latest")
-                    }),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        #[cfg(target_os = "linux")]
+                        this.open_update_dialog(click_info.clone(), window, cx);
+                    })),
             )
             .child(
                 div()

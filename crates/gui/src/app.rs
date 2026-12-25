@@ -32,6 +32,7 @@ mod terminal_close_dialog;
 mod thumbnails;
 mod title_bar;
 mod trash;
+mod update_dialog;
 mod video_properties;
 mod view;
 mod volumes;
