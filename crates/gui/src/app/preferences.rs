@@ -1,20 +1,18 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable as _, Selectable as _};
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Decorations, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, Global, KeyDownEvent, Pixels, Result, Role, Task, TitlebarOptions, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, img,
-    px, rgb, size,
+    AnyWindowHandle, AppContext, Entity, FocusHandle, Global, Pixels, Result, Role, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, div, img, px, rgb, size,
 };
 use settings::config::action::{
     BlankDoubleClickAction, FolderMiddleClickAction, TabMiddleClickAction,
@@ -28,14 +26,13 @@ use settings::config::terminal::TerminalConfig;
 use settings::config::view::{FileDateFormat, ViewMode};
 use settings::config::{AppConfig, ViewConfig};
 
+use super::App;
 use super::context_menus::MenuScope;
 use super::embed_terminal::parse_background;
 use super::io_queue::IoQueue;
 use super::keymap::{SHORTCUTS, bind_all, unbind_all, validate};
-use super::{App, window_resize};
 use crate::assets::APP_ICON;
-use crate::components::{popup_surface, preferences_title_bar};
-use crate::style::{APP_ID, WINDOW_RADIUS, apply_fonts, apply_theme, preferences_palette};
+use crate::style::{APP_ID, apply_fonts, apply_theme, preferences_palette};
 
 #[cfg(target_os = "linux")]
 use super::view::desktop::{self, Desktop};
@@ -44,6 +41,8 @@ mod appearance;
 mod cache;
 mod context_menu;
 mod general;
+mod render;
+use render::{preference_choice, preference_row, preference_segments};
 mod scripts;
 mod shortcuts;
 mod startup;
@@ -1056,327 +1055,5 @@ impl Preferences {
     }
 }
 
-impl Render for Preferences {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_rem_size(cx.theme().font_size);
-        let square = window.is_maximized()
-            || window.is_fullscreen()
-            || matches!(window.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled());
-        let radius = if square { px(0.) } else { WINDOW_RADIUS };
-        let theme = cx.theme();
-        let palette = preferences_palette(theme.mode);
-        let font_family = theme.font_family.clone();
-        let (foreground, danger) = (theme.foreground, theme.danger);
-        let notice = self
-            .error
-            .as_ref()
-            .map(|error| (tr!("preferences.preferences_notice"), error))
-            .or_else(|| {
-                self.save_error
-                    .as_ref()
-                    .map(|error| (tr!("preferences.could_not_save_preferences"), error))
-            })
-            .map(|(title, error)| (title, error.clone()));
-        let (title, _) = self.page.appearance();
-        let content = match self.page {
-            Page::General => self.general_page(cx).into_any_element(),
-            Page::Appearance => self.appearance_page(cx).into_any_element(),
-            Page::View => self.view_page(cx).into_any_element(),
-            Page::Behavior => self.behavior_page(cx).into_any_element(),
-            Page::Terminal => self.terminal_page(cx).into_any_element(),
-            Page::Shortcuts => self.shortcuts_page(cx).into_any_element(),
-            Page::Scripts => self.scripts_page(cx).into_any_element(),
-            Page::ContextMenus => self.context_menu_page(cx).into_any_element(),
-            #[cfg(target_os = "linux")]
-            Page::Cache => self.cache_page(cx).into_any_element(),
-            Page::About => self.about_page(cx).into_any_element(),
-        };
-
-        let panel = v_flex()
-            .id((ElementId::from("preferences-content"), title))
-            .flex_1()
-            .min_h_0()
-            .px_6()
-            .py_5()
-            .child(content);
-        let panel = if self.page == Page::ContextMenus {
-            panel.into_any_element()
-        } else {
-            panel.overflow_y_scrollbar().into_any_element()
-        };
-
-        v_flex()
-            .id("preferences-window")
-            .font_family(font_family)
-            .relative()
-            .size_full()
-            .rounded(radius)
-            .bg(palette.background)
-            .text_color(foreground)
-            .when(!square, |frame| {
-                frame.border_1().border_color(palette.border)
-            })
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::handle_shortcut_key))
-            .capture_any_mouse_down(cx.listener(Self::handle_shortcut_mouse))
-            // 录制与按键查找时刷新按住的修饰键，用于录制槽的实时预览。
-            .on_modifiers_changed(cx.listener(Self::update_held_modifiers))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                // Esc 退出当前交互，不关闭设置窗口。
-                if this.recording.is_some() || this.search_capture || this.saving {
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.page == Page::Scripts && this.script_editor.take().is_some() {
-                    this.error = None;
-                    window.focus(&this.focus, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                // 搜索框聚焦时 Esc 只清空搜索词，不关闭窗口。
-                if this
-                    .shortcut_search
-                    .read(cx)
-                    .focus_handle(cx)
-                    .contains_focused(window, cx)
-                {
-                    if !this.shortcut_search.read(cx).value().trim().is_empty() {
-                        this.shortcut_search
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                // 焦点离开搜索框后，Esc 仍可清空搜索词。
-                if !this.shortcut_search.read(cx).value().trim().is_empty() {
-                    this.shortcut_search
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.dismiss_notice() {
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }))
-            .child(
-                div()
-                    .id("shortcut-recorder-focus")
-                    .absolute()
-                    .track_focus(&self.shortcut_focus),
-            )
-            .child(preferences_title_bar(
-                radius,
-                PREFERENCES_SIDEBAR_WIDTH,
-                window,
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(self.sidebar(radius, cx))
-                    .child(v_flex().flex_1().min_w_0().min_h_0().child(panel)),
-            )
-            .when_some(notice, |frame, (title, message)| {
-                frame.child(
-                    popup_surface("preferences-error", cx)
-                        .absolute()
-                        .bottom_4()
-                        .right_4()
-                        .w(px(336.))
-                        .flex()
-                        .items_start()
-                        .gap_3()
-                        .px_4()
-                        .py_3()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(danger)
-                                        .child(title),
-                                )
-                                .child(div().text_sm().whitespace_normal().child(message)),
-                        )
-                        .child(
-                            Button::new("dismiss-preferences-error")
-                                .ghost()
-                                .small()
-                                .label(tr!("common.close"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dismiss_notice();
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
-            .when(
-                !square
-                    && window.is_resizable()
-                    && matches!(window.window_decorations(), Decorations::Client { .. }),
-                |frame| frame.children(window_resize::handles()),
-            )
-    }
-}
-
-fn preference_segments(
-    cx: &gpui_kit::App,
-    choices: impl IntoIterator<Item = Button>,
-) -> impl IntoElement {
-    let (track, border) = if cx.theme().mode.is_dark() {
-        (0x232b2e, 0x47565b)
-    } else {
-        (0xe9eff0, 0xcbd8da)
-    };
-    crate::components::button_group(rgb(border))
-        .bg(rgb(track))
-        .children(choices)
-}
-
-fn preference_choice(
-    id: &'static str,
-    label: &'static str,
-    selected: bool,
-    cx: &gpui_kit::App,
-) -> Button {
-    let (background, foreground, muted) = if cx.theme().mode.is_dark() {
-        (0x465457, 0xffffff, 0xc5d0d2)
-    } else {
-        (0xffffff, 0x172426, 0x46585b)
-    };
-    Button::new(id)
-        .ghost()
-        .label(label)
-        .small()
-        .h_7()
-        .px_3()
-        .rounded(px(0.))
-        .text_color(rgb(if selected { foreground } else { muted }))
-        .font_weight(if selected {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .when(selected, |button| button.bg(rgb(background)))
-        .selected(selected)
-        .toggled(selected)
-}
-
-fn preference_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
-    h_flex()
-        .min_h_10()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(div().text_sm().child(label))
-        .child(control)
-}
-
 #[cfg(test)]
-mod tests {
-    use settings::config::general::StartupBehavior;
-
-    use super::{AppConfig, BlankDoubleClickAction, PreferenceValues, ThemePreference, ViewMode};
-
-    #[test]
-    fn general_settings_are_opt_in_and_merge_independently() {
-        let mut config = AppConfig::default();
-        let baseline = PreferenceValues::from(&config);
-        assert!(!baseline.general.check_updates && !baseline.general.file_manager_service);
-        let mut draft = baseline.clone();
-        draft.general.file_manager_service = true;
-        config.general.check_updates = true;
-        draft.merge_into(baseline, &mut config);
-        assert!(config.general.check_updates && config.general.file_manager_service);
-    }
-
-    #[test]
-    fn preference_draft_does_not_overwrite_unedited_fields() {
-        let mut baseline = PreferenceValues::from(&AppConfig::default());
-        baseline.blank_double_click = BlankDoubleClickAction::GoUp;
-        let mut draft = baseline.clone();
-        draft.view.recent.enabled = true;
-        let mut latest = AppConfig::default();
-        latest.general.theme = ThemePreference::Dark;
-        latest.general.startup_behavior = StartupBehavior::OpenSpecifiedDir("/tmp".into());
-        latest.shortcuts.new_tab = vec!["ctrl-shift-t".into(), "f11".into()];
-        latest.view.view_mode = ViewMode::Grid;
-        latest.actions.blank_double_click = BlankDoubleClickAction::Refresh;
-        latest.operations.duplicate_on_same_directory_paste = false;
-
-        draft.merge_into(baseline, &mut latest);
-
-        assert_eq!(latest.shortcuts.new_tab.as_slice(), ["ctrl-shift-t", "f11"]);
-        assert_eq!(latest.general.theme, ThemePreference::Dark);
-        assert_eq!(
-            latest.general.startup_behavior,
-            StartupBehavior::OpenSpecifiedDir("/tmp".into())
-        );
-        assert_eq!(latest.view.view_mode, ViewMode::Grid);
-        assert!(latest.view.recent.enabled);
-        assert!(!latest.operations.duplicate_on_same_directory_paste);
-        assert_eq!(
-            latest.actions.blank_double_click,
-            BlankDoubleClickAction::Refresh
-        );
-    }
-
-    #[test]
-    fn script_settings_preserve_external_changes_when_untouched() {
-        let mut config = AppConfig::default();
-        let baseline = PreferenceValues::from(&config);
-        config.custom_actions.push(super::CustomAction {
-            name: "编辑".into(),
-            command: "code".into(),
-            ..super::CustomAction::default()
-        });
-        baseline.clone().merge_into(baseline, &mut config);
-        assert_eq!(config.custom_actions.len(), 1);
-        let baseline = PreferenceValues::from(&config);
-        let mut draft = baseline.clone();
-        draft.custom_actions[0].enabled = false;
-        draft.merge_into(baseline, &mut config);
-        assert!(!config.custom_actions[0].enabled);
-    }
-
-    #[test]
-    fn language_changes_merge_independently() {
-        use settings::config::general::LanguagePreference;
-        let mut config = AppConfig::default();
-        let baseline = PreferenceValues::from(&config);
-        config.general.language = LanguagePreference::English;
-        baseline.clone().merge_into(baseline.clone(), &mut config);
-        assert_eq!(config.general.language, LanguagePreference::English);
-        let mut draft = baseline.clone();
-        draft.general.language = LanguagePreference::ChineseSimplified;
-        draft.merge_into(baseline, &mut config);
-        assert_eq!(
-            config.general.language,
-            LanguagePreference::ChineseSimplified
-        );
-    }
-
-    #[test]
-    fn preference_draft_saves_a_changed_theme() {
-        let mut config = AppConfig::default();
-        let baseline = PreferenceValues::from(&config);
-        let mut draft = baseline.clone();
-        draft.general.theme = ThemePreference::Light;
-        config.general.theme = ThemePreference::Dark;
-
-        draft.merge_into(baseline, &mut config);
-
-        assert_eq!(config.general.theme, ThemePreference::Light);
-    }
-}
+mod tests;
