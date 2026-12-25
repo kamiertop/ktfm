@@ -3,7 +3,10 @@ mod tools;
 use super::{
     App,
     file_area::task::task_label,
-    keymap::{CancelWorkspace, NextCommand, PreviousCommand, SHORTCUTS, ShortcutScope},
+    keymap::{
+        CancelWorkspace, NextCommand, Palette as PaletteAction, PreviousCommand, SHORTCUTS,
+        ShortcutScope,
+    },
     preferences::ActivePreferences,
 };
 use crate::components::popup_surface;
@@ -140,6 +143,10 @@ impl App {
         self.history.truncate(50);
     }
     pub(super) fn commands(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(w, cx);
+            return;
+        }
         if !self.focus.is_focused(w) {
             cx.propagate();
             return;
@@ -557,12 +564,15 @@ impl App {
             .max_w(relative(0.9))
             .p_3()
             .key_context("CommandPalette")
+            .on_click(|_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|a, _: &PreviousCommand, _, cx| a.move_command(false, cx)))
             .on_action(cx.listener(|a, _: &NextCommand, _, cx| a.move_command(true, cx)))
             .on_action(cx.listener(|a, _: &CancelWorkspace, w, cx| a.close_palette(w, cx)))
+            .on_action(cx.listener(|a, _: &PaletteAction, w, cx| a.close_palette(w, cx)))
             .child(v_flex().gap_2().child(Input::new(&p.input)).child(content));
         Some(
             div()
+                .id("palette-backdrop")
                 .absolute()
                 .inset_0()
                 .occlude()
@@ -570,6 +580,7 @@ impl App {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x00000040))
+                .on_click(cx.listener(|a, _, w, cx| a.close_palette(w, cx)))
                 .child(panel),
         )
     }

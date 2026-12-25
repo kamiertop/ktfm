@@ -242,11 +242,23 @@ impl App {
             );
         }
 
-        if app.extraction_source().is_some() {
-            entries = entries.item(
-                MenuItem::Extract,
-                item(tr!("file.extract"), FileAction::Extract, false),
-            );
+        if let Some(archive_path) = app.extraction_source() {
+            let archive_path = archive_path.to_path_buf();
+            entries = entries
+                .item(
+                    MenuItem::Extract,
+                    item(tr!("file.extract"), FileAction::Extract, false),
+                )
+                .item(
+                    MenuItem::PreviewArchive,
+                    app_menu_item(
+                        owner,
+                        tr!("archive_preview.title"),
+                        move |this, window, cx| {
+                            this.open_archive_preview(archive_path.clone(), window, cx);
+                        },
+                    ),
+                );
         }
 
         let bookmark_kind = match kind {

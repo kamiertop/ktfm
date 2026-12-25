@@ -116,8 +116,11 @@ impl Render for Preferences {
                 }
                 if this.dismiss_notice() {
                     cx.notify();
+                    cx.stop_propagation();
+                    return;
                 }
                 cx.stop_propagation();
+                window.remove_window();
             }))
             .child(
                 div()

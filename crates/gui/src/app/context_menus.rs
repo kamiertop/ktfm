@@ -41,6 +41,7 @@ menu_items! {
     Rename => ("rename", tr!("file.rename"), PenLine),
     Compress => ("compress_zip", tr!("file.compress"), Archive),
     Extract => ("extract", tr!("file.extract"), FolderOutput),
+    PreviewArchive => ("preview_archive", tr!("archive_preview.title"), Eye),
     Bookmark => ("bookmark", tr!("file.toggle_sidebar_bookmark"), Bookmark),
     Scripts => ("scripts", tr!("file.custom_scripts"), SquareTerminal),
     Tags => ("tags", tr!("file.tags"), Tags),
@@ -123,14 +124,22 @@ impl MenuScope {
         use MenuItem::{
             Bookmark, Compress, Copy, CopyPath, CopyTo, Cut, Delete, DeleteTag, Duplicate, EditTag,
             EmptyTrash, Extract, InvertSelection, MoveTo, NewDocument, NewFolder, NewSplit, NewTab,
-            NewWindow, Open, OpenWith, Paste, Properties, RemoveBookmark, Rename, Restore, Scripts,
-            SelectAll, SelectPattern, Tags, Terminal, Trash, Undo, Unmount,
+            NewWindow, Open, OpenWith, Paste, PreviewArchive, Properties, RemoveBookmark, Rename,
+            Restore, Scripts, SelectAll, SelectPattern, Tags, Terminal, Trash, Undo, Unmount,
         };
         match self {
             Self::File => &[
                 &[Open, OpenWith],
                 &[Cut, Copy, CopyPath, Duplicate, Paste],
-                &[Rename, Compress, Extract, Bookmark, Tags, Scripts],
+                &[
+                    Rename,
+                    Compress,
+                    Extract,
+                    PreviewArchive,
+                    Bookmark,
+                    Tags,
+                    Scripts,
+                ],
                 &[Trash],
                 &[Properties],
             ],
