@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+## v0.3.1
+
+### Added
+
+- Automatically open the update dialog when a new non-ignored release is found, replacing the top banner.
+- Support in-app Linux self-update: download the matching package over HTTPS, verify its SHA-256 against `SHA256SUMS`, install via `pkexec` (`apt`/`dnf`/`pacman`), and restart ktfm when finished, while keeping manual command fallback on failure.
+
 ## v0.3.0
 
 ### Added
