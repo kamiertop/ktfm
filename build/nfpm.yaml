@@ -8,7 +8,7 @@ priority: optional
 maintainer: kamiertop <kamiertop@users.noreply.github.com>
 homepage: https://github.com/kamiertop/ktfm
 description: Graphical file manager with tabs, split panes and an integrated terminal
-license: LicenseRef-Unknown
+license: MIT
 contents:
   - src: ktfm
     dst: /usr/bin/ktfm
