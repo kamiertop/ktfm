@@ -729,6 +729,7 @@
     "checksum_failed": "Could not verify package checksum: %{error}",
     "checksum_mismatch": "Package checksum mismatch. Update aborted for safety.",
     "checksum_missing": "Expected checksum was not found in SHA256SUMS.",
+    "clear_ignored_version": "Stop ignoring",
     "copied": "Copied",
     "copy_command": "Copy",
     "could_not_fetch_github_releases_check": "Could not fetch GitHub releases. Check your connection or try again later.",
@@ -740,6 +741,7 @@
     "downloading": "Downloading…",
     "github_rate_limit_reached_try_again": "GitHub rate limit reached. Try again later.",
     "ignore_version": "Skip this version",
+    "ignored_version_label": "Skipped version v%{version}",
     "install_command_hint": "Or install manually with this command:",
     "install_failed": "Installation failed: %{error}",
     "install_now": "Update now",
@@ -817,8 +819,11 @@
   "archive_preview": {
     "column_name": "Name",
     "column_size": "Size",
+    "extract_here": "Extract here",
     "failed": "Unable to read archive: %{error}",
+    "filter_placeholder": "Filter archive entries…",
     "loading": "Reading archive contents…",
+    "no_matches": "No matching entries",
     "summary": "%{count} items · %{size} uncompressed",
     "title": "Preview Archive Contents",
     "truncated": "Showing first 500 items."

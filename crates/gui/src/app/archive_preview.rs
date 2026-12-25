@@ -1,13 +1,15 @@
-//! 极简压缩包免解压预览弹窗，仅在选中归档文件时只读列出内部条目。
+//! 极简压缩包免解压预览弹窗，支持关键词过滤与一键解压到当前目录。
 
 use std::path::PathBuf;
 
 use archive::ArchiveListing;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, FocusHandle, Window, div, px, relative, rgba};
+use gpui_kit::{Context, Entity, FocusHandle, Subscription, Window, div, px, relative, rgba};
 
 use super::App;
 use super::keymap::CancelWorkspace;
@@ -24,6 +26,8 @@ pub(super) struct ArchivePreview {
     path: PathBuf,
     revision: u64,
     focus: FocusHandle,
+    filter: Entity<InputState>,
+    _filter_sub: Subscription,
     state: ArchivePreviewState,
 }
 
@@ -55,11 +59,23 @@ impl App {
             .as_ref()
             .map_or(1, |preview| preview.revision.wrapping_add(1));
         let focus = cx.focus_handle();
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr!("archive_preview.filter_placeholder"))
+                .clean_on_escape()
+        });
+        let filter_sub = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         window.focus(&focus, cx);
         self.archive_preview = Some(ArchivePreview {
             path: path.clone(),
             revision,
             focus,
+            filter,
+            _filter_sub: filter_sub,
             state: ArchivePreviewState::Loading,
         });
         cx.notify();
@@ -103,6 +119,7 @@ impl App {
             || tr!("archive_preview.title").to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
+        let query = preview.filter.read(cx).value().trim().to_lowercase();
         let subtitle = match &preview.state {
             ArchivePreviewState::Ready(listing) => {
                 let count = if listing.truncated {
@@ -119,6 +136,9 @@ impl App {
             }
             _ => None,
         };
+        let can_extract =
+            matches!(preview.state, ArchivePreviewState::Ready(_)) && !self.in_trash();
+        let extract_path = preview.path.clone();
 
         let body = match &preview.state {
             ArchivePreviewState::Loading => div()
@@ -140,79 +160,124 @@ impl App {
                 .text_color(muted)
                 .child(tr!("archive_preview.failed", error = error))
                 .into_any_element(),
-            ArchivePreviewState::Ready(listing) => v_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .px_4()
-                        .py_2()
-                        .bg(sidebar_bg)
-                        .border_b_1()
-                        .border_color(border)
-                        .text_xs()
-                        .text_color(muted)
-                        .justify_between()
-                        .child(tr!("archive_preview.column_name"))
-                        .child(tr!("archive_preview.column_size")),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .px_4()
-                        .py_2()
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .children(listing.entries.iter().map(|entry| {
-                                    let icon = if entry.is_dir {
-                                        IconName::Folder
-                                    } else {
-                                        IconName::File
-                                    };
-                                    let name = entry.path.to_string_lossy().into_owned();
-                                    h_flex()
-                                        .w_full()
-                                        .py_1()
-                                        .gap_2()
-                                        .items_center()
-                                        .justify_between()
-                                        .border_b_1()
-                                        .border_color(border.opacity(0.4))
-                                        .text_xs()
-                                        .child(
-                                            h_flex()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(
-                                                    Icon::new(icon).size(px(14.)).text_color(muted),
-                                                )
-                                                .child(div().truncate().text_color(fg).child(name)),
-                                        )
-                                        .when_some(entry.size, |row, size| {
-                                            row.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_color(muted)
-                                                    .child(format_bytes(size)),
-                                            )
-                                        })
-                                }))
-                                .when(listing.truncated, |col| {
-                                    col.child(
-                                        div()
-                                            .pt_3()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(tr!("archive_preview.truncated")),
+            ArchivePreviewState::Ready(listing) => {
+                let entries: Vec<_> = listing
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        query.is_empty()
+                            || entry.path.to_string_lossy().to_lowercase().contains(&query)
+                    })
+                    .collect();
+                v_flex()
+                    .size_full()
+                    .child(
+                        h_flex()
+                            .px_4()
+                            .py_2()
+                            .gap_3()
+                            .items_center()
+                            .bg(sidebar_bg)
+                            .border_b_1()
+                            .border_color(border)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(IconName::Search).size(px(14.)).text_color(muted),
                                     )
-                                }),
-                        ),
-                )
-                .into_any_element(),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&preview.filter).small()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(tr!("archive_preview.column_size")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .px_4()
+                            .py_2()
+                            .child(if entries.is_empty() {
+                                div()
+                                    .w_full()
+                                    .py_6()
+                                    .flex()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(tr!("archive_preview.no_matches"))
+                                    .into_any_element()
+                            } else {
+                                v_flex()
+                                    .w_full()
+                                    .children(entries.into_iter().map(|entry| {
+                                        let icon = if entry.is_dir {
+                                            IconName::Folder
+                                        } else {
+                                            IconName::File
+                                        };
+                                        let name = entry.path.to_string_lossy().into_owned();
+                                        h_flex()
+                                            .w_full()
+                                            .py_1()
+                                            .gap_2()
+                                            .items_center()
+                                            .justify_between()
+                                            .border_b_1()
+                                            .border_color(border.opacity(0.4))
+                                            .text_xs()
+                                            .child(
+                                                h_flex()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .child(
+                                                        Icon::new(icon)
+                                                            .size(px(14.))
+                                                            .text_color(muted),
+                                                    )
+                                                    .child(
+                                                        div().truncate().text_color(fg).child(name),
+                                                    ),
+                                            )
+                                            .when_some(entry.size, |row, size| {
+                                                row.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(muted)
+                                                        .child(format_bytes(size)),
+                                                )
+                                            })
+                                    }))
+                                    .when(listing.truncated, |col| {
+                                        col.child(
+                                            div()
+                                                .pt_3()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(tr!("archive_preview.truncated")),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }),
+                    )
+                    .into_any_element()
+            }
         };
 
         Some(
@@ -294,7 +359,39 @@ impl App {
                                         })),
                                 ),
                         )
-                        .child(div().flex_1().min_h_0().w_full().child(body)),
+                        .child(div().flex_1().min_h_0().w_full().child(body))
+                        .when(can_extract, |modal| {
+                            modal.child(
+                                h_flex()
+                                    .px_4()
+                                    .py_2p5()
+                                    .flex_shrink_0()
+                                    .justify_end()
+                                    .gap_2()
+                                    .border_t_1()
+                                    .border_color(border)
+                                    .bg(sidebar_bg)
+                                    .child(
+                                        Button::new("extract-from-preview")
+                                            .primary()
+                                            .small()
+                                            .label(tr!("archive_preview.extract_here"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let source = extract_path.clone();
+                                                this.close_archive_preview(window, cx);
+                                                this.run_file_job(
+                                                    daemon::job::FileJob::ExtractArchive {
+                                                        source,
+                                                        options: archive::ExtractOptions::default(),
+                                                        password: None,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            )
+                        }),
                 ),
         )
     }

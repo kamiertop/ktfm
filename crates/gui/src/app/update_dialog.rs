@@ -10,8 +10,60 @@ use gpui_kit::{ClipboardItem, Context, FocusHandle, FontWeight, Window, div, px,
 use super::App;
 use super::keymap::CancelWorkspace;
 #[cfg(target_os = "linux")]
-use super::view::desktop::{self, ReleaseInfo, TempUpdateDir};
+use super::view::updates::{self, ReleaseInfo, TempUpdateDir};
 use crate::components::popup_surface;
+
+/// 将 Release notes 按标题、无序列表和普通段落做轻量排版，避免原始 Markdown 标记直接暴露。
+#[cfg(target_os = "linux")]
+fn render_release_notes(
+    notes: &str,
+    fg: gpui_kit::Hsla,
+    muted: gpui_kit::Hsla,
+) -> impl IntoElement {
+    let mut rows = Vec::new();
+    for raw in notes.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(heading) = line
+            .strip_prefix("### ")
+            .or_else(|| line.strip_prefix("## "))
+            .or_else(|| line.strip_prefix("# "))
+        {
+            rows.push(
+                div()
+                    .pt(if rows.is_empty() { px(0.) } else { px(6.) })
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child(heading.replace('`', ""))
+                    .into_any_element(),
+            );
+        } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            rows.push(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .pl_1()
+                    .text_sm()
+                    .text_color(fg)
+                    .child(div().flex_shrink_0().text_color(muted).child("•"))
+                    .child(div().min_w_0().flex_1().child(item.replace('`', "")))
+                    .into_any_element(),
+            );
+        } else {
+            rows.push(
+                div()
+                    .text_sm()
+                    .text_color(fg)
+                    .child(line.replace('`', ""))
+                    .into_any_element(),
+            );
+        }
+    }
+    v_flex().gap_1p5().children(rows)
+}
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +116,7 @@ impl App {
         }
         self.update_dialog = None;
         #[cfg(target_os = "linux")]
-        desktop::dismiss(cx);
+        updates::dismiss(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -106,7 +158,7 @@ impl App {
             let dl_pkg_path = pkg_path.clone();
             let download = cx
                 .background_spawn(async move {
-                    desktop::download_file(&pkg_url, &dl_pkg_path, "104857600", "180")
+                    updates::download_file(&pkg_url, &dl_pkg_path, "104857600", "180")
                 })
                 .await;
             if let Err(error) = download {
@@ -132,8 +184,8 @@ impl App {
                 let name = asset.name.clone();
                 let verified = cx
                     .background_spawn(async move {
-                        desktop::download_file(&checksums_url, &dl_sums_path, "65536", "30")?;
-                        desktop::verify_sha256(&sums_pkg_path, &dl_sums_path, &name)
+                        updates::download_file(&checksums_url, &dl_sums_path, "65536", "30")?;
+                        updates::verify_sha256(&sums_pkg_path, &dl_sums_path, &name)
                     })
                     .await;
                 if let Err(error) = verified {
@@ -156,7 +208,7 @@ impl App {
             let distro = asset.distro;
             let install = cx
                 .background_spawn(async move {
-                    let result = desktop::install_package(distro, &pkg_path);
+                    let result = updates::install_package(distro, &pkg_path);
                     drop(temp);
                     result
                 })
@@ -195,7 +247,7 @@ impl App {
             let surface = cx.theme().sidebar;
             let danger = cx.theme().danger;
             let accent = cx.theme().accent;
-            let current = env!("CARGO_PKG_VERSION");
+            let current = updates::current_version();
             let download_url = info
                 .asset
                 .as_ref()
@@ -204,14 +256,27 @@ impl App {
             let version_to_ignore = info.version.clone();
             let status_message = match state {
                 UpdateState::Idle => None,
-                UpdateState::Downloading => Some((tr!("updates.downloading").to_owned(), muted)),
-                UpdateState::Verifying => Some((tr!("updates.verifying").to_owned(), muted)),
-                UpdateState::Installing => Some((tr!("updates.installing").to_owned(), muted)),
+                UpdateState::Downloading => Some((
+                    IconName::Download,
+                    tr!("updates.downloading").to_owned(),
+                    muted,
+                )),
+                UpdateState::Verifying => {
+                    Some((IconName::Info, tr!("updates.verifying").to_owned(), muted))
+                }
+                UpdateState::Installing => Some((
+                    IconName::Download,
+                    tr!("updates.installing").to_owned(),
+                    muted,
+                )),
                 UpdateState::Succeeded => Some((
+                    IconName::Check,
                     tr!("updates.installed_restart", version = info.version),
                     accent,
                 )),
-                UpdateState::Failed(error) => Some((error.clone(), danger)),
+                UpdateState::Failed(error) => {
+                    Some((IconName::TriangleAlert, error.clone(), danger))
+                }
             };
             let show_fallback_command = matches!(state, UpdateState::Failed(_));
 
@@ -273,14 +338,16 @@ impl App {
                                             .text_sm()
                                             .text_color(fg)
                                             .overflow_y_scrollbar()
-                                            .child(info.notes.clone()),
+                                            .child(render_release_notes(&info.notes, fg, muted)),
                                     ),
                             )
                         })
-                        .when_some(status_message, |col, (text, color)| {
+                        .when_some(status_message, |col, (icon, text, color)| {
                             col.child(
-                                div()
+                                h_flex()
                                     .w_full()
+                                    .items_center()
+                                    .gap_2()
                                     .rounded_lg()
                                     .border_1()
                                     .border_color(border)
@@ -289,7 +356,8 @@ impl App {
                                     .py_2()
                                     .text_sm()
                                     .text_color(color)
-                                    .child(text),
+                                    .child(Icon::new(icon).size(px(15.)).text_color(color))
+                                    .child(div().min_w_0().flex_1().child(text)),
                             )
                         })
                         .when(show_fallback_command, |col| {
@@ -365,7 +433,7 @@ impl App {
                                         .disabled(busy || matches!(state, UpdateState::Succeeded))
                                         .label(tr!("updates.ignore_version"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            desktop::ignore_update(version_to_ignore.clone(), cx);
+                                            updates::ignore_update(version_to_ignore.clone(), cx);
                                             this.close_update_dialog(window, cx);
                                         })),
                                 )
@@ -410,7 +478,7 @@ impl App {
                                                     .primary()
                                                     .label(tr!("updates.restart_now"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        match desktop::launch_updated_app() {
+                                                        match updates::launch_updated_app() {
                                                             Ok(()) => cx.quit(),
                                                             Err(error) => {
                                                                 if let Some(d) =

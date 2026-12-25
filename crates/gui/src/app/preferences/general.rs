@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::app::view::updates;
 
 #[cfg(target_os = "linux")]
 pub(super) enum Handler {
@@ -121,12 +123,12 @@ impl Preferences {
                 tr!("preferences.current_version"),
                 h_flex()
                     .gap_2()
-                    .child(env!("CARGO_PKG_VERSION"))
+                    .child(updates::current_version())
                     .child(
                         Button::new("check-updates")
                             .label(tr!("preferences.check_for_updates"))
                             .disabled(desktop.checking)
-                            .on_click(|_, _, cx| desktop::check_updates(cx)),
+                            .on_click(|_, _, cx| updates::check_updates_manual(cx)),
                     )
                     .child(
                         Button::new("open-releases")
@@ -137,6 +139,34 @@ impl Preferences {
                             }),
                     ),
             ))
+            .when_some(
+                cx.global::<ActivePreferences>()
+                    .0
+                    .general
+                    .ignored_update_version
+                    .clone(),
+                |p, version| {
+                    p.child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(note(tr!(
+                                "updates.ignored_version_label",
+                                version = version
+                            )))
+                            .child(
+                                Button::new("clear-ignored-update")
+                                    .ghost()
+                                    .label(tr!("updates.clear_ignored_version"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        updates::clear_ignored_update(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when_some(desktop.update_label(), |p, message| p.child(note(message)))
         };
         page

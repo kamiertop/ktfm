@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 pub(super) mod desktop;
+#[cfg(target_os = "linux")]
+pub(super) mod updates;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 

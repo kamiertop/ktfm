@@ -729,6 +729,7 @@
     "checksum_failed": "无法校验安装包摘要：%{error}",
     "checksum_mismatch": "安装包校验和不匹配，已为安全中止更新",
     "checksum_missing": "SHA256SUMS 中未找到对应安装包的校验和",
+    "clear_ignored_version": "取消忽略",
     "copied": "已复制",
     "copy_command": "复制命令",
     "could_not_fetch_github_releases_check": "无法获取 GitHub 发布信息，请检查网络或稍后重试",
@@ -740,6 +741,7 @@
     "downloading": "正在下载…",
     "github_rate_limit_reached_try_again": "GitHub 限制了请求，请稍后重试",
     "ignore_version": "忽略此版本",
+    "ignored_version_label": "已忽略版本 v%{version}",
     "install_command_hint": "也可手动下载后使用以下命令安装：",
     "install_failed": "安装失败：%{error}",
     "install_now": "立即更新",
@@ -817,8 +819,11 @@
   "archive_preview": {
     "column_name": "名称",
     "column_size": "大小",
+    "extract_here": "解压到这里",
     "failed": "无法读取压缩包：%{error}",
+    "filter_placeholder": "筛选压缩包条目…",
     "loading": "正在读取压缩包内容…",
+    "no_matches": "没有匹配的条目",
     "summary": "%{count} 个条目 · 解压后 %{size}",
     "title": "预览压缩包内容",
     "truncated": "仅显示前 500 个条目。"
