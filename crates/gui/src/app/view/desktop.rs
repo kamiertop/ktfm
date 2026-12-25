@@ -4,7 +4,13 @@ use crate::app::{browser::PendingSelection, preferences::ActivePreferences, tabs
 use gpui_kit::{App as Gui, Entity, Global, Task, prelude::*};
 use semver::Version;
 use settings::config::bookmark::Bookmarks;
-use std::{collections::HashSet, path::PathBuf, process::Command};
+use std::{
+    collections::HashSet,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    process::Command,
+};
 use sys::file_manager::{self, Action, Request};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +18,8 @@ pub(in crate::app) struct ReleaseAsset {
     pub name: String,
     pub url: String,
     pub install_command: String,
+    pub distro: DistroFamily,
+    pub checksums_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,18 +186,7 @@ fn group(request: Request) -> Vec<(PathBuf, Vec<PathBuf>)> {
     groups
 }
 
-pub(super) fn available_update(cx: &Gui) -> Option<ReleaseInfo> {
-    let info = cx.global::<Desktop>().available.clone()?;
-    let ignored = cx
-        .global::<ActivePreferences>()
-        .0
-        .general
-        .ignored_update_version
-        .as_deref();
-    (ignored != Some(info.version.as_str())).then_some(info)
-}
-
-pub(super) fn dismiss(cx: &mut Gui) {
+pub(in crate::app) fn dismiss(cx: &mut Gui) {
     cx.global_mut::<Desktop>().available = None;
 }
 
@@ -211,14 +208,14 @@ pub(in crate::app) fn ignore_update(version: String, cx: &mut Gui) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DistroFamily {
+pub(in crate::app) enum DistroFamily {
     Debian,
     Fedora,
     Arch,
 }
 
 fn detect_distro() -> Option<DistroFamily> {
-    let content = std::fs::read_to_string("/etc/os-release").ok()?;
+    let content = fs::read_to_string("/etc/os-release").ok()?;
     parse_distro(&content)
 }
 
@@ -240,7 +237,8 @@ fn match_asset(
     arch: &str,
     distro: Option<DistroFamily>,
 ) -> Option<ReleaseAsset> {
-    let (suffix, cmd_prefix) = match (distro?, arch) {
+    let distro = distro?;
+    let (suffix, cmd_prefix) = match (distro, arch) {
         (DistroFamily::Debian, "x86_64") => ("_amd64.deb", "sudo apt install ./"),
         (DistroFamily::Debian, "aarch64") => ("_arm64.deb", "sudo apt install ./"),
         (DistroFamily::Fedora, "x86_64") => (".x86_64.rpm", "sudo dnf install ./"),
@@ -249,18 +247,201 @@ fn match_asset(
         (DistroFamily::Arch, "aarch64") => ("-aarch64.pkg.tar.zst", "sudo pacman -U ./"),
         _ => return None,
     };
-    let item = assets?.iter().find(|entry| {
+    let assets = assets?;
+    let item = assets.iter().find(|entry| {
         entry["name"]
             .as_str()
             .is_some_and(|name| name.ends_with(suffix))
     })?;
     let name = item["name"].as_str()?.to_owned();
+    if name.contains('/') || name.contains('\\') || name == ".." {
+        return None;
+    }
     let url = item["browser_download_url"].as_str()?.to_owned();
+    let checksums_url = assets
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some("SHA256SUMS"))
+        .and_then(|entry| entry["browser_download_url"].as_str())
+        .map(str::to_owned);
     Some(ReleaseAsset {
         install_command: format!("{cmd_prefix}{name}"),
         name,
         url,
+        distro,
+        checksums_url,
     })
+}
+
+/// 临时下载目录守卫，退出作用域时自动清理安装包。
+pub(in crate::app) struct TempUpdateDir {
+    path: PathBuf,
+}
+
+impl TempUpdateDir {
+    pub(in crate::app) fn create() -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("ktfm-update-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&path).map_err(|e| tr!("updates.download_failed", error = e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // apt 的 _apt 用户需要读取目录和安装包文件。
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
+        }
+        Ok(Self { path })
+    }
+
+    pub(in crate::app) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempUpdateDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// 下载 HTTPS 资源到指定路径。
+pub(in crate::app) fn download_file(
+    url: &str,
+    dest: &Path,
+    max_bytes: &str,
+    timeout_secs: &str,
+) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err(tr!("updates.invalid_download_url").into());
+    }
+    let status = Command::new("curl")
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--max-time",
+            timeout_secs,
+            "--max-filesize",
+            max_bytes,
+            "-A",
+            concat!("ktfm/", env!("CARGO_PKG_VERSION")),
+            "-o",
+        ])
+        .arg(dest)
+        .arg(url)
+        .status()
+        .map_err(|e| tr!("updates.could_not_start_curl", e = e))?;
+    if !status.success() {
+        return Err(tr!("updates.download_failed", error = status));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(dest, fs::Permissions::from_mode(0o644));
+    }
+    Ok(())
+}
+
+/// 从 `SHA256SUMS` 内容中提取指定文件名的期望摘要。
+fn expected_sha256<'a>(checksums: &'a str, filename: &str) -> Option<&'a str> {
+    for line in checksums.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(digest), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let normalized = name.trim_start_matches('*').trim_start_matches("./");
+        if normalized == filename && digest.len() == 64 {
+            return Some(digest);
+        }
+    }
+    None
+}
+
+/// 使用系统 `sha256sum` 校验已下载安装包。
+pub(in crate::app) fn verify_sha256(
+    package: &Path,
+    checksums_path: &Path,
+    filename: &str,
+) -> Result<(), String> {
+    let checksums = fs::read_to_string(checksums_path)
+        .map_err(|e| tr!("updates.checksum_failed", error = e))?;
+    let expected =
+        expected_sha256(&checksums, filename).ok_or_else(|| tr!("updates.checksum_missing"))?;
+    let output = Command::new("sha256sum")
+        .arg(package)
+        .output()
+        .map_err(|e| tr!("updates.checksum_failed", error = e))?;
+    if !output.status.success() {
+        return Err(tr!("updates.checksum_failed", error = output.status));
+    }
+    let stdout =
+        str::from_utf8(&output.stdout).map_err(|e| tr!("updates.checksum_failed", error = e))?;
+    let actual = stdout
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| tr!("updates.checksum_failed", error = "empty output"))?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(tr!("updates.checksum_mismatch").into());
+    }
+    Ok(())
+}
+
+/// 通过 `pkexec` 调用发行版包管理器安装本地包。
+pub(in crate::app) fn install_package(distro: DistroFamily, package: &Path) -> Result<(), String> {
+    let mut cmd = Command::new("pkexec");
+    match distro {
+        DistroFamily::Debian => {
+            cmd.args(["apt", "install", "-y"]).arg(package);
+        }
+        DistroFamily::Fedora => {
+            cmd.args(["dnf", "install", "-y"]).arg(package);
+        }
+        DistroFamily::Arch => {
+            cmd.args(["pacman", "-U", "--noconfirm"]).arg(package);
+        }
+    }
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(tr!("updates.pkexec_missing").into());
+        }
+        Err(error) => {
+            return Err(tr!("updates.install_failed", error = error));
+        }
+    };
+    if output.status.success() {
+        return Ok(());
+    }
+    if matches!(output.status.code(), Some(126 | 127)) {
+        return Err(tr!("updates.auth_cancelled").into());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map_or_else(|| output.status.to_string(), str::to_owned);
+    Err(tr!("updates.install_failed", error = detail))
+}
+
+/// 启动新安装的 ktfm 进程。
+pub(in crate::app) fn launch_updated_app() -> Result<(), String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    let candidate = current
+        .to_str()
+        .and_then(|s| s.strip_suffix(" (deleted)"))
+        .map_or_else(|| current.clone(), PathBuf::from);
+    let program = if candidate.exists() {
+        candidate
+    } else {
+        PathBuf::from("/usr/bin/ktfm")
+    };
+    Command::new(program)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 fn newer(tag: &str) -> Result<Option<String>, String> {
@@ -348,14 +529,35 @@ pub(in crate::app) fn check_updates(cx: &mut Gui) {
     let work = cx.background_spawn(async { latest() });
     cx.spawn(async move |cx| {
         let result = work.await;
-        cx.update(|cx| {
+        let prompt = cx.update(|cx| {
             let desktop = cx.global_mut::<Desktop>();
             desktop.checking = false;
-            if let Ok(info) = &result {
-                desktop.available.clone_from(info);
-            }
+            let info = result.as_ref().ok().and_then(Clone::clone);
+            desktop.available.clone_from(&info);
             desktop.update = Some(result);
+            let ignored = cx
+                .global::<ActivePreferences>()
+                .0
+                .general
+                .ignored_update_version
+                .as_deref();
+            let info = info.filter(|item| ignored != Some(item.version.as_str()))?;
+            let target = cx
+                .active_window()
+                .and_then(|window| window.downcast::<App>())
+                .or_else(|| {
+                    cx.windows()
+                        .into_iter()
+                        .find_map(|window| window.downcast::<App>())
+                });
+            target.map(|window| (window, info))
         });
+        if let Some((window, info)) = prompt {
+            let _ = window.update(cx, |app, window, cx| {
+                window.activate_window();
+                app.open_update_dialog(info, window, cx);
+            });
+        }
     })
     .detach();
 }
@@ -393,9 +595,15 @@ mod tests {
         ];
         let matched = match_asset(Some(&assets), "x86_64", distro).unwrap();
         assert_eq!(matched.name, "ktfm-9.9.9-1.x86_64.rpm");
+        assert_eq!(matched.distro, DistroFamily::Fedora);
         assert_eq!(
             matched.install_command,
             "sudo dnf install ./ktfm-9.9.9-1.x86_64.rpm"
+        );
+        let sums = "deadbeef  other.rpm\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ./ktfm-9.9.9-1.x86_64.rpm\n";
+        assert_eq!(
+            expected_sha256(sums, "ktfm-9.9.9-1.x86_64.rpm"),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
     }
 

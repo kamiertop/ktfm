@@ -1,21 +1,34 @@
-//! 更新详情弹窗：展示版本变化、更新日志、对应系统的安装命令（可复制）及忽略此版本。
+//! 更新详情弹窗：支持自动下载、SHA-256 校验、pkexec 安装并重启应用，同时保留手动命令作为回退。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{ClipboardItem, Context, FocusHandle, FontWeight, Window, div, px, relative, rgba};
 
 use super::App;
 use super::keymap::CancelWorkspace;
 #[cfg(target_os = "linux")]
-use super::view::desktop::{self, ReleaseInfo};
+use super::view::desktop::{self, ReleaseInfo, TempUpdateDir};
 use crate::components::popup_surface;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateState {
+    Idle,
+    Downloading,
+    Verifying,
+    Installing,
+    Succeeded,
+    Failed(String),
+}
 
 pub(super) struct UpdateDialog {
     #[cfg(target_os = "linux")]
     info: ReleaseInfo,
+    #[cfg(target_os = "linux")]
+    state: UpdateState,
     focus: FocusHandle,
     copied: bool,
 }
@@ -32,6 +45,7 @@ impl App {
         window.focus(&focus, cx);
         self.update_dialog = Some(UpdateDialog {
             info,
+            state: UpdateState::Idle,
             focus,
             copied: false,
         });
@@ -39,9 +53,125 @@ impl App {
     }
 
     fn close_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.update_dialog.as_ref().is_some_and(|d| {
+            matches!(
+                d.state,
+                UpdateState::Downloading | UpdateState::Verifying | UpdateState::Installing
+            )
+        }) {
+            return;
+        }
         self.update_dialog = None;
+        #[cfg(target_os = "linux")]
+        desktop::dismiss(cx);
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_self_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.update_dialog.as_mut() else {
+            return;
+        };
+        if matches!(
+            dialog.state,
+            UpdateState::Downloading | UpdateState::Verifying | UpdateState::Installing
+        ) {
+            return;
+        }
+        let Some(asset) = dialog.info.asset.clone() else {
+            let url = dialog.info.html_url.clone();
+            cx.open_url(&url);
+            return;
+        };
+        dialog.state = UpdateState::Downloading;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let temp = match TempUpdateDir::create() {
+                Ok(dir) => dir,
+                Err(error) => {
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(d) = &mut app.update_dialog {
+                            d.state = UpdateState::Failed(error);
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            let pkg_path = temp.path().join(&asset.name);
+            let pkg_url = asset.url.clone();
+            let dl_pkg_path = pkg_path.clone();
+            let download = cx
+                .background_spawn(async move {
+                    desktop::download_file(&pkg_url, &dl_pkg_path, "104857600", "180")
+                })
+                .await;
+            if let Err(error) = download {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(d) = &mut app.update_dialog {
+                        d.state = UpdateState::Failed(error);
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+
+            if let Some(checksums_url) = asset.checksums_url.clone() {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(d) = &mut app.update_dialog {
+                        d.state = UpdateState::Verifying;
+                        cx.notify();
+                    }
+                });
+                let sums_path = temp.path().join("SHA256SUMS");
+                let dl_sums_path = sums_path.clone();
+                let sums_pkg_path = pkg_path.clone();
+                let name = asset.name.clone();
+                let verified = cx
+                    .background_spawn(async move {
+                        desktop::download_file(&checksums_url, &dl_sums_path, "65536", "30")?;
+                        desktop::verify_sha256(&sums_pkg_path, &dl_sums_path, &name)
+                    })
+                    .await;
+                if let Err(error) = verified {
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(d) = &mut app.update_dialog {
+                            d.state = UpdateState::Failed(error);
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            }
+
+            let _ = this.update(cx, |app, cx| {
+                if let Some(d) = &mut app.update_dialog {
+                    d.state = UpdateState::Installing;
+                    cx.notify();
+                }
+            });
+            let distro = asset.distro;
+            let install = cx
+                .background_spawn(async move {
+                    let result = desktop::install_package(distro, &pkg_path);
+                    drop(temp);
+                    result
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(d) = &mut app.update_dialog {
+                    d.state = match install {
+                        Ok(()) => UpdateState::Succeeded,
+                        Err(error) => UpdateState::Failed(error),
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn update_dialog_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -54,10 +184,17 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             let info = &dialog.info;
+            let state = &dialog.state;
+            let busy = matches!(
+                state,
+                UpdateState::Downloading | UpdateState::Verifying | UpdateState::Installing
+            );
             let border = cx.theme().border;
             let muted = cx.theme().muted_foreground;
             let fg = cx.theme().foreground;
             let surface = cx.theme().sidebar;
+            let danger = cx.theme().danger;
+            let accent = cx.theme().accent;
             let current = env!("CARGO_PKG_VERSION");
             let download_url = info
                 .asset
@@ -65,6 +202,18 @@ impl App {
                 .map_or_else(|| info.html_url.clone(), |asset| asset.url.clone());
             let release_url = info.html_url.clone();
             let version_to_ignore = info.version.clone();
+            let status_message = match state {
+                UpdateState::Idle => None,
+                UpdateState::Downloading => Some((tr!("updates.downloading").to_owned(), muted)),
+                UpdateState::Verifying => Some((tr!("updates.verifying").to_owned(), muted)),
+                UpdateState::Installing => Some((tr!("updates.installing").to_owned(), muted)),
+                UpdateState::Succeeded => Some((
+                    tr!("updates.installed_restart", version = info.version),
+                    accent,
+                )),
+                UpdateState::Failed(error) => Some((error.clone(), danger)),
+            };
+            let show_fallback_command = matches!(state, UpdateState::Failed(_));
 
             let card = popup_surface("update-dialog", cx)
                 .id("update-dialog-card")
@@ -89,7 +238,7 @@ impl App {
                                         .child(
                                             Icon::new(IconName::Download)
                                                 .size(px(20.))
-                                                .text_color(cx.theme().accent),
+                                                .text_color(accent),
                                         )
                                         .child(
                                             div()
@@ -128,63 +277,81 @@ impl App {
                                     ),
                             )
                         })
-                        .when_some(info.asset.as_ref(), |col, asset| {
-                            let command = asset.install_command.clone();
+                        .when_some(status_message, |col, (text, color)| {
                             col.child(
-                                v_flex()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(tr!("updates.install_command_hint")),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .border_1()
-                                            .border_color(border)
-                                            .bg(surface)
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .font_family("monospace")
-                                                    .child(command.clone()),
-                                            )
-                                            .child(
-                                                Button::new("copy-update-command")
-                                                    .ghost()
-                                                    .label(if dialog.copied {
-                                                        tr!("updates.copied")
-                                                    } else {
-                                                        tr!("updates.copy_command")
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.write_to_clipboard(
-                                                                ClipboardItem::new_string(
-                                                                    command.clone(),
-                                                                ),
-                                                            );
-                                                            if let Some(d) = &mut this.update_dialog
-                                                            {
-                                                                d.copied = true;
-                                                                cx.notify();
-                                                            }
-                                                        },
-                                                    )),
-                                            ),
-                                    ),
+                                div()
+                                    .w_full()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(surface)
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .text_color(color)
+                                    .child(text),
                             )
+                        })
+                        .when(show_fallback_command, |col| {
+                            col.when_some(info.asset.as_ref(), |col, asset| {
+                                let command = asset.install_command.clone();
+                                col.child(
+                                    v_flex()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(tr!("updates.install_command_hint")),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_lg()
+                                                .border_1()
+                                                .border_color(border)
+                                                .bg(surface)
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_family("monospace")
+                                                        .child(command.clone()),
+                                                )
+                                                .child(
+                                                    Button::new("copy-update-command")
+                                                        .ghost()
+                                                        .label(if dialog.copied {
+                                                            tr!("updates.copied")
+                                                        } else {
+                                                            tr!("updates.copy_command")
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        command.clone(),
+                                                                    ),
+                                                                );
+                                                                if let Some(d) =
+                                                                    &mut this.update_dialog
+                                                                {
+                                                                    d.copied = true;
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        )),
+                                                ),
+                                        ),
+                                )
+                            })
                         })
                         .child(
                             h_flex()
@@ -195,6 +362,7 @@ impl App {
                                 .child(
                                     Button::new("ignore-update-version")
                                         .ghost()
+                                        .disabled(busy || matches!(state, UpdateState::Succeeded))
                                         .label(tr!("updates.ignore_version"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             desktop::ignore_update(version_to_ignore.clone(), cx);
@@ -207,31 +375,81 @@ impl App {
                                         .child(
                                             Button::new("update-later")
                                                 .outline()
+                                                .disabled(busy)
                                                 .label(tr!("updates.later"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_update_dialog(window, cx);
                                                 })),
                                         )
-                                        .child(
-                                            Button::new("open-update-page")
-                                                .ghost()
-                                                .label(tr!("updates.release_notes"))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.open_url(&release_url);
-                                                }),
-                                        )
-                                        .child(
-                                            Button::new("download-update")
+                                        .when(matches!(state, UpdateState::Failed(_)), |row| {
+                                            let url = download_url.clone();
+                                            row.child(
+                                                Button::new("manual-download-update")
+                                                    .ghost()
+                                                    .label(tr!("updates.download_package"))
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.open_url(&url);
+                                                    }),
+                                            )
+                                        })
+                                        .when(!matches!(state, UpdateState::Failed(_)), |row| {
+                                            let url = release_url.clone();
+                                            row.child(
+                                                Button::new("open-update-page")
+                                                    .ghost()
+                                                    .disabled(busy)
+                                                    .label(tr!("updates.release_notes"))
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.open_url(&url);
+                                                    }),
+                                            )
+                                        })
+                                        .child(match state {
+                                            UpdateState::Succeeded => {
+                                                Button::new("restart-updated")
+                                                    .primary()
+                                                    .label(tr!("updates.restart_now"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        match desktop::launch_updated_app() {
+                                                            Ok(()) => cx.quit(),
+                                                            Err(error) => {
+                                                                if let Some(d) =
+                                                                    &mut this.update_dialog
+                                                                {
+                                                                    d.state =
+                                                                        UpdateState::Failed(error);
+                                                                    cx.notify();
+                                                                }
+                                                            }
+                                                        }
+                                                    }))
+                                            }
+                                            _ => Button::new("install-update")
                                                 .primary()
-                                                .label(if info.asset.is_some() {
-                                                    tr!("updates.download_package")
-                                                } else {
-                                                    tr!("updates.open_download")
+                                                .disabled(busy)
+                                                .label(match state {
+                                                    UpdateState::Downloading => {
+                                                        tr!("updates.downloading")
+                                                    }
+                                                    UpdateState::Verifying => {
+                                                        tr!("updates.verifying")
+                                                    }
+                                                    UpdateState::Installing => {
+                                                        tr!("updates.installing")
+                                                    }
+                                                    UpdateState::Failed(_) => tr!("updates.retry"),
+                                                    UpdateState::Idle | UpdateState::Succeeded => {
+                                                        if info.asset.is_some() {
+                                                            tr!("updates.install_now")
+                                                        } else {
+                                                            tr!("updates.open_download")
+                                                        }
+                                                    }
                                                 })
-                                                .on_click(move |_, _, cx| {
-                                                    cx.open_url(&download_url);
-                                                }),
-                                        ),
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.start_self_update(window, cx);
+                                                })),
+                                        }),
                                 ),
                         ),
                 );

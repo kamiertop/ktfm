@@ -693,7 +693,6 @@ impl Render for App {
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
             .child(self.title_bar(window, cx))
-            .children(update_notice(self, cx))
             .child(
                 div()
                     .flex_1()
@@ -729,49 +728,6 @@ fn launch_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
         .filter_map(|path| std::path::absolute(path).ok())
         .filter(|path| path.is_dir())
         .collect()
-}
-
-fn update_notice(_app: &App, cx: &mut Context<App>) -> Option<impl IntoElement> {
-    #[cfg(target_os = "linux")]
-    let info = desktop::available_update(cx)?;
-    #[cfg(not(target_os = "linux"))]
-    let info = None::<()>;
-    #[cfg(not(target_os = "linux"))]
-    let _ = info?;
-    #[cfg(target_os = "linux")]
-    let version = info.version.clone();
-    #[cfg(target_os = "linux")]
-    let click_info = info.clone();
-    Some(
-        gpui_kit::component::h_flex()
-            .justify_between()
-            .px_3()
-            .py_1()
-            .bg(cx.theme().list_active)
-            .child(
-                div()
-                    .id("open-release")
-                    .cursor_pointer()
-                    .child(tr!(
-                        "workspace.version_available_view_release_notes",
-                        version = version
-                    ))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        #[cfg(target_os = "linux")]
-                        this.open_update_dialog(click_info.clone(), window, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("dismiss-release")
-                    .cursor_pointer()
-                    .child(tr!("common.close"))
-                    .on_click(|_, _, cx| {
-                        #[cfg(target_os = "linux")]
-                        desktop::dismiss(cx);
-                    }),
-            ),
-    )
 }
 
 #[cfg(test)]
