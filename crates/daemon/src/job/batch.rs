@@ -69,6 +69,22 @@ impl RenamePlan {
     }
 
     pub(super) fn run(self, undo: &mut Vec<UndoStep>) -> Vec<ItemResult> {
+        let sources: HashSet<&Path> = self
+            .0
+            .iter()
+            .map(|(source, _, _)| source.as_path())
+            .collect();
+        let has_overlap = self
+            .0
+            .iter()
+            .any(|(_, target, _)| sources.contains(target.as_path()));
+        if has_overlap {
+            return self.run_staged(undo);
+        }
+        self.run_direct(undo)
+    }
+
+    fn run_direct(self, undo: &mut Vec<UndoStep>) -> Vec<ItemResult> {
         // 同一 inode 的多个硬链接共享 ctime，只接受本批次成功改名后读到的新身份。
         let mut seen = HashSet::new();
         let shared: HashSet<_> = self
@@ -99,6 +115,101 @@ impl RenamePlan {
                 item
             })
             .collect()
+    }
+
+    /// 当目标路径与本批次源路径重叠（如交换或环状重命名）时，经唯一临时名两阶段中转。
+    fn run_staged(self, undo: &mut Vec<UndoStep>) -> Vec<ItemResult> {
+        // 与 run_direct 一致：同一 inode 的多个硬链接共享 ctime，需刷新已改名项的身份。
+        let mut seen = HashSet::new();
+        let shared: HashSet<_> = self
+            .0
+            .iter()
+            .filter_map(|(_, _, id)| (!seen.insert(*id)).then_some(*id))
+            .collect();
+        let mut refreshed = HashMap::new();
+        let mut results = Vec::with_capacity(self.0.len());
+        let mut staged: Vec<(PathBuf, PathBuf, PathBuf, Option<usize>)> = Vec::new();
+        for (index, (source, target, id)) in self.0.into_iter().enumerate() {
+            if FileIdentity::read(&source).ok() != Some(*refreshed.get(&id).unwrap_or(&id)) {
+                results.push(ItemResult {
+                    source: Some(source),
+                    target: None,
+                    result: Err(io::Error::other(FileError::PreviewChanged)),
+                });
+                continue;
+            }
+            let Some(parent) = source.parent() else {
+                results.push(ItemResult {
+                    source: Some(source),
+                    target: None,
+                    result: Err(io::Error::other(FileError::RenameRoot)),
+                });
+                continue;
+            };
+            let temp = unique_temp_path(parent, index);
+            let before_undo = undo.len();
+            let step = rename_item(source.clone(), temp.clone(), undo);
+            if let Err(error) = step.result {
+                results.push(ItemResult {
+                    source: Some(source),
+                    target: Some(target),
+                    result: Err(error),
+                });
+                continue;
+            }
+            if shared.contains(&id)
+                && let Ok(current) = FileIdentity::read(&temp)
+                && id.same_inode(current)
+            {
+                refreshed.insert(id, current);
+            }
+            let undo_index = (undo.len() > before_undo).then_some(before_undo);
+            staged.push((source, temp, target, undo_index));
+        }
+
+        let mut rolled_back_undo = Vec::new();
+        for (source, temp, target, undo_index) in staged {
+            let step = rename_item(temp.clone(), target.clone(), undo);
+            match step.result {
+                Ok(()) => results.push(ItemResult {
+                    source: Some(source),
+                    target: Some(target),
+                    result: Ok(()),
+                }),
+                Err(error) => {
+                    // 目标落位失败时尽力恢复临时文件，并剔除第一步记录以免污染 undo 栈。
+                    if files::rename(&temp, &source).is_ok()
+                        && let Some(index) = undo_index
+                    {
+                        rolled_back_undo.push(index);
+                    }
+                    results.push(ItemResult {
+                        source: Some(source),
+                        target: Some(target),
+                        result: Err(error),
+                    });
+                }
+            }
+        }
+        rolled_back_undo.sort_unstable_by(|a, b| b.cmp(a));
+        for index in rolled_back_undo {
+            if index < undo.len() {
+                undo.remove(index);
+            }
+        }
+        results
+    }
+}
+
+fn unique_temp_path(parent: &Path, index: usize) -> PathBuf {
+    let pid = std::process::id();
+    let mut attempt = 0u64;
+    loop {
+        let candidate = parent.join(format!(".ktfm-rename-{pid}-{index}-{attempt}"));
+        if fs::symlink_metadata(&candidate).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            return candidate;
+        }
+        attempt += 1;
     }
 }
 
@@ -194,14 +305,23 @@ impl RenameRule {
             if target == *source {
                 continue;
             }
-            match fs::symlink_metadata(&target) {
+            changes.push((source.clone(), target, *id));
+        }
+        let changing_sources: HashSet<&Path> = changes
+            .iter()
+            .map(|(source, _, _)| source.as_path())
+            .collect();
+        for (_, target, _) in &changes {
+            if changing_sources.contains(target.as_path()) {
+                continue;
+            }
+            match fs::symlink_metadata(target) {
                 Ok(_) => {
-                    return Err(io::Error::other(FileError::TargetExists(target)));
+                    return Err(io::Error::other(FileError::TargetExists(target.clone())));
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
-            changes.push((source.clone(), target, *id));
         }
         if changes.is_empty() {
             return Err(io::Error::other("没有需要更改的名称"));
@@ -255,6 +375,64 @@ mod tests {
         fs::create_dir(&a)?;
         assert!(rule.preview_snapshot(&snapshot, &stop).is_err());
         assert!(RenameSources::capture(&sources, &stop).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn swaps_and_rotates_conflicting_names_and_undoes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let a = root.path().join("a.txt");
+        let b = root.path().join("b.txt");
+        fs::write(&a, "from-a")?;
+        fs::write(&b, "from-b")?;
+        // 交换计划：a.txt -> b.txt, b.txt -> a.txt
+        let plan = RenamePlan(vec![
+            (a.clone(), b.clone(), FileIdentity::read(&a)?),
+            (b.clone(), a.clone(), FileIdentity::read(&b)?),
+        ]);
+        let result = FileJob::BatchRename(plan).run();
+        assert!(result.items.iter().all(|item| item.result.is_ok()));
+        assert_eq!(fs::read_to_string(&a)?, "from-b");
+        assert_eq!(fs::read_to_string(&b)?, "from-a");
+        let undone = FileJob::Undo(result.undo).run();
+        assert!(undone.items.iter().all(|item| item.result.is_ok()));
+        assert_eq!(fs::read_to_string(&a)?, "from-a");
+        assert_eq!(fs::read_to_string(&b)?, "from-b");
+
+        // 链式重命名：c 已存在时仍拦截，删除后 b -> c、a -> b 可正常预览并执行。
+        let c = root.path().join("c.txt");
+        fs::write(&c, "from-c")?;
+        let sources = [(b.clone(), false), (a.clone(), false)];
+        let chain = RenameRule {
+            template: "{stem}".into(),
+            find: "b".into(),
+            replace: "c".into(),
+            regex: false,
+            start: 1,
+            step: 1,
+            case: LetterCase::Original,
+        };
+        assert!(chain.preview(&[(b.clone(), false)]).is_err());
+        assert!(chain.preview(&sources).is_err());
+        fs::remove_file(&c)?;
+        let chain_plan = RenameRule {
+            template: "item_{num}".into(),
+            find: String::new(),
+            replace: String::new(),
+            regex: false,
+            start: 1,
+            step: 1,
+            case: LetterCase::Original,
+        };
+        let one = root.path().join("item_1.txt");
+        let two = root.path().join("item_2.txt");
+        fs::write(&one, "1")?;
+        fs::write(&two, "2")?;
+        let plan = chain_plan.preview(&[(two.clone(), false), (one.clone(), false)])?;
+        let result = FileJob::BatchRename(plan).run();
+        assert!(result.items.iter().all(|item| item.result.is_ok()));
+        assert_eq!(fs::read_to_string(&one)?, "2");
+        assert_eq!(fs::read_to_string(&two)?, "1");
         Ok(())
     }
 
