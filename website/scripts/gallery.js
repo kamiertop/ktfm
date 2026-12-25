@@ -8,7 +8,9 @@ const steps = [...document.querySelectorAll("#steps button")];
 const caption = document.querySelector("#tour-caption");
 const screenshot = document.querySelector("#preview");
 const image = screenshot.querySelector("img");
+const videoShell = document.querySelector("#video-shell");
 const video = document.querySelector("#tour-video");
+const playOverlay = document.querySelector("#video-play");
 const play = document.querySelector("#play");
 let current = steps[0];
 let playing = false;
@@ -25,6 +27,13 @@ function advance() {
   showStep(steps[(steps.indexOf(current) + 1) % steps.length]);
 }
 
+function ensureVideoLoaded(targetSrc) {
+  if (!targetSrc) return;
+  if (video.getAttribute("src") !== targetSrc) {
+    video.src = targetSrc;
+  }
+}
+
 function showStep(step) {
   clearTimeout(timer);
   video.pause();
@@ -33,12 +42,13 @@ function showStep(step) {
   const title = step.querySelector("strong").textContent;
   caption.textContent = step.querySelector("span").textContent;
   const isVideo = Boolean(step.dataset.video);
-  video.hidden = !isVideo;
+  videoShell.hidden = !isVideo;
   screenshot.hidden = isVideo;
 
   if (isVideo) {
-    video.src = assetBase + "videos/" + step.dataset.video + ".mp4";
+    ensureVideoLoaded(assetBase + "videos/" + step.dataset.video + ".mp4");
     video.removeAttribute("poster");
+    playOverlay.hidden = true;
     video.setAttribute("aria-label", title);
     video.play().catch(error => {
       if (error.name !== "AbortError" && current === step) pause();
@@ -49,6 +59,22 @@ function showStep(step) {
     if (playing) timer = setTimeout(advance, 5000);
   }
 }
+
+function startPosterVideo() {
+  ensureVideoLoaded(video.dataset.src);
+  playOverlay.hidden = true;
+  video.play().catch(() => {});
+}
+
+// 仅在用户点击封面或播放按钮时才挂载首个视频 src，保证首屏零视频流量。
+playOverlay.addEventListener("click", startPosterVideo);
+video.addEventListener("pointerdown", () => {
+  ensureVideoLoaded(video.dataset.src);
+  playOverlay.hidden = true;
+}, { once: true });
+video.addEventListener("play", () => {
+  playOverlay.hidden = true;
+});
 
 video.addEventListener("ended", () => {
   if (playing) advance();
@@ -76,6 +102,16 @@ for (const step of steps) {
   step.addEventListener("click", () => {
     pause();
     showStep(step);
+  });
+}
+
+// 切换语言时保留当前锚点位置。
+const langSwitch = document.querySelector(".lang-switch");
+if (langSwitch) {
+  langSwitch.addEventListener("click", () => {
+    if (location.hash) {
+      langSwitch.href = langSwitch.getAttribute("href").split("#")[0] + location.hash;
+    }
   });
 }
 

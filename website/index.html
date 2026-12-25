@@ -4,7 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ktfm · Linux 多窗格文件管理器</title>
-  <meta name="description" content="用 ktfm 在同一窗口浏览多个目录、搜索文件内容、批量重命名和运行终端命令。查看 Linux 实机截图，下载 DEB、RPM 或 Arch Linux 安装包。">
+  <meta name="description" content="用 ktfm 在同一窗口自由分栏浏览多个目录、使用 ripgrep 搜索文件内容、批量重命名、免解压预览压缩包和运行内置终端。下载 DEB、RPM 或 Arch Linux 安装包。">
+  <link rel="alternate" hreflang="zh-CN" href="https://kamiertop.github.io/ktfm/">
+  <link rel="alternate" hreflang="en" href="https://kamiertop.github.io/ktfm/en/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ktfm · Linux 多窗格文件管理器">
+  <meta property="og:description" content="在同一窗口自由分栏浏览多个目录、全文搜索、批量重命名、压缩包免解压预览与内置终端。">
+  <meta property="og:image" content="https://kamiertop.github.io/ktfm/screenshots/split-cn.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="ktfm.svg">
   <script src="scripts/theme.js"></script>
   <link rel="stylesheet" href="styles/base.css">
@@ -21,138 +28,291 @@
   </svg>
   <header>
     <div class="wrap bar">
-      <a class="brand" href="#top"><img src="ktfm.svg" alt="" width="38" height="38">ktfm</a>
-      <nav aria-label="主导航"><a href="#tour">界面导览</a><a href="#features">功能</a><a href="#keys">快捷键</a><a href="#download">下载</a></nav>
+      <a class="brand" href="#top"><img src="ktfm.svg" alt="" width="34" height="34">ktfm</a>
+      <nav aria-label="主导航">
+        <a href="#highlights">亮点</a>
+        <a href="#tour">演示</a>
+        <a href="#features">功能</a>
+        <a href="#keys">快捷键</a>
+        <a href="#download">下载</a>
+      </nav>
       <div class="actions">
-        <a href="en/" hreflang="en" aria-label="Switch to English">EN</a>
+        <a class="lang-switch" href="en/" hreflang="en" aria-label="Switch to English">EN</a>
         <button id="theme" aria-label="切换深浅色主题">
           <svg viewBox="0 0 24 24"><path class="moon" d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/><g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g></svg>
         </button>
-        <a href="https://github.com/kamiertop/ktfm">GitHub <svg><use href="#arrow"/></svg></a>
+        <a class="github-link" href="https://github.com/kamiertop/ktfm"><span>GitHub</span> <svg><use href="#arrow"/></svg></a>
       </div>
     </div>
   </header>
   <main>
     <section class="hero">
       <div class="wrap">
-        <p class="eyebrow">KTFM &nbsp; / &nbsp; LINUX 文件管理器</p>
-        <h1>多个目录，<span>一个窗口。</span></h1>
-        <p class="lead">左边查代码，右边选图片，底下再开一个终端。<br>用 ktfm 自由分栏，把常用目录和工具放在手边。</p>
+        <div class="badge-row">
+          <span class="badge-pill">v0.2.0</span>
+          <span>Rust + GPUI 原生界面 · MIT 开源</span>
+        </div>
+        <h1>多个目录，<span>一个窗口</span></h1>
+        <p class="lead">左边浏览代码、运行 Git，右边预览导出图标，按快捷键即可全文检索或批量重命名。用 ktfm 把日常文件工作流收进同一个顺手的原生窗口。</p>
         <div class="buttons">
           <a class="primary" href="#download"><svg><use href="#down"/></svg>下载 Linux 版</a>
-          <a class="secondary" href="#tour">浏览功能 <span>↓</span></a>
+          <a class="secondary" href="#tour">观看操作演示 <span>↓</span></a>
         </div>
-        <button class="shot hero-shot" aria-label="放大查看列表与网格分栏">
-          <img class="light-only" src="screenshots/split.png" width="1200" height="800" alt="ktfm 左侧为 Atlas 项目列表，右侧为图库缩略图" fetchpriority="high">
-          <img class="dark-only" src="screenshots/night.png" width="1200" height="800" alt="ktfm 深色模式左侧为 Atlas 项目列表，右侧为图库缩略图">
-          <svg><use href="#expand"/></svg>
-        </button>
-        <p class="caption">Rust + GPUI 原生界面 · 点击截图放大</p>
-      </div>
-    </section>
-    <section id="tour" class="wrap block">
-      <p class="eyebrow">界面导览</p>
-      <h2>从找到文件，到处理文件</h2>
-      <div class="tour">
-        <div id="steps" aria-label="选择演示功能">
-          <button aria-pressed="true" data-video="split"><strong>自由分屏</strong><span>横向和纵向拆分，每个标签页最多六个窗格。各窗格独立浏览目录，也可以保存命名工作区。</span></button>
-          <button aria-pressed="false" data-video="tabs"><strong>多标签</strong><span>新建标签页，在项目、图库与文档之间快速切换。</span></button>
-          <button aria-pressed="false" data-video="preview"><strong>快速预览</strong><span>选中图片后按空格打开 GNOME Sushi，再按空格关闭。</span></button>
-          <button aria-pressed="false" data-video="drag-split"><strong>拖拽分屏</strong><span>拖动目录到窗格边缘，等待分屏提示出现后松开鼠标。</span></button>
-          <button aria-pressed="false" data-video="copy"><strong>跨栏复制</strong><span>按住 Ctrl，将右侧图片拖放到左侧目录以完成复制。</span></button>
-          <button aria-pressed="false" data-image="search"><strong>全文搜索</strong><span>按 Ctrl + F，再按 Tab 切换到 ripgrep。按扩展名和排除目录缩小范围，选中结果即可预览匹配行。</span></button>
-          <button aria-pressed="false" data-image="rename"><strong>批量重命名</strong><span>多选后按 F2，用 {stem}_{num:03} 为原名加上三位编号。逐页预览新名称，确认前检查冲突。</span></button>
-          <button aria-pressed="false" data-image="terminal"><strong>嵌入式终端</strong><span>按 Ctrl + ` 在当前目录打开终端，同时浏览其他窗格中的文件。</span></button>
-          <button aria-pressed="false" data-image="palette"><strong>命令面板</strong><span>按 Ctrl + Shift + P 筛选命令。常用操作可收藏置顶，单选文件时还能看到适用的脚本。</span></button>
+        <div class="chip-row" aria-label="核心特性">
+          <span>最多 6 窗格分栏</span>
+          <span>多标签</span>
+          <span>高性能预览</span>
+          <span>ripgrep 全文搜索</span>
+          <span>嵌入式终端</span>
+          <span>批量重命名与交换</span>
+          <span>压缩包免解压预览</span>
+          <span>中英文即时切换</span>
         </div>
-        <div class="tour-description">
-          <p id="tour-caption" aria-live="polite">横向和纵向拆分，每个标签页最多六个窗格。各窗格独立浏览目录，也可以保存命名工作区。</p>
-          <button id="play" hidden>连续播放</button>
-        </div>
-        <div class="tour-media">
-          <video id="tour-video" src="videos/split.mp4" poster="screenshots/split-poster.png" width="1200" height="800" controls muted playsinline preload="none" aria-label="自由分屏" aria-describedby="tour-caption"></video>
-          <button class="shot" id="preview" aria-label="放大当前功能截图" hidden>
-            <img src="screenshots/multi.png" loading="lazy" width="1200" height="800" alt="多窗格与工作区">
-            <svg><use href="#expand"/></svg>
+        <div class="hero-frame">
+          <button class="shot hero-shot" aria-label="放大查看多窗格与内置终端实机截图">
+            <img class="light-only" src="screenshots/split-cn.png" width="1200" height="800" alt="ktfm 浅色主题：四个彩色标签页与五个设备，Atlas 标签页左侧为项目文件和内置 Bash 终端，右侧为 SVG 图标预览" fetchpriority="high">
+            <img class="dark-only" src="screenshots/split-cn-dark.png" width="1200" height="800" alt="ktfm 深色主题：四个彩色标签页与五个设备，Atlas 标签页左侧为项目文件和内置 Bash 终端，右侧为 SVG 图标预览">
+            <svg class="zoom-badge"><use href="#expand"/></svg>
           </button>
         </div>
       </div>
     </section>
-    <section class="band" id="features">
+
+    <section id="highlights" class="wrap block">
+      <div class="section-head">
+        <p class="eyebrow">核心亮点</p>
+        <h2>为高效率桌面工作流而设计</h2>
+        <p>不只是看文件夹。分栏、搜索、终端、改名与命令面板围绕键盘和鼠标协同打磨。</p>
+      </div>
+      <div class="highlights">
+        <article class="highlight">
+          <div class="highlight-copy">
+            <p class="eyebrow">搜索与定位</p>
+            <h3>内置 ripgrep 全文搜索，结果直接预览匹配行</h3>
+            <p>按 Ctrl + F 切换文件名或内容搜索，支持按扩展名筛选、排除目录和尊重 <code>.gitignore</code>，选中结果即可查看上下文片段。</p>
+            <ul class="highlight-points">
+              <li>限定 <code>rs,toml</code> 等扩展名，排除 <code>target,git</code></li>
+              <li>单选结果实时预览前三行匹配文本</li>
+              <li>点击片段直接在支持的编辑器中跳转到对应行</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <button class="shot" aria-label="放大查看 ripgrep 全文搜索截图">
+              <img src="screenshots/search-en.png" loading="lazy" width="1200" height="800" alt="使用 ripgrep 搜索 atlas 并高亮预览匹配行">
+              <svg class="zoom-badge"><use href="#expand"/></svg>
+            </button>
+          </div>
+        </article>
+
+        <article class="highlight reverse">
+          <div class="highlight-copy">
+            <p class="eyebrow">批量处理</p>
+            <h3>模板化批量重命名，支持冲突交换与一键撤销</h3>
+            <p>多选文件后按 F2，用 <code>{stem}_{num:03}</code> 或正则表达式批量改名。每项变更都会先预览对照，确认前自动检测冲突。</p>
+            <ul class="highlight-points">
+              <li>支持起始编号、步长、大小写转换与正则替换</li>
+              <li>两阶段临时名中转，安全处理互换与环状冲突</li>
+              <li>完成后按 Ctrl + Z 可整批撤销</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <button class="shot" aria-label="放大查看批量重命名预览截图">
+              <img src="screenshots/batch-cn.png" loading="lazy" width="1200" height="800" alt="批量重命名弹窗逐项对照原名称与编号后的 SVG 文件名">
+              <svg class="zoom-badge"><use href="#expand"/></svg>
+            </button>
+          </div>
+        </article>
+
+        <article class="highlight">
+          <div class="highlight-copy">
+            <p class="eyebrow">命令与双语</p>
+            <h3>双语命令面板，随时调用工具与收藏动作</h3>
+            <p>在中文界面下直接输入英文 <code>split</code> 也能立刻找到「向右分栏」。常用动作可收藏置顶，单选压缩包还可直接免解压浏览内部条目。</p>
+            <ul class="highlight-points">
+              <li>主分支支持简体中文 / English 即时切换</li>
+              <li>自动筛选适用于当前选区的自定义脚本</li>
+              <li>命令面板与右键菜单一键免解压只读预览压缩包</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <button class="shot" aria-label="放大查看双语命令面板截图">
+              <img src="screenshots/commands-cn.png" loading="lazy" width="1200" height="800" alt="中文界面命令面板输入 split 列出四个分栏方向命令">
+              <svg class="zoom-badge"><use href="#expand"/></svg>
+            </button>
+          </div>
+        </article>
+
+        <article class="highlight reverse">
+          <div class="highlight-copy">
+            <p class="eyebrow">个性化定制</p>
+            <h3>可视化右键菜单，拖拽排序与自由开关</h3>
+            <p>在偏好设置中按文件、文件夹、空白处、回收站及侧栏分别定制右键菜单。拖动手柄即可调整顺序，用开关隐藏不常用项，并支持一键恢复默认。</p>
+            <ul class="highlight-points">
+              <li>覆盖文件区 5 类与侧栏 4 类共 9 种右键场景</li>
+              <li>支持拖拽排序与逐项启用/隐藏</li>
+              <li>随时点击「恢复默认」还原初始菜单</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <button class="shot" aria-label="放大查看偏好设置右键菜单配置截图">
+              <img src="screenshots/context-menu-cn.png" loading="lazy" width="820" height="580" alt="偏好设置中的右键菜单配置页面，可按场景拖拽排序并开关每个菜单项">
+              <svg class="zoom-badge"><use href="#expand"/></svg>
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="band" id="tour">
       <div class="wrap block">
-        <p class="eyebrow">功能一览</p>
-        <h2>日常文件操作，按你的习惯来</h2>
-        <div class="features">
-          <article><svg viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3ZM3 11h18"/></svg><h3>目录与标签页</h3><p>固定常用标签页，锁定不想离开的目录。拖出标签页可新开窗口，拖着文件悬停在标签页上即可切换。</p></article>
-          <article><svg viewBox="0 0 24 24"><path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.4"/></svg><h3>书签、标签与最近访问</h3><p>把目录拖进侧栏，用彩色标签跨目录整理文件。最近访问默认关闭，开启后可以单独移除记录，保留原文件。</p></article>
-          <article><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 17 5-5 4 4 4-6 5 6"/><circle cx="8" cy="8.5" r="1"/></svg><h3>缩略图与快速预览</h3><p>为图库记住网格视图，为项目保留列表。安装 GNOME Sushi 后，按空格预览图片、视频和 PDF。</p></article>
-          <article><svg viewBox="0 0 24 24"><path d="M3 7h17l-4-4m4 14H3l4 4"/></svg><h3>跨窗格与跨应用传输</h3><p>按 F5 复制、F6 移动到另一窗格，支持与其他 Linux 应用之间复制、剪切和粘贴文件。还可比较两个目录的当前层级。</p></article>
-          <article><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3ZM5 9v11h14V9m-9 4h4"/></svg><h3>压缩、解压与任务历史</h3><p>创建归档或双击就地解压。批量复制前检查磁盘空间，进行中查看速度和预计剩余时间，结束后查阅任务结果。</p></article>
-          <article><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg><h3>脚本、语言与偏好设置</h3><p>把常用脚本放进右键菜单，按文件类型选择适用操作。自定义快捷键、拖放行为与双击动作；主分支已支持即时切换中英文。</p></article>
-          <article><svg viewBox="0 0 24 24"><path d="M3 13 6 5h12l3 8M7 17h1m3 0h1"/><rect x="3" y="13" width="18" height="8" rx="2"/></svg><h3>磁盘与手机</h3><p>从侧栏打开已挂载的磁盘，查看容量占用。连接手机后，通过 GVfs 浏览设备上的文件。</p></article>
-          <article><svg viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><h3>回收站与撤销</h3><p>可将删除操作设为移入回收站。遇到无法移入的项目时暂停处理。批量改名后，按 Ctrl + Z 撤销已完成的修改。</p></article>
-          <article><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg><h3>模板、链接与权限</h3><p>从模板创建笔记、脚本或文档。用命令面板创建软链接，为普通文件创建硬链接或设置常用权限。</p></article>
+        <div class="section-head center">
+          <p class="eyebrow">交互演示</p>
+          <h2>从找到文件，到处理文件</h2>
+          <p>切换下方标签查看在 ktfm 中录制的原生操作视频与截图。</p>
+        </div>
+        <div class="tour">
+          <div id="steps" aria-label="选择演示功能">
+            <button aria-pressed="true" data-video="shortcuts"><strong>快捷键分屏</strong><span>用 keypop 实录快捷键分栏、焦点移动与日常操作流程。</span></button>
+            <button aria-pressed="false" data-video="split"><strong>自由分屏</strong><span>横向和纵向拆分，每个标签页最多六个窗格。各窗格独立浏览目录，也可以保存命名工作区。</span></button>
+            <button aria-pressed="false" data-video="tabs"><strong>多标签</strong><span>新建标签页，在项目、图库与文档之间快速切换。</span></button>
+            <button aria-pressed="false" data-video="preview"><strong>快速预览</strong><span>选中图片后按空格打开 GNOME Sushi，再按空格关闭。</span></button>
+            <button aria-pressed="false" data-video="drag-split"><strong>拖拽分屏</strong><span>拖动目录到窗格边缘，等待分屏提示出现后松开鼠标。</span></button>
+            <button aria-pressed="false" data-video="copy"><strong>跨栏复制</strong><span>按住 Ctrl，将右侧图片拖放到左侧目录以完成复制。</span></button>
+            <button aria-pressed="false" data-image="search-en"><strong>全文搜索</strong><span>按 Ctrl + F，再按 Tab 切换到 ripgrep。按扩展名和排除目录缩小范围，选中结果即可预览匹配行。</span></button>
+            <button aria-pressed="false" data-image="batch-cn"><strong>批量重命名</strong><span>多选后按 F2，用 {stem}_{num:03} 为原名加上三位编号。逐页预览新名称，确认前检查冲突。</span></button>
+            <button aria-pressed="false" data-image="split-cn"><strong>嵌入式终端</strong><span>按 Ctrl + ` 在当前目录打开终端，同时浏览其他窗格中的文件。</span></button>
+            <button aria-pressed="false" data-image="commands-cn"><strong>命令面板</strong><span>按 Ctrl + Shift + P 双语筛选命令。常用操作可收藏置顶，单选文件还能看到适用脚本。</span></button>
+          </div>
+          <div class="tour-description">
+            <p id="tour-caption" aria-live="polite">用 keypop 实录快捷键分栏、焦点移动与日常操作流程。</p>
+            <button id="play" hidden>连续播放</button>
+          </div>
+          <div class="tour-media">
+            <div class="video-shell" id="video-shell">
+              <video id="tour-video" data-src="videos/shortcuts.mp4" poster="screenshots/shortcuts-poster.png" width="1200" height="800" controls muted playsinline preload="none" aria-label="快捷键分屏" aria-describedby="tour-caption"></video>
+              <button class="video-play" id="video-play" aria-label="播放演示视频">
+                <svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5L8 5.5Z"/></svg>
+              </button>
+            </div>
+            <button class="shot" id="preview" aria-label="放大当前功能截图" hidden>
+              <img src="screenshots/split-cn.png" loading="lazy" width="1200" height="800" alt="多窗格与内置终端">
+              <svg class="zoom-badge"><use href="#expand"/></svg>
+            </button>
+          </div>
         </div>
       </div>
     </section>
-    <section id="keys" class="wrap block keys">
-      <div><p class="eyebrow">默认快捷键</p><h2>双手留在键盘上</h2><p>按 Ctrl + P 打开偏好设置，重新绑定常用操作。</p><a href="https://github.com/kamiertop/ktfm/blob/main/docs/guide_CN.md">查看使用文档 ↗</a></div>
-      <dl>
-        <dt>切换到下一个标签页</dt><dd><kbd>Ctrl</kbd> <kbd>Tab</kbd></dd>
-        <dt>向右分栏</dt><dd><kbd>Ctrl</kbd> <kbd>→</kbd></dd>
-        <dt>聚焦右侧窗格</dt><dd><kbd>Alt</kbd> <kbd>→</kbd></dd>
-        <dt>关闭当前窗格</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>W</kbd></dd>
-        <dt>创建副本</dt><dd><kbd>Ctrl</kbd> <kbd>D</kbd></dd>
-        <dt>撤销操作</dt><dd><kbd>Ctrl</kbd> <kbd>Z</kbd></dd>
-      </dl>
+
+    <section id="features" class="wrap block">
+      <div class="section-head center">
+        <p class="eyebrow">功能一览</p>
+        <h2>日常文件操作，按你的习惯来</h2>
+      </div>
+      <div class="features">
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3ZM3 11h18"/></svg></div><h3>目录与彩色标签页</h3><p>固定常用标签页，锁定不想离开的目录。拖出标签页可新开窗口，拖着文件悬停即可切换标签页。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.4"/></svg></div><h3>书签、标签与最近访问</h3><p>把目录拖进侧栏，用彩色标签跨目录整理文件。最近访问默认关闭，开启后可单独移除记录。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 17 5-5 4 4 4-6 5 6"/><circle cx="8" cy="8.5" r="1"/></svg></div><h3>缩略图与快速预览</h3><p>为图库记住网格视图，为项目保留列表。安装 GNOME Sushi 后，按空格快速预览图片、视频和 PDF。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 7h17l-4-4m4 14H3l4 4"/></svg></div><h3>跨窗格与跨应用传输</h3><p>按 F5 复制、F6 移动到另一窗格，支持与其他 Linux 应用复制、剪切和粘贴文件，并可比较目录层级。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3ZM5 9v11h14V9m-9 4h4"/></svg></div><h3>压缩包免解压预览</h3><p>支持创建多种归档与就地解压。通过命令面板即可免解压只读预览压缩包内部条目与解压后大小。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></div><h3>脚本、语言与偏好设置</h3><p>把常用脚本放进右键菜单，自定义快捷键与鼠标动作。主分支支持跟随系统或即时切换中英文。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 13 6 5h12l3 8M7 17h1m3 0h1"/><rect x="3" y="13" width="18" height="8" rx="2"/></svg></div><h3>磁盘与手机</h3><p>从侧栏打开已挂载的磁盘，查看容量占用。连接手机后，通过 GVfs 浏览设备上的文件。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></div><h3>回收站与撤销</h3><p>可将删除设为移入回收站，遇不可移入项目时暂停提示。批量改名后按 Ctrl + Z 可整批撤销。</p></article>
+        <article><div class="icon-box"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg></div><h3>模板、链接与权限</h3><p>新建默认名冲突时自动递增编号。命令面板支持创建软/硬链接和调整常用权限。</p></article>
+      </div>
     </section>
-    <section class="band" id="download">
+
+    <section class="band" id="keys">
       <div class="wrap block">
+        <div class="section-head center">
+          <p class="eyebrow">默认快捷键</p>
+          <h2>双手留在键盘上</h2>
+          <p>按 Ctrl + P 在偏好设置中自由重绑，所有快捷键动作均支持在命令面板中用中英文搜索。</p>
+        </div>
+        <div class="keys-grid">
+          <div class="keys-card">
+            <h3>标签与窗格</h3>
+            <dl>
+              <dt>新建标签页</dt><dd><kbd>Ctrl</kbd><kbd>T</kbd></dd>
+              <dt>下一个标签页</dt><dd><kbd>Ctrl</kbd><kbd>Tab</kbd></dd>
+              <dt>向方向分栏</dt><dd><kbd>Ctrl</kbd><kbd>→</kbd></dd>
+              <dt>切换窗格焦点</dt><dd><kbd>Alt</kbd><kbd>→</kbd></dd>
+              <dt>关闭当前窗格</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>W</kbd></dd>
+            </dl>
+          </div>
+          <div class="keys-card">
+            <h3>文件与批量操作</h3>
+            <dl>
+              <dt>复制到另一窗格</dt><dd><kbd>F5</kbd></dd>
+              <dt>移动到另一窗格</dt><dd><kbd>F6</kbd></dd>
+              <dt>批量重命名</dt><dd><kbd>F2</kbd></dd>
+              <dt>创建副本</dt><dd><kbd>Ctrl</kbd><kbd>D</kbd></dd>
+              <dt>撤销操作</dt><dd><kbd>Ctrl</kbd><kbd>Z</kbd></dd>
+            </dl>
+          </div>
+          <div class="keys-card">
+            <h3>搜索、终端与工具</h3>
+            <dl>
+              <dt>全文 / 文件名搜索</dt><dd><kbd>Ctrl</kbd><kbd>F</kbd></dd>
+              <dt>命令面板</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dd>
+              <dt>打开 / 隐藏终端</dt><dd><kbd>Ctrl</kbd><kbd>`</kbd></dd>
+              <dt>复制绝对路径</dt><dd><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>C</kbd></dd>
+              <dt>快速预览</dt><dd><kbd>Space</kbd></dd>
+            </dl>
+          </div>
+        </div>
+        <div class="keys-footer">
+          <a href="https://github.com/kamiertop/ktfm/blob/main/docs/guide_CN.md">查看完整使用指南 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="wrap block">
+      <div class="section-head">
         <p class="eyebrow">LINUX · v0.2.0</p>
         <h2>下载 ktfm</h2>
-        <p>运行 <code>uname -m</code> 查看架构，然后选择发行版对应的安装包。</p>
-        <div class="packages">
-          <article>
-            <h3>Debian / Ubuntu</h3>
-            <p>.deb</p>
-            <a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm_0.2.0-1_amd64.deb" aria-label="下载 DEB x86_64">x86_64<svg><use href="#down"/></svg></a>
-            <a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm_0.2.0-1_arm64.deb" aria-label="下载 DEB aarch64">aarch64<svg><use href="#down"/></svg></a>
-          </article>
-          <article>
-            <h3>Fedora / RHEL</h3>
-            <p>.rpm</p>
-            <a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1.x86_64.rpm" aria-label="下载 RPM x86_64">x86_64<svg><use href="#down"/></svg></a>
-            <a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1.aarch64.rpm" aria-label="下载 RPM aarch64">aarch64<svg><use href="#down"/></svg></a>
-          </article>
-          <article>
-            <h3>Arch Linux</h3>
-            <p>.pkg.tar.zst</p>
-            <a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1-x86_64.pkg.tar.zst" aria-label="下载 Arch x86_64">x86_64<svg><use href="#down"/></svg></a>
-            <a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1-aarch64.pkg.tar.zst" aria-label="下载 Arch aarch64">aarch64<svg><use href="#down"/></svg></a>
-          </article>
-        </div>
-        <p class="links"><a href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/SHA256SUMS">SHA256SUMS</a><a href="https://github.com/kamiertop/ktfm/releases">全部版本 ↗</a></p>
-        <details><summary>如何校验并安装？</summary>
-          <p>将安装包与 SHA256SUMS 放在同一目录，进入该目录运行校验命令。确认对应文件通过校验后，按发行版选择一条安装命令。以下以 x86_64 为例。</p>
-          <pre><code>sha256sum --ignore-missing -c SHA256SUMS</code></pre>
-          <pre><code>sudo apt install ./ktfm_0.2.0-1_amd64.deb</code></pre>
-          <pre><code>sudo dnf install ./ktfm-0.2.0-1.x86_64.rpm</code></pre>
-          <pre><code>sudo pacman -U ./ktfm-0.2.0-1-x86_64.pkg.tar.zst</code></pre>
-        </details>
-        <details><summary>从源码构建</summary>
-          <p>先按照 <a href="https://github.com/kamiertop/ktfm/blob/main/docs/README_CN.md#linux-构建">构建文档</a> 配置 Rust、GIO 和 libarchive 等依赖。</p>
-          <pre><code>git clone https://github.com/kamiertop/ktfm.git
+        <p>运行 <code>uname -m</code> 查看处理器架构，然后选择发行版对应的安装包。</p>
+      </div>
+      <div class="packages">
+        <article>
+          <div class="pkg-head"><h3>Debian / Ubuntu</h3><span class="pkg-ext">.deb</span></div>
+          <a class="pkg-btn" data-asset="deb_amd64" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm_0.2.0-1_amd64.deb" aria-label="下载 DEB x86_64"><span>x86_64</span><svg><use href="#down"/></svg></a>
+          <a class="pkg-btn" data-asset="deb_arm64" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm_0.2.0-1_arm64.deb" aria-label="下载 DEB aarch64"><span>aarch64</span><svg><use href="#down"/></svg></a>
+        </article>
+        <article>
+          <div class="pkg-head"><h3>Fedora / RHEL</h3><span class="pkg-ext">.rpm</span></div>
+          <a class="pkg-btn" data-asset="rpm_amd64" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1.x86_64.rpm" aria-label="下载 RPM x86_64"><span>x86_64</span><svg><use href="#down"/></svg></a>
+          <a class="pkg-btn" data-asset="rpm_arm64" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1.aarch64.rpm" aria-label="下载 RPM aarch64"><span>aarch64</span><svg><use href="#down"/></svg></a>
+        </article>
+        <article>
+          <div class="pkg-head"><h3>Arch Linux</h3><span class="pkg-ext">.pkg.tar.zst</span></div>
+          <a class="pkg-btn" data-asset="arch_amd64" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1-x86_64.pkg.tar.zst" aria-label="下载 Arch x86_64"><span>x86_64</span><svg><use href="#down"/></svg></a>
+          <a class="pkg-btn" data-asset="arch_arm64" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/ktfm-0.2.0-1-aarch64.pkg.tar.zst" aria-label="下载 Arch aarch64"><span>aarch64</span><svg><use href="#down"/></svg></a>
+        </article>
+      </div>
+      <p class="links"><a data-asset="checksums" href="https://github.com/kamiertop/ktfm/releases/download/v0.2.0/SHA256SUMS">SHA256SUMS</a><a href="https://github.com/kamiertop/ktfm/releases">全部版本 ↗</a><a href="https://github.com/kamiertop/ktfm/blob/main/docs/CHANGELOG_CN.md">更新日志 ↗</a></p>
+      <details><summary>如何校验并安装？</summary>
+        <p>将安装包与 SHA256SUMS 放在同一目录，运行校验命令后按发行版安装（以下以 x86_64 为例）。</p>
+        <pre><code>sha256sum --ignore-missing -c SHA256SUMS</code></pre>
+        <pre><code>sudo apt install ./ktfm_0.2.0-1_amd64.deb</code></pre>
+        <pre><code>sudo dnf install ./ktfm-0.2.0-1.x86_64.rpm</code></pre>
+        <pre><code>sudo pacman -U ./ktfm-0.2.0-1-x86_64.pkg.tar.zst</code></pre>
+      </details>
+      <details><summary>从源码构建</summary>
+        <p>先按照 <a href="https://github.com/kamiertop/ktfm/blob/main/docs/README_CN.md#linux-构建">构建文档</a> 配置 Rust、GIO 和 libarchive 等依赖。</p>
+        <pre><code>git clone https://github.com/kamiertop/ktfm.git
 cd ktfm
 cargo build --locked -p gui --profile fast
 ./target/fast/gui</code></pre>
-        </details>
-      </div>
+      </details>
     </section>
   </main>
   <footer class="wrap bar">
-    <a class="brand" href="#top"><img src="ktfm.svg" alt="" width="32" height="32">ktfm</a>
-    <a href="https://github.com/kamiertop/ktfm/issues">反馈问题 ↗</a>
-    <a href="#top">回到顶部 ↑</a>
+    <a class="brand" href="#top"><img src="ktfm.svg" alt="" width="28" height="28">ktfm</a>
+    <div class="footer-links">
+      <a href="https://github.com/kamiertop/ktfm/blob/main/LICENSE">MIT License</a>
+      <a href="https://github.com/kamiertop/ktfm/issues">反馈问题 ↗</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
   </footer>
   <dialog aria-label="截图预览"><button aria-label="关闭预览">×</button><img alt=""></dialog>
 </body>
