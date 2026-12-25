@@ -25,7 +25,7 @@ jobs:
       - name: 检查版本标签
         if: github.ref_type == 'tag'
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/gui/Cargo.toml","rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
           test "$GITHUB_REF_NAME" = "v$version"
       - name: 安装构建和校验工具
         run: |

@@ -3,15 +3,29 @@ rust_i18n::i18n!("locales", fallback = "en");
 mod i18n;
 mod app;
 mod assets;
+mod cli;
 mod components;
 mod model;
 mod style;
 
+use cli::CliAction;
 use gpui_kit::assets::AllAssets;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() {
+    match cli::parse_args(std::env::args_os().skip(1)) {
+        CliAction::Help => {
+            cli::write_stdout(cli::HELP_TEXT);
+            return;
+        }
+        CliAction::Version => {
+            cli::write_stdout(&format!("ktfm {}\n", env!("CARGO_PKG_VERSION")));
+            return;
+        }
+        CliAction::Open(_) => {}
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::builder()

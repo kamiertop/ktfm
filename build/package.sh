@@ -17,9 +17,9 @@ case "$host" in
 esac
 export ARCH
 export PATH="$PWD/target/tools:$PATH"
-command -v nfpm >/dev/null || { echo "请按 README 安装 nFPM" >&2; exit 1; }
+command -v nfpm >/dev/null || { echo "请按 docs/guide_CN.md 安装 nFPM" >&2; exit 1; }
 desktop-file-validate build/ktfm.desktop
-VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/gui/Cargo.toml","rb"))["package"]["version"])')
+VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
 export VERSION
 
 # 固定构建目录，避免读取其他目标平台遗留的二进制文件。

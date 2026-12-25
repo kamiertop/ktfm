@@ -208,7 +208,9 @@ impl App {
         let home = home_directory();
         let main_window = target.is_none();
         let directories = if main_window {
-            launch_directories(std::env::args_os().skip(1).map(PathBuf::from))
+            launch_directories(
+                crate::cli::positional_paths(std::env::args_os().skip(1)).into_iter(),
+            )
         } else {
             Vec::new()
         };

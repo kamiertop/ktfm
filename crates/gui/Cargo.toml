@@ -1,8 +1,9 @@
 [package]
 name = "gui"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
+license.workspace = true
 
 # 继承根 Cargo.toml 的 [workspace.lints]。
 [lints]

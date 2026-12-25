@@ -10,7 +10,9 @@ members = [
 ]
 
 [workspace.package]
+version = "0.2.0"
 rust-version = "1.100"
+license = "MIT"
 
 [workspace.dependencies]
 url = "2"
@@ -45,7 +47,7 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 elided_lifetimes_in_paths = "allow"
 # 标识符只用英文；中文仅出现在注释和字符串里。
 non_ascii_idents = "warn"
-# 新增 unsafe 必须显式就地 allow 并附 SAFETY 说明。目前唯一的例外在 sys::mount::watch。
+# 新增 unsafe 必须显式就地 allow 并附 SAFETY 说明（如 archive、sys 中的 FFI 与底层封装）。
 unsafe_code = "warn"
 # 已在作用域里的名字不再写全路径：`gpui_kit::App` → `App`，`std::path::Path` → `Path`。
 unused_qualifications = "warn"

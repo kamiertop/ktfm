@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/gui/Cargo.toml","rb"))["package"]["version"])')
+VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
 case "${1:-}" in
     "")
         case "$(uname -m)" in
