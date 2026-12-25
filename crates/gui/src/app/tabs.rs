@@ -3,8 +3,8 @@ mod navigation;
 mod session;
 mod strip;
 
+use gpui_kit::Window;
 use gpui_kit::prelude::*;
-use gpui_kit::{PromptButton, PromptLevel, Window};
 use settings::config::tab::Location;
 use uuid::Uuid;
 
@@ -97,47 +97,29 @@ impl App {
             self.show_file_operation_notice(tr!("tab.unpin_the_tab_first").into(), false, cx);
             return;
         }
-        if !tab.panes.iter().any(|pane| pane.terminal.is_running(cx)) {
+        if !tab
+            .panes
+            .iter()
+            .any(|pane| pane.terminal.has_running_command(cx))
+        {
             self.close_confirmed_tab(index, window, cx);
             return;
         }
         let id = tab.id;
         let panes: Vec<_> = tab.panes.iter().map(|pane| pane.id).collect();
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            tr!("tab.close_tab_and_terminal"),
-            Some(tr!("tab.closing_this_tab_may_interrupt_tasks")),
-            &[
-                PromptButton::cancel(tr!("task.cancel")),
-                PromptButton::new(tr!("tab.close_tab_and_terminal_dialog")),
-            ],
+        self.prompt_close_terminal(
+            super::terminal_close_dialog::TerminalCloseTarget::Tab { id, panes },
+            window,
             cx,
         );
-        cx.spawn_in(window, async move |owner, cx| {
-            if answer.await != Ok(1) {
-                return;
-            }
-            let _ = owner.update_in(cx, |app, window, cx| {
-                // 等待期间可能重排标签页或切换到具有相同标签 ID 的工作区。
-                if app.tabs.len() > 1
-                    && app.pane_changes_allowed()
-                    && let Some(index) = app.tabs.iter().position(|tab| {
-                        tab.id == id
-                            && tab
-                                .panes
-                                .iter()
-                                .map(|pane| pane.id)
-                                .eq(panes.iter().copied())
-                    })
-                {
-                    app.close_confirmed_tab(index, window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
-    fn close_confirmed_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_confirmed_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.closed_tabs.len() >= 10 {
             self.closed_tabs.remove(0);
         }

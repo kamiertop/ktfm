@@ -123,13 +123,18 @@ fn pattern_keys() -> [KeyBinding; 4] {
     ]
 }
 
-fn trash_confirmation_keys() -> [KeyBinding; 4] {
-    let dialog = Some("TrashConfirmation > Dialog");
+fn trash_confirmation_keys() -> [KeyBinding; 8] {
+    let trash = Some("TrashConfirmation > Dialog");
+    let terminal = Some("TerminalCloseConfirmation > Dialog");
     [
-        KeyBinding::new("tab", SwitchTrashConfirmationButton, dialog),
-        KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, dialog),
-        KeyBinding::new("left", FocusTrashCancel, dialog),
-        KeyBinding::new("right", FocusTrashDelete, dialog),
+        KeyBinding::new("tab", SwitchTrashConfirmationButton, trash),
+        KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, trash),
+        KeyBinding::new("left", FocusTrashCancel, trash),
+        KeyBinding::new("right", FocusTrashDelete, trash),
+        KeyBinding::new("tab", SwitchTrashConfirmationButton, terminal),
+        KeyBinding::new("shift-tab", SwitchTrashConfirmationButton, terminal),
+        KeyBinding::new("left", FocusTrashCancel, terminal),
+        KeyBinding::new("right", FocusTrashDelete, terminal),
     ]
 }
 
@@ -445,7 +450,7 @@ pub(super) fn validate(shortcuts: &ShortcutConfig) -> Result<(), String> {
 pub(super) fn bind_all(shortcuts: &ShortcutConfig, cx: &mut App) -> Result<(), String> {
     validate(shortcuts)?;
     let app = &*cx;
-    let bindings = SHORTCUTS
+    let mut bindings = SHORTCUTS
         .iter()
         .flat_map(|entry| {
             (entry.get)(shortcuts)
@@ -453,6 +458,14 @@ pub(super) fn bind_all(shortcuts: &ShortcutConfig, cx: &mut App) -> Result<(), S
                 .filter_map(move |value| load_binding(value, (entry.action)(), entry.scope, app))
         })
         .collect::<Vec<_>>();
+    // 命令面板打开时焦点位于输入框内，额外绑定同一组快捷键以便再次按下关闭。
+    for value in &shortcuts.command_palette {
+        if let Some(binding) =
+            load_binding_in_context(value, Box::new(Palette), PALETTE_CONTEXT, app)
+        {
+            bindings.push(binding);
+        }
+    }
     cx.bind_keys(bindings);
     Ok(())
 }
@@ -462,7 +475,7 @@ pub(super) fn bind_all(shortcuts: &ShortcutConfig, cx: &mut App) -> Result<(), S
 pub(super) fn unbind_all(shortcuts: &ShortcutConfig, cx: &mut App) {
     // 配置在加载或保存时已通过校验，这里的解析失败静默跳过即可。
     let app = &*cx;
-    let unbind = SHORTCUTS
+    let mut unbind = SHORTCUTS
         .iter()
         .flat_map(|entry| {
             let action = (entry.action)().name();
@@ -471,8 +484,21 @@ pub(super) fn unbind_all(shortcuts: &ShortcutConfig, cx: &mut App) {
             })
         })
         .collect::<Vec<_>>();
+    let palette_action = Palette.name();
+    for value in &shortcuts.command_palette {
+        if let Some(binding) = load_binding_in_context(
+            value,
+            Box::new(Unbind(palette_action.into())),
+            PALETTE_CONTEXT,
+            app,
+        ) {
+            unbind.push(binding);
+        }
+    }
     cx.bind_keys(unbind);
 }
+
+const PALETTE_CONTEXT: &str = "CommandPalette || (CommandPalette > Input)";
 
 /// 构造一条键绑定；上下文断言与按键格式都是静态字符串和已校验值，
 /// 解析失败返回 None 由调用方决定如何处理。
@@ -482,10 +508,19 @@ fn load_binding(
     scope: ShortcutScope,
     cx: &App,
 ) -> Option<KeyBinding> {
+    load_binding_in_context(value, action, scope.context(), cx)
+}
+
+fn load_binding_in_context(
+    value: &str,
+    action: Box<dyn Action>,
+    context: &str,
+    cx: &App,
+) -> Option<KeyBinding> {
     if mouse_button(value).is_some() {
         return None;
     }
-    let context = KeyBindingContextPredicate::parse(scope.context()).ok()?;
+    let context = KeyBindingContextPredicate::parse(context).ok()?;
     KeyBinding::load(value, action, Some(context.into()), false, None, cx).ok()
 }
 

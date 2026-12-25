@@ -61,6 +61,13 @@ impl PaneTerminal {
             .and_then(|view| view.read(cx).session.as_ref())
             .is_some_and(|session| session.status.is_none())
     }
+
+    pub(super) fn has_running_command(&self, cx: &Context<App>) -> bool {
+        self.view
+            .as_ref()
+            .and_then(|view| view.read(cx).session.as_ref())
+            .is_some_and(Session::has_running_command)
+    }
 }
 
 impl Default for PaneTerminal {

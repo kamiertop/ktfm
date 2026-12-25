@@ -10,8 +10,8 @@ use gpui_kit::component::resizable::{
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Div, Entity, MouseButton, MouseDownEvent, Pixels, PromptButton,
-    PromptLevel, SharedString, Size, Stateful, Window, div, px, size,
+    AnyElement, AppContext, Div, Entity, MouseButton, MouseDownEvent, Pixels, SharedString, Size,
+    Stateful, Window, div, px, size,
 };
 use settings::config::tab::{Location, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
@@ -381,44 +381,29 @@ impl App {
         }
         let tab = self.tab();
         let target = &tab.panes[index];
-        if !target.terminal.is_running(cx) {
+        if !target.terminal.has_running_command(cx) {
             self.remove_pane(index, window, cx);
             return;
         }
         let focused = tab.focused_pane().id;
         let target_id = target.id;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            tr!("pane.close_pane_and_terminal"),
-            Some(tr!("pane.closing_this_pane_may_interrupt_tasks")),
-            &[
-                PromptButton::cancel(tr!("task.cancel")),
-                PromptButton::new(tr!("pane.close_pane_and_terminal_dialog")),
-            ],
+        self.prompt_close_terminal(
+            super::terminal_close_dialog::TerminalCloseTarget::Pane {
+                index,
+                focused,
+                target_id,
+            },
+            window,
             cx,
         );
-        cx.spawn_in(window, async move |owner, cx| {
-            if answer.await != Ok(1) {
-                return;
-            }
-            let _ = owner.update_in(cx, |app, window, cx| {
-                // 等待确认期间可能切换标签或改变布局，不能关闭新出现的窗格。
-                if app.pane_changes_allowed()
-                    && app.tab().focused_pane().id == focused
-                    && app
-                        .tab()
-                        .panes
-                        .get(index)
-                        .is_some_and(|pane| pane.id == target_id)
-                {
-                    app.remove_pane(index, window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
-    fn remove_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_pane(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tab = &mut self.tabs[self.active_tab];
         let Some(active) = tab.pane_layout.close_pane(index, tab.active_pane) else {
             return;

@@ -28,6 +28,7 @@ mod sidebar;
 mod tabs;
 mod tag_menu;
 mod tags;
+mod terminal_close_dialog;
 mod thumbnails;
 mod title_bar;
 mod trash;

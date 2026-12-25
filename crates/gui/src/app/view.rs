@@ -77,6 +77,7 @@ pub struct App {
     #[cfg(target_os = "linux")]
     pub(super) preview: QuickPreview,
     pub(super) archive_preview: Option<super::archive_preview::ArchivePreview>,
+    pub(super) terminal_close: Option<super::terminal_close_dialog::TerminalCloseConfirmation>,
     pub(super) bookmarks: Entity<Bookmarks>,
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
@@ -347,6 +348,7 @@ impl App {
             #[cfg(target_os = "linux")]
             preview: QuickPreview::default(),
             archive_preview: None,
+            terminal_close: None,
             tabs,
             active_tab,
             thumbnails: Thumbnails::new(
@@ -715,6 +717,7 @@ impl Render for App {
             .children(self.trash_failure_dialog(cx))
             .children(self.copy_conflict_dialog(cx))
             .children(self.archive_preview_dialog(cx))
+            .children(self.terminal_close_dialog(window, cx))
     }
 }
 
