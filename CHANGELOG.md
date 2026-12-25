@@ -4,6 +4,19 @@
 
 ## Unreleased
 
+## v0.3.2
+
+### Added
+
+- Show skipped update versions in **Preferences → General** with a **Stop ignoring** button, and always open the update dialog on manual update checks.
+- Format release notes headings and bullet lists in the update dialog with contextual status icons.
+- Add entry search filtering and an **Extract here** button to the archive preview dialog.
+- Support `KTFM_CURRENT_VERSION` in debug builds to test updates without editing `Cargo.toml`.
+
+### Maintenance
+
+- Split update backend logic out of `desktop.rs` into a dedicated `updates.rs` module and add a test rejecting path-traversal asset names.
+
 ## v0.3.1
 
 ### Added
