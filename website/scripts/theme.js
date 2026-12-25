@@ -8,8 +8,6 @@ try {
 function applyTheme() {
   const dark = choice ? choice === "dark" : systemTheme.matches;
   root.dataset.theme = dark ? "dark" : "light";
-  const hero = document.querySelector(".hero-shot img");
-  if (hero) hero.src = dark ? "screenshots/night.png" : "screenshots/split.png";
 }
 
 applyTheme();
