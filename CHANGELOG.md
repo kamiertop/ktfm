@@ -4,8 +4,11 @@
 
 ## Unreleased
 
+## v0.3.0
+
 ### Added
 
+- Add an in-app update details dialog showing version changes, release notes, a copyable OS/arch-matched install command, package download links, and a "Skip this version" preference.
 - Switch between English, Simplified Chinese and the system default in **Preferences → General** without restarting ktfm.
 - Find shortcut actions by English or Chinese name in the command palette and shortcut settings.
 - Preview archive contents without extracting via the command palette (**Preview Archive Contents**) or the archive context menu.
