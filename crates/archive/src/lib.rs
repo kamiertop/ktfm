@@ -14,12 +14,48 @@ mod compress;
 #[cfg(target_os = "linux")]
 mod extract;
 #[cfg(target_os = "linux")]
+mod listing;
+#[cfg(target_os = "linux")]
 mod reader;
 #[cfg(target_os = "linux")]
 mod sevenzip;
 
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// 归档内部单个成员的元数据，用于免解压预览。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveEntry {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// 解压后字节数；目录或单文件裸压缩流在未解压时为 `None`。
+    pub size: Option<u64>,
+}
+
+/// 归档只读预览结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveListing {
+    pub entries: Vec<ArchiveEntry>,
+    pub truncated: bool,
+    pub total_size: u64,
+}
+
+/// 只读列举归档成员而不解压到磁盘。
+///
+/// # Errors
+///
+/// 格式不受支持、需要密码、归档损坏或读取失败时返回错误。
+pub fn list_entries(source: &Path, limit: usize) -> io::Result<ArchiveListing> {
+    #[cfg(target_os = "linux")]
+    {
+        listing::list_entries(source, limit)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (source, limit);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
 
 /// 解压目标与输出规则。默认在归档旁边按顶层成员数量摆放。
 #[derive(Clone, Default)]

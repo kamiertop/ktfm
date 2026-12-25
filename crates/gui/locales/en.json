@@ -790,5 +790,14 @@
     "workspace_changed_in_another_window_reopen": "Workspace changed in another window. Reopen it.",
     "workspace_changed_or_deleted_list_refreshed": "Workspace changed or deleted. List refreshed. Choose again.",
     "workspace_name": "Workspace name"
+  },
+  "archive_preview": {
+    "column_name": "Name",
+    "column_size": "Size",
+    "failed": "Unable to read archive: %{error}",
+    "loading": "Reading archive contents…",
+    "summary": "%{count} items · %{size} uncompressed",
+    "title": "Preview Archive Contents",
+    "truncated": "Showing first 500 items."
   }
 }

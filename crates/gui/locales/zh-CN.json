@@ -790,5 +790,14 @@
     "workspace_changed_in_another_window_reopen": "工作区已被其他窗口修改，请重新打开工作区",
     "workspace_changed_or_deleted_list_refreshed": "此工作区已更改或删除，列表已刷新，请重新选择",
     "workspace_name": "工作区名称"
+  },
+  "archive_preview": {
+    "column_name": "名称",
+    "column_size": "大小",
+    "failed": "无法读取压缩包：%{error}",
+    "loading": "正在读取压缩包内容…",
+    "summary": "%{count} 个条目 · 解压后 %{size}",
+    "title": "预览压缩包内容",
+    "truncated": "仅显示前 500 个条目。"
   }
 }

@@ -66,6 +66,12 @@ pub(crate) fn suffix(path: &Path) -> Option<(CompressKind, &OsStr)> {
     })
 }
 
+/// 判断路径是否具有受支持的归档扩展名。
+#[must_use]
+pub fn is_archive_path(path: &Path) -> bool {
+    suffix(path).is_some()
+}
+
 /// 可由文件管理器创建的压缩包格式。
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum CompressionFormat {

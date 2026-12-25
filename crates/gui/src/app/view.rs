@@ -76,6 +76,7 @@ pub struct App {
     pub(super) open_with: Option<super::open_with::OpenWith>,
     #[cfg(target_os = "linux")]
     pub(super) preview: QuickPreview,
+    pub(super) archive_preview: Option<super::archive_preview::ArchivePreview>,
     pub(super) bookmarks: Entity<Bookmarks>,
     pub(super) bookmark_rename: Option<BookmarkRename>,
     pub(super) bookmark_properties: Option<BookmarkProperties>,
@@ -345,6 +346,7 @@ impl App {
             open_with: None,
             #[cfg(target_os = "linux")]
             preview: QuickPreview::default(),
+            archive_preview: None,
             tabs,
             active_tab,
             thumbnails: Thumbnails::new(
@@ -712,6 +714,7 @@ impl Render for App {
             .children(self.volume_unlock_dialog(cx))
             .children(self.trash_failure_dialog(cx))
             .children(self.copy_conflict_dialog(cx))
+            .children(self.archive_preview_dialog(cx))
     }
 }
 

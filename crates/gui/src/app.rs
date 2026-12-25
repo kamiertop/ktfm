@@ -1,3 +1,4 @@
+mod archive_preview;
 mod bookmark_menu;
 mod bookmarks;
 mod breadcrumb;

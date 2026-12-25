@@ -39,6 +39,7 @@ enum Command {
     Action(usize),
     Script(Uuid, PathBuf),
     History,
+    PreviewArchive(PathBuf),
     Tool(Tool),
     Retry(PathBuf, Vec<PathBuf>),
     Compare(PathBuf, PathBuf),
@@ -152,6 +153,15 @@ impl App {
             tr!("palette.file_operations_and_history").into(),
             Command::History,
         )];
+        if let Some(entry) = self.pane().browser.single_selected_entry()
+            && entry.kind == vfs::EntryKind::File
+            && archive::format::is_archive_path(&entry.path)
+        {
+            rows.push((
+                tr!("archive_preview.title").into(),
+                Command::PreviewArchive(entry.path.clone()),
+            ));
+        }
         if let Some(source) = self.location() {
             for pane in self.ordered_panes() {
                 if let Some(Location::Directory { path }) = pane.navigation.location()
@@ -382,6 +392,10 @@ impl App {
                     w,
                     cx,
                 );
+            }
+            Command::PreviewArchive(path) => {
+                self.palette = None;
+                self.open_archive_preview(path, w, cx);
             }
             Command::History => {
                 let mut rows: Vec<_> = self
