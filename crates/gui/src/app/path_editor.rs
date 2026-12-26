@@ -8,16 +8,17 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Entity, Result, Role, ScrollStrategy, Task, UniformListScrollHandle, Window,
-    deferred, div, px, relative, uniform_list,
+    AnyElement, Entity, Focusable, Result, Role, ScrollStrategy, Task, UniformListScrollHandle,
+    Window, deferred, div, px, relative, uniform_list,
 };
 
 use super::App;
-use super::browser::is_navigation_path;
+use super::browser::{FilterPhase, is_navigation_path};
 use super::keymap::{NextPathSuggestion, PreviousPathSuggestion};
 use crate::components::popup_surface;
 use crate::style::file_selection_color;
 
+const RESULTS_CONTEXT: &str = "SearchField SearchResults";
 const SUGGESTION_DELAY: Duration = Duration::from_millis(200);
 const VISIBLE_ROWS: u8 = 10;
 const ROW_HEIGHT: f32 = 24.0;
@@ -75,7 +76,7 @@ impl App {
     ) {
         let pane = self.pane();
         let value = pane.search.read(cx).value();
-        if pane.browser.search_options.content()
+        if !pane.browser.search_options.accepts_paths()
             || !pane.search_visible()
             || !is_navigation_path(&value)
         {
@@ -187,6 +188,52 @@ impl App {
         }
     }
 
+    fn address_key_context(&self, cx: &Context<Self>) -> &'static str {
+        let pane = self.pane();
+        let browser = &pane.browser;
+        if browser.search_options.accepts_paths()
+            && is_navigation_path(&pane.search.read(cx).value())
+        {
+            "SearchField PathInput"
+        } else if !browser.query.is_empty()
+            && !browser.visible.is_empty()
+            && browser.search_error().is_none()
+            // 本地过滤完成前仍显示旧列表，递归搜索可以直接选择已返回的结果。
+            && (self.recursive_search() || browser.filtering == FilterPhase::Idle)
+        {
+            RESULTS_CONTEXT
+        } else {
+            "SearchField"
+        }
+    }
+
+    pub(super) fn focus_file_boundary(
+        &mut self,
+        first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_changes_allowed() {
+            cx.propagate();
+            return;
+        }
+        let pane_id = self.tab().focused_pane().id;
+        self.with_pane(pane_id, |this| {
+            let search = this.pane().search.read(cx).focus_handle(cx);
+            let from_results =
+                search.is_focused(window) && this.address_key_context(cx) == RESULTS_CONTEXT;
+            if !this.focus.is_focused(window) && !from_results {
+                cx.propagate();
+                return;
+            }
+            if this.pane_mut().browser.select_file_boundary(first) {
+                cx.stop_propagation();
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+        });
+    }
+
     fn move_path_suggestion(&mut self, forward: bool, cx: &mut Context<Self>) {
         let editor = &mut self.pane_mut().path_editor;
         let count = editor.suggestions.names.len();
@@ -223,16 +270,18 @@ impl App {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .id("navigation-input")
-            .key_context("SearchField")
+            .key_context(self.address_key_context(cx))
             .on_action(
                 cx.listener(|this, _: &super::keymap::ToggleRipgrep, window, cx| {
-                    if this.location().is_none() {
+                    if this.location().is_none()
+                        || this.pane().browser.search_options.local_filter()
+                    {
                         cx.propagate();
                         return;
                     }
                     cx.stop_propagation();
                     let pane = this.pane();
-                    if !pane.browser.search_options.content()
+                    if pane.browser.search_options.accepts_paths()
                         && is_navigation_path(&pane.search.read(cx).value())
                     {
                         this.complete_path(1, window, cx);

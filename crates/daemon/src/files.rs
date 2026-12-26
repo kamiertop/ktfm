@@ -142,7 +142,6 @@ pub(crate) enum TransferAction {
     Move,
     Copy { duplicate_in_place: bool },
     KeepBoth,
-    Fill(vfs::FileIdentity, vfs::FileIdentity),
 }
 
 impl TransferAction {
@@ -167,13 +166,6 @@ pub(crate) fn transfer_with_progress(
     }
     let resolved_directory = directory.canonicalize()?;
     let metadata = fs::symlink_metadata(source)?;
-    if let TransferAction::Fill(expected, destination) = action
-        && (!metadata.is_file()
-            || vfs::FileIdentity::from_metadata(&metadata)? != expected
-            || !destination.same_inode(vfs::FileIdentity::read(&resolved_directory)?))
-    {
-        return Err(io::Error::other(FileError::CompareChanged));
-    }
     if metadata.is_dir() && resolved_directory.starts_with(source.canonicalize()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -214,7 +206,6 @@ pub(crate) fn transfer_with_progress(
         TransferAction::Copy {
             duplicate_in_place: false,
         } if same_directory => return Ok(None),
-        TransferAction::Fill(..) => false,
         TransferAction::KeepBoth => true,
         _ => same_directory,
     };
@@ -252,16 +243,6 @@ fn copy_payload(
 ) -> io::Result<OsString> {
     let estimate = match progress.estimate {
         Some(estimate) => estimate,
-        None if matches!(action, TransferAction::Fill(..)) => {
-            #[cfg(unix)]
-            use std::os::unix::fs::MetadataExt as _;
-            TransferEstimate {
-                logical_bytes: metadata.len(),
-                #[cfg(unix)]
-                allocated_bytes: metadata.blocks().saturating_mul(512),
-                ..TransferEstimate::default()
-            }
-        }
         None => progress
             .control
             .estimating(|| estimate_copy(source, progress.control))?,
@@ -275,22 +256,9 @@ fn copy_payload(
         .tempdir_in(directory)?;
     let staged = staging.path().join(name);
     let mut command = Command::new("cp");
-    // 补齐仅允许普通文件，即使预检后路径被换成目录也不递归。
-    if matches!(action, TransferAction::Fill(..)) {
-        command.args(["-P", "--preserve=all"]);
-    } else {
-        command.arg("-a");
-    }
-    command.args(["-T", "--"]).arg(source).arg(&staged);
+    command.args(["-a", "-T", "--"]).arg(source).arg(&staged);
     run_copy_process(&mut command, progress, size)?;
     before_publish(&staged);
-    if let TransferAction::Fill(expected, destination) = action
-        && (!fs::symlink_metadata(&staged)?.is_file()
-            || vfs::FileIdentity::read(source)? != expected
-            || !destination.same_inode(vfs::FileIdentity::read(directory)?))
-    {
-        return Err(io::Error::other(FileError::CopyChanged));
-    }
     progress.check_cancelled()?;
     if action != TransferAction::KeepBoth {
         rename_without_replace(&staged, &directory.join(name))?;

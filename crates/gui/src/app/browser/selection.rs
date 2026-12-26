@@ -402,6 +402,17 @@ impl Browser {
         self.selection.range_end = None;
     }
 
+    pub(in crate::app) fn select_file_boundary(&mut self, first: bool) -> bool {
+        if self.visible.is_empty() || self.search_error().is_some() {
+            return false;
+        }
+        let target = if first { 0 } else { self.visible.len() - 1 };
+        self.select_entry(self.visible[target], Modifiers::default());
+        self.restore_row = None;
+        self.reveal_row = Some(target);
+        true
+    }
+
     pub(super) fn move_selection(
         &mut self,
         direction: FileSelectionDirection,
@@ -717,6 +728,31 @@ mod tests {
                 if clear { &[][..] } else { &["5"][..] }
             );
         }
+    }
+
+    #[test]
+    fn home_and_end_select_the_edges_in_visible_order() {
+        let mut browser = browser_with_entries();
+        browser.visible = vec![5, 3, 1];
+        assert!(browser.select_file_boundary(true));
+        browser.set_search_pattern(
+            "[135]",
+            super::super::SearchOptions {
+                regex: true,
+                ..Default::default()
+            },
+        );
+        assert!(browser.select_file_boundary(true));
+        assert_eq!(selected_names(&browser), ["5"]);
+        assert_eq!(browser.reveal_row, Some(0));
+        assert!(browser.move_selection(FileSelectionDirection::Down, None, false));
+        assert_eq!(selected_names(&browser), ["3"]);
+        assert!(browser.select_file_boundary(false));
+        assert_eq!(selected_names(&browser), ["1"]);
+        assert_eq!(browser.reveal_row, Some(2));
+        browser.visible.clear();
+        assert!(!browser.select_file_boundary(false));
+        assert!(!browser.select_file_boundary(true));
     }
 
     #[test]

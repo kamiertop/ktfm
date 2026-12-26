@@ -5,12 +5,8 @@ use std::path::PathBuf;
 pub enum FileError {
     #[error("请输入有效的文件名")]
     InvalidName,
-    #[error("比较后源文件或目标目录已变化，请重新比较")]
-    CompareChanged,
     #[error("不能将目录放入自身或子目录")]
     RecursiveMove,
-    #[error("复制期间文件已变化，请重新比较")]
-    CopyChanged,
     #[error("源项目或其内容在移动期间发生变化")]
     MoveChanged,
     #[error("源项目或其内容已变化")]

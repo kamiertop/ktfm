@@ -497,7 +497,7 @@ impl App {
                                         Scrollbar::vertical(&scrollbar)
                                             .id("file-grid-scrollbar")
                                             .viewport_from_layout()
-                                            .mode(ScrollbarMode::Always),
+                                            .mode(ScrollbarMode::Scrolling),
                                     ),
                                 )
                             })

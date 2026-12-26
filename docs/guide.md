@@ -20,7 +20,10 @@ Defaults below follow the main branch. Language switching and bilingual command 
 
 ## Search and rename
 
+- Press `Ctrl+L` to select the current path, type a new path and press `Enter` to open it. Press `Ctrl+H` to toggle hidden files in the active pane.
+- Press `/` in the file area and type a name to filter the current folder without searching subfolders. Press `Esc` to clear the filter.
 - After `Ctrl+F`, use `Tab` to switch between names and contents. For path input, `Tab` completes paths. Click **rg** to force content search. The built-in ripgrep libraries search Git-ignored files by default. Extensions and excluded folders accept lists such as `rs,toml` and `target,node_modules`.
+- When search or filter results appear, press `↓` or `Home` to select the first result in the file area, or `End` to select the last one. Press `Enter` to open it.
 - `Ctrl+G` selects visible entries using case-sensitive globs such as `*.{rs,toml}` or `report-??.pdf`. `Ctrl+I` inverts the selection.
 - `Ctrl+Alt+C` copies absolute paths in display order, one per line, replacing any files on the clipboard. The context menu also offers relative paths and URIs.
 
@@ -37,10 +40,6 @@ Occupied destinations prevent direct name swaps. After partial success, `Ctrl+Z`
 ## File operations
 
 `F5` copies and `F6` moves to another pane in the same tab. Both panes must show distinct regular folders. `Ctrl+D` duplicates in place without touching the clipboard.
-
-Run **Compare Folders** from the source pane's command palette. It checks names, types, sizes and modification times at the current level only. It skips content verification. **Copy all missing files** copies only missing non-hidden regular files, skipping directories, symlinks and existing paths.
-
-> **Filtering affects the list only.** The copy action still includes every eligible file. For a subset, select files in the source pane and press `F5`.
 
 - **Retry** — Open **File Operations and History** in the palette. Retry Copy rereads original paths for failed top-level items with known destinations. Check failures inside merged folders, cancellations, moves and deletions manually.
 - **Recovery** — `Delete` moves items to Trash by default. `Ctrl+Delete` and deletion from Trash are permanent. Undo history excludes scripts, terminal operations, link creation and permission changes.

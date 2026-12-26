@@ -30,17 +30,32 @@ pub(in crate::app) fn search_term(input: &str) -> &str {
 }
 
 #[derive(Clone, Copy)]
+pub(in crate::app) enum SearchTarget {
+    Address,
+    Filter,
+    Search,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum SearchUpdate {
     Typing,
     Navigation,
     Refresh,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::app) enum SearchKind {
+    #[default]
+    FileName,
+    Content,
+    LocalFilter,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::app) struct SearchOptions {
     pub case_sensitive: bool,
     pub regex: bool,
-    pub mode: SearchMode,
+    pub mode: SearchKind,
     pub extensions: String,
     pub excluded: String,
     pub git_ignore: bool,
@@ -48,18 +63,30 @@ pub(in crate::app) struct SearchOptions {
 
 impl SearchOptions {
     pub(in crate::app) fn content(&self) -> bool {
-        self.mode == SearchMode::Content
+        self.mode == SearchKind::Content
     }
     pub(in crate::app) fn toggled(mut self) -> Self {
         self.mode = if self.content() {
-            SearchMode::FileName
+            SearchKind::FileName
         } else {
-            SearchMode::Content
+            SearchKind::Content
         };
         self
     }
     pub(in crate::app) fn reset_mode(&mut self) {
-        self.mode = SearchMode::FileName;
+        self.mode = SearchKind::FileName;
+    }
+
+    pub(in crate::app) fn local_filter(&self) -> bool {
+        self.mode == SearchKind::LocalFilter
+    }
+
+    pub(in crate::app) fn accepts_paths(&self) -> bool {
+        self.mode == SearchKind::FileName
+    }
+
+    fn recursive(&self, query: &str) -> bool {
+        !self.local_filter() && !query.is_empty()
     }
 
     fn pattern<'a>(&self, input: &'a str) -> &'a str {
@@ -80,7 +107,8 @@ pub(super) struct BrowseBeforeSearch {
 
 impl App {
     pub(in crate::app) fn recursive_search(&self) -> bool {
-        !self.pane().browser.query.is_empty() && self.location().is_some()
+        let browser = &self.pane().browser;
+        browser.search_options.recursive(&browser.query) && self.location().is_some()
     }
 
     pub(in crate::app) fn show_entry_location(&self) -> bool {
@@ -92,17 +120,42 @@ impl App {
     }
 
     pub(in crate::app) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_location_input(SearchTarget::Search, window, cx);
+    }
+
+    pub(in crate::app) fn focus_location_input(
+        &mut self,
+        target: SearchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.pane_changes_allowed() {
             cx.propagate();
             return;
         }
-        let path = self.location().and_then(Path::to_str).map(str::to_owned);
+        let options = &self.pane().browser.search_options;
+        let reset = !matches!(target, SearchTarget::Search) || options.local_filter();
+        if reset {
+            let mut options = options.clone();
+            options.mode = if matches!(target, SearchTarget::Filter) {
+                SearchKind::LocalFilter
+            } else {
+                SearchKind::FileName
+            };
+            self.reset_path_suggestions();
+            self.update_search("", options, cx);
+        }
+        let path = self
+            .location()
+            .and_then(Path::to_str)
+            .unwrap_or_default()
+            .to_owned();
         let pane = self.pane_mut();
         pane.search_open = true;
         pane.search.update(cx, |input, cx| {
-            if !pane.browser.search_options.content()
-                && input.value().is_empty()
-                && let Some(path) = path
+            if pane.browser.search_options.local_filter() {
+                input.set_value("", window, cx);
+            } else if !pane.browser.search_options.content() && (reset || input.value().is_empty())
             {
                 input.set_value(path, window, cx);
             }
@@ -163,10 +216,10 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         // 导航路径留在输入框中，目录搜索只使用关键词。
-        let input = if options.content() {
-            input
-        } else {
+        let input = if options.accepts_paths() {
             search_term(input)
+        } else {
+            input
         };
         let query = options.pattern(input);
         let browser = &self.pane().browser;
@@ -178,19 +231,9 @@ impl App {
             cx.notify();
             return;
         }
-        if browser.query.is_empty() && !query.is_empty() && self.location().is_some() {
-            let browser = &mut self.pane_mut().browser;
-            browser.search_origin = Some(browser.take_browse_position());
-            if browser.coverage == super::SnapshotCoverage::Complete
-                && let DirectoryState::Ready(snapshot) = &browser.state
-            {
-                browser.search_base = Some(BrowseBeforeSearch {
-                    snapshot: snapshot.clone(),
-                    visible: std::mem::take(&mut browser.visible),
-                    sort: browser.sort,
-                    show_hidden: browser.show_hidden,
-                });
-            }
+        let was_recursive = self.recursive_search();
+        if options.recursive(query) && browser.query.is_empty() && self.location().is_some() {
+            self.pane_mut().browser.remember_before_search();
         }
         self.pane_mut().browser.set_search_pattern(input, options);
         if self.recursive_search() {
@@ -198,7 +241,7 @@ impl App {
             browser.pane_restore = None;
             browser.clear_selection();
             self.start_directory_search(SearchUpdate::Typing, cx);
-        } else if let Some(path) = self.location().map(Path::to_owned) {
+        } else if was_recursive && let Some(path) = self.location().map(Path::to_owned) {
             self.leave_directory_search(&path, cx);
         } else if self.pane().browser.search_error().is_some() {
             let browser = &mut self.pane_mut().browser;
@@ -209,7 +252,7 @@ impl App {
             browser.filtering = FilterPhase::Idle;
             cx.notify();
         } else {
-            self.filter_directory(true, false, cx);
+            self.filter_directory(!self.pane().browser.query.is_empty(), false, cx);
         }
     }
 
@@ -499,11 +542,34 @@ fn empty_snapshot() -> DirectorySnapshot {
 }
 
 impl Browser {
+    fn remember_before_search(&mut self) {
+        self.search_origin = Some(self.take_browse_position());
+        // 刚退出本地过滤时，旧的可见行可能仍在等待后台重算。
+        self.search_base = match &self.state {
+            DirectoryState::Ready(snapshot)
+                if self.coverage == super::SnapshotCoverage::Complete
+                    && self.filtering == FilterPhase::Idle =>
+            {
+                Some(BrowseBeforeSearch {
+                    snapshot: snapshot.clone(),
+                    visible: std::mem::take(&mut self.visible),
+                    sort: self.sort,
+                    show_hidden: self.show_hidden,
+                })
+            }
+            _ => None,
+        };
+    }
+
     pub(in crate::app) fn set_search_pattern(&mut self, input: &str, options: SearchOptions) {
         self.selection_revision += 1;
         options.pattern(input).clone_into(&mut self.query);
         self.matcher = SearchMatcher::new(
-            options.mode,
+            if options.content() {
+                SearchMode::Content
+            } else {
+                SearchMode::FileName
+            },
             &self.query,
             options.case_sensitive,
             options.regex,
@@ -582,6 +648,31 @@ impl Browser {
 mod tests {
     use super::*;
     use vfs::{Entry, EntryKind};
+
+    #[test]
+    fn recursive_search_does_not_save_stale_filtered_rows() {
+        let mut browser = super::super::tests::browser_with_entries();
+        browser.filtering = FilterPhase::Recompute;
+        browser.remember_before_search();
+        assert!(browser.search_base.is_none());
+        assert_eq!(browser.visible, [0, 2, 5, 8]);
+        browser.filtering = FilterPhase::Idle;
+        browser.remember_before_search();
+        assert_eq!(browser.search_base.unwrap().visible, [0, 2, 5, 8]);
+    }
+
+    #[test]
+    fn local_filter_stays_in_the_folder_until_reset() {
+        let mut options = SearchOptions {
+            mode: SearchKind::LocalFilter,
+            ..SearchOptions::default()
+        };
+        assert!(!options.accepts_paths());
+        assert!(!options.recursive("report"));
+        options.reset_mode();
+        assert!(options.recursive("report"));
+        assert!(!options.recursive(""));
+    }
 
     #[test]
     fn navigation_paths_are_distinct_from_search_terms() {

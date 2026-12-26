@@ -172,7 +172,7 @@ impl App {
                         this.set_show_hidden_files(!this.pane().browser.show_hidden, cx);
                     }
                 })),
-            hidden_label,
+            super::keymap::shortcut_tooltip(hidden_label, &shortcuts.toggle_hidden),
         );
 
         let tabs = self.show_tab_bar().then(|| {

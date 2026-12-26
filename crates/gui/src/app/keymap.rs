@@ -44,6 +44,9 @@ actions!(
         PreviousPathSuggestion,
         OpenTerminal,
         OpenPreferences,
+        EditPath,
+        ToggleHidden,
+        FilterDirectory,
         FocusSearch,
         CancelSearch,
         ZoomIn,
@@ -59,6 +62,8 @@ actions!(
         PaneUp,
         PaneDown,
         CloseCurrentPane,
+        SelectFirstFile,
+        SelectLastFile,
         SelectFileUp,
         SelectFileDown,
         SelectFileLeft,
@@ -138,8 +143,23 @@ fn trash_confirmation_keys() -> [KeyBinding; 8] {
     ]
 }
 
+fn address_keys() -> [KeyBinding; 7] {
+    let path = Some("PathInput > Input");
+    let results = Some("SearchResults > Input");
+    let files = Some(ShortcutScope::FileList.context());
+    [
+        KeyBinding::new("down", NextPathSuggestion, path),
+        KeyBinding::new("up", PreviousPathSuggestion, path),
+        KeyBinding::new("down", SelectFirstFile, results),
+        KeyBinding::new("home", SelectFirstFile, results),
+        KeyBinding::new("end", SelectLastFile, results),
+        KeyBinding::new("home", SelectFirstFile, files),
+        KeyBinding::new("end", SelectLastFile, files),
+    ]
+}
+
 pub(super) fn bind_fixed_keys(cx: &mut App) {
-    let file_selection = Some("FileManager && !EmbeddedTerminal && !Input && !OpenWith");
+    let file_selection = Some(ShortcutScope::FileList.context());
     cx.bind_keys([
         KeyBinding::new(
             CANCEL_CLIPBOARD_KEY,
@@ -161,8 +181,6 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
             ),
         ),
         KeyBinding::new("tab", ToggleRipgrep, Some("SearchField > Input")),
-        KeyBinding::new("down", NextPathSuggestion, Some("SearchField > Input")),
-        KeyBinding::new("up", PreviousPathSuggestion, Some("SearchField > Input")),
         KeyBinding::new("up", SelectFileUp, file_selection),
         KeyBinding::new("down", SelectFileDown, file_selection),
         KeyBinding::new("left", SelectFileLeft, file_selection),
@@ -173,6 +191,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
         KeyBinding::new("shift-right", ExtendFileSelectionRight, file_selection),
         KeyBinding::new("enter", OpenSelectedEntry, file_selection),
     ]);
+    cx.bind_keys(address_keys());
     cx.bind_keys(palette_keys());
     cx.bind_keys(pattern_keys());
     cx.bind_keys(trash_confirmation_keys());
@@ -185,6 +204,8 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
 pub(super) enum ShortcutScope {
     /// 文件区持有焦点时生效；内嵌终端聚焦时不拦截终端自身的按键。
     FileArea,
+    /// 裸字符快捷键只能在文本输入框外生效。
+    FileList,
     /// 文件管理器内任意焦点生效（含内嵌终端），用于开关内嵌终端。
     Everywhere,
     /// 仅内嵌终端聚焦时生效，由终端视图处理。
@@ -196,6 +217,7 @@ impl ShortcutScope {
     fn context(self) -> &'static str {
         match self {
             Self::FileArea => "FileManager && !EmbeddedTerminal && !OpenWith",
+            Self::FileList => "FileManager && !EmbeddedTerminal && !OpenWith && !Input",
             Self::Everywhere => "FileManager",
             Self::Terminal => "EmbeddedTerminal",
         }
@@ -205,7 +227,8 @@ impl ShortcutScope {
     fn overlaps(self, other: Self) -> bool {
         !matches!(
             (self, other),
-            (Self::FileArea, Self::Terminal) | (Self::Terminal, Self::FileArea)
+            (Self::FileArea | Self::FileList, Self::Terminal)
+                | (Self::Terminal, Self::FileArea | Self::FileList)
         )
     }
 }
@@ -303,6 +326,9 @@ shortcut_entries! {
     (NavigateBack, navigate_back, ShortcutGroup::Navigation, ShortcutScope::FileArea),
     (NavigateForward, navigate_forward, ShortcutGroup::Navigation, ShortcutScope::FileArea),
     // 文件操作
+    (EditPath, edit_path, ShortcutGroup::Files, ShortcutScope::FileArea),
+    (ToggleHidden, toggle_hidden, ShortcutGroup::View, ShortcutScope::FileArea),
+    (FilterDirectory, filter_directory, ShortcutGroup::Files, ShortcutScope::FileList),
     (FocusSearch, focus_search, ShortcutGroup::Files, ShortcutScope::FileArea),
     #[cfg(target_os = "linux")]
     (OpenFileWith, open_with, ShortcutGroup::Files, ShortcutScope::FileArea),
@@ -422,6 +448,9 @@ pub(super) fn validate(shortcuts: &ShortcutConfig) -> Result<(), String> {
     )];
     for entry in SHORTCUTS {
         for value in (entry.get)(shortcuts) {
+            if value.trim() == "/" && entry.scope != ShortcutScope::FileList {
+                return Err(tr!("shortcut.requires_modifier", label = entry.label()));
+            }
             let key = parse_binding(value, entry.label())?;
             if matches!(key, BindingInput::Mouse(_)) && entry.group != ShortcutGroup::Navigation {
                 return Err(tr!("shortcut.mouse_unsupported", value = entry.label()));
@@ -544,12 +573,12 @@ pub(super) fn parse_shortcut(value: &str, label: &str) -> Result<Keystroke, Stri
     let key = Keystroke::parse_with_os(value, shortcut_os())
         .map_err(|error| tr!("shortcut.invalid", label = label, error = error))?;
     let modifier = key.modifiers.control || key.modifiers.alt || key.modifiers.platform;
-    // 无修饰时只接受功能键：字符键名不会只有一个字符（"f2"、"delete"）。
+    // 裸斜杠由 validate 额外限制在文件列表范围内。
     let bare_typing_key = key.key.chars().count() == 1;
     if value.split_whitespace().count() != 1
         || key.key.is_empty()
         || key.key_char.is_some()
-        || (!modifier && bare_typing_key)
+        || (!modifier && bare_typing_key && value != "/")
     {
         return Err(tr!("shortcut.requires_modifier", label = label));
     }
@@ -619,6 +648,34 @@ mod tests {
     }
 
     #[test]
+    fn slash_only_filters_from_the_file_list() {
+        use super::{FilterDirectory, ShortcutScope};
+        use gpui_kit::{KeyBinding, KeyContext, Keymap};
+        let mut config = ShortcutConfig::default();
+        assert_eq!(config.edit_path, ["ctrl-l"]);
+        assert_eq!(config.toggle_hidden, ["ctrl-h"]);
+        assert_eq!(config.filter_directory, ["/"]);
+        let keys = Keymap::new(vec![KeyBinding::new(
+            "/",
+            FilterDirectory,
+            Some(ShortcutScope::FileList.context()),
+        )]);
+        let key = [parse_shortcut("/", "测试").unwrap()];
+        let matches = |names: &[&str]| {
+            let context = names
+                .iter()
+                .map(|name| KeyContext::parse(name).unwrap())
+                .collect::<Vec<_>>();
+            !keys.bindings_for_input(&key, &context).0.is_empty()
+        };
+        assert!(matches(&["FileManager"]));
+        assert!(!matches(&["FileManager", "SearchField", "Input"]));
+        assert!(!matches(&["FileManager", "EmbeddedTerminal"]));
+        config.rename = std::mem::take(&mut config.filter_directory);
+        assert!(validate(&config).is_err());
+    }
+
+    #[test]
     fn default_shortcuts_are_valid() {
         validate(&ShortcutConfig::default()).unwrap();
     }
@@ -648,6 +705,42 @@ mod tests {
         assert!(validate(shortcuts).is_ok());
         shortcuts.navigate_back = vec![MOUSE_BACK.into()];
         assert!(validate(shortcuts).is_err());
+    }
+
+    #[test]
+    fn address_keys_keep_path_completion_separate_from_results() {
+        use super::{
+            NextPathSuggestion, PreviousPathSuggestion, SelectFirstFile, SelectLastFile,
+            address_keys,
+        };
+        use gpui_kit::{Action as _, KeyContext, Keymap};
+        let keys = Keymap::new(address_keys().into());
+        let action = |key, names: &[&str]| {
+            let context = names
+                .iter()
+                .map(|name| KeyContext::parse(name).unwrap())
+                .collect::<Vec<_>>();
+            keys.bindings_for_input(&[parse_shortcut(key, "测试").unwrap()], &context)
+                .0
+                .first()
+                .map(|binding| binding.action().name())
+        };
+        let results = ["FileManager", "SearchField SearchResults", "Input"];
+        let path = ["FileManager", "SearchField PathInput", "Input"];
+        assert_eq!(action("up", &results), None);
+        assert_eq!(action("down", &results), Some(SelectFirstFile.name()));
+        assert_eq!(action("up", &path), Some(PreviousPathSuggestion.name()));
+        assert_eq!(action("down", &path), Some(NextPathSuggestion.name()));
+        for (key, expected) in [
+            ("home", SelectFirstFile.name()),
+            ("end", SelectLastFile.name()),
+        ] {
+            assert_eq!(action(key, &results), Some(expected));
+            assert_eq!(action(key, &["FileManager"]), Some(expected));
+            assert_eq!(action(key, &path), None);
+            assert_eq!(action(key, &["FileManager", "SearchField", "Input"]), None);
+            assert_eq!(action(key, &["FileManager", "EmbeddedTerminal"]), None);
+        }
     }
 
     #[test]

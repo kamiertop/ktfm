@@ -28,10 +28,8 @@ use gpui_kit::{
 };
 use settings::config::tab::Location;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tools::Tool;
 use uuid::Uuid;
-use vfs::FileIdentity;
 
 pub(super) struct Record {
     text: String,
@@ -45,13 +43,6 @@ enum Command {
     PreviewArchive(PathBuf),
     Tool(Tool),
     Retry(PathBuf, Vec<PathBuf>),
-    Compare(PathBuf, PathBuf),
-    Fill(
-        PathBuf,
-        PathBuf,
-        Arc<[(PathBuf, FileIdentity)]>,
-        FileIdentity,
-    ),
     Transfer(TransferMode, PathBuf),
     More,
     Detail,
@@ -168,18 +159,6 @@ impl App {
                 tr!("archive_preview.title").into(),
                 Command::PreviewArchive(entry.path.clone()),
             ));
-        }
-        if let Some(source) = self.location() {
-            for pane in self.ordered_panes() {
-                if let Some(Location::Directory { path }) = pane.navigation.location()
-                    && path.0 != source
-                {
-                    rows.push((
-                        tr!("palette.compare_folders", value = path.0.display()),
-                        Command::Compare(source.to_owned(), path.0.clone()),
-                    ));
-                }
-            }
         }
         for (i, s) in SHORTCUTS.iter().enumerate() {
             if s.scope != ShortcutScope::Terminal && s.id != "command_palette" {
@@ -465,54 +444,6 @@ impl App {
                     );
                 }
             }
-            Command::Compare(source, target) => {
-                self.open_palette(
-                    vec![(
-                        tr!("palette.comparing_this_folder_level").into(),
-                        Command::Detail,
-                    )],
-                    w,
-                    cx,
-                );
-                let Some(p) = &self.palette else {
-                    return;
-                };
-                let id = p.input.entity_id();
-                let task = cx.background_spawn(async move { compare(&source, &target) });
-                cx.spawn(async move |this, cx| {
-                    let result = task.await;
-                    let _ = this.update(cx, |app, cx| {
-                        if let Some(p) = &mut app.palette
-                            && p.input.entity_id() == id
-                        {
-                            p.rows = result.unwrap_or_else(|e| {
-                                vec![(tr!("palette.comparison_failed", e = e), Command::Detail)]
-                            });
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
-            Command::Fill(source, directory, sources, destination) => {
-                if self.valid_pair(&source, &directory) {
-                    self.run_file_job(
-                        FileJob::Fill {
-                            sources,
-                            directory,
-                            destination,
-                        },
-                        w,
-                        cx,
-                    );
-                } else {
-                    self.show_file_operation_notice(
-                        tr!("palette.folder_changed_compare_again").into(),
-                        true,
-                        cx,
-                    );
-                }
-            }
             Command::Detail | Command::More => {}
         }
     }
@@ -603,79 +534,9 @@ fn retry_plan(
         (!failed.is_empty()).then(|| (dir.to_owned(), failed))
     })
 }
-fn compare(source: &Path, target: &Path) -> std::io::Result<Vec<(String, Command)>> {
-    use std::collections::BTreeMap;
-    use vfs::{EntryKind, read_directory};
-    let destination = FileIdentity::read(&target.canonicalize()?)?;
-    let left = read_directory(source, || false)?;
-    let right = read_directory(target, || false)?;
-    if left.read_errors + right.read_errors != 0 {
-        return Err(std::io::Error::other(tr!(
-            "palette.stopped_comparison_because_some_items_could"
-        )));
-    }
-    let mut index: BTreeMap<_, _> = right.entries.iter().map(|e| (&e.name, e)).collect();
-    let mut rows = Vec::new();
-    let mut missing = Vec::new();
-    for e in left.entries {
-        let status = match index.remove(&e.name) {
-            None if e.kind == EntryKind::File && !e.is_hidden() => {
-                missing.push((
-                    e.path.clone(),
-                    e.identity.ok_or_else(|| {
-                        std::io::Error::other(tr!("palette.could_not_verify_source_file_identity"))
-                    })?,
-                ));
-                tr!("palette.missing_from_destination")
-            }
-            None => tr!("palette.source_only_skipped"),
-            Some(t) if t.kind != e.kind => tr!("palette.different_types"),
-            Some(_) if e.kind != EntryKind::File => tr!("palette.contents_not_compared"),
-            Some(t) if t.size != e.size || t.modified != e.modified => {
-                tr!("palette.size_or_time_differs")
-            }
-            _ => continue,
-        };
-        rows.push((
-            format!("{status} · {}", e.name.to_string_lossy()),
-            Command::Detail,
-        ));
-    }
-    rows.extend(index.values().map(|e| {
-        (
-            tr!("palette.destination_only", value = e.name.to_string_lossy()),
-            Command::Detail,
-        )
-    }));
-    rows.insert(
-        0,
-        (
-            tr!("palette.comparison_summary", value = rows.len()),
-            Command::Detail,
-        ),
-    );
-    if !missing.is_empty() {
-        rows.push((
-            tr!(
-                "palette.copy_all_missing_files_to",
-                value = missing.len(),
-                other = target.display()
-            ),
-            Command::Fill(
-                source.to_owned(),
-                target.to_owned(),
-                missing.into(),
-                destination,
-            ),
-        ));
-    }
-    Ok(rows)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Command, compare};
-    use std::{env, fs, io, process};
+    use std::io;
     #[test]
     fn arrow_navigation_wraps_and_skips_non_commands() {
         let step = |current, forward| super::next_row([0, 2, 5].into_iter(), current, forward);
@@ -706,35 +567,5 @@ mod tests {
         );
         assert!(super::retry_plan(&items, dir, true).is_none());
         assert!(super::retry_plan(&items, None, false).is_none());
-    }
-    #[test]
-    fn fill_only_missing_regular_files() -> io::Result<()> {
-        let root = env::temp_dir().join(format!("ktfm-test-compare-{}", process::id()));
-        fs::create_dir(&root)?;
-        let source = root.join("left");
-        let target = root.join("right");
-        fs::create_dir(&source)?;
-        fs::create_dir(&target)?;
-        fs::create_dir(source.join("folder"))?;
-        for name in ["missing", ".hidden", "shared"] {
-            fs::write(source.join(name), "a")?;
-        }
-        fs::write(target.join("shared"), "different")?;
-        fs::write(target.join("extra"), "b")?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("missing", source.join("link"))?;
-        let rows = compare(&source, &target)?;
-        let planned: Vec<_> = rows
-            .into_iter()
-            .filter_map(|(_, c)| match c {
-                Command::Fill(_, _, paths, _) => {
-                    Some(paths.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(planned, vec![vec![source.join("missing")]]);
-        assert_eq!(fs::read_to_string(target.join("shared"))?, "different");
-        fs::remove_dir_all(root)
     }
 }

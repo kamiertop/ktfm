@@ -40,6 +40,12 @@ pub struct ShortcutConfig {
     pub navigate_back: Vec<String>,
     /// 前往当前标签页的下一条目录历史。
     pub navigate_forward: Vec<String>,
+    /// 编辑当前窗格的地址栏，默认 Ctrl+L。
+    pub edit_path: Vec<String>,
+    /// 切换当前窗格的隐藏文件显示，默认 Ctrl+H。
+    pub toggle_hidden: Vec<String>,
+    /// 仅过滤当前层级，默认 /。
+    pub filter_directory: Vec<String>,
     /// 聚焦当前窗格的搜索框，默认 Ctrl+F。
     pub focus_search: Vec<String>,
     /// 打开所选项目的应用选择器，默认 Ctrl+Enter。
@@ -101,6 +107,9 @@ impl Default for ShortcutConfig {
             command_palette: vec!["ctrl-shift-p".into()],
             navigate_back: vec!["alt-shift-left".into(), MOUSE_BACK.into()],
             navigate_forward: vec!["alt-shift-right".into(), MOUSE_FORWARD.into()],
+            edit_path: vec!["ctrl-l".into()],
+            toggle_hidden: vec!["ctrl-h".into()],
+            filter_directory: vec!["/".into()],
             focus_search: vec!["ctrl-f".into()],
             open_with: vec!["ctrl-enter".into()],
             zoom_in: vec!["ctrl-=".into()],

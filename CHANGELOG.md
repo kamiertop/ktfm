@@ -4,6 +4,19 @@
 
 ## Unreleased
 
+### Added
+
+- Press `Ctrl+L` to edit the current path, `Ctrl+H` to toggle hidden files in the active pane, or `/` to filter names in the current folder. All three shortcuts are configurable.
+- From the address bar, press `↓` or `Home` to select the first search or filter result and `End` to select the last. `Home` and `End` also work in the file area.
+
+### Changed
+
+- Scrollbars in list and grid views now fade out after scrolling stops.
+
+### Removed
+
+- Removed **Compare Folders** and **Copy all missing files** from the command palette. Cross-pane copy (`F5`) and move (`F6`) remain available.
+
 ## v0.3.2
 
 ### Added

@@ -23,7 +23,7 @@ use settings::config::tab::{Location, SplitLayout};
 use settings::config::workspace::Workspace;
 
 use super::bookmarks::{BookmarkProperties, BookmarkRename};
-use super::browser::{FileSelectionDirection, RecentDirectories};
+use super::browser::{FileSelectionDirection, RecentDirectories, SearchTarget};
 use super::file_operations::{
     FileAction, FileClipboard, FileJobs, FileNameEditor, FileOperationNotice, FileProperties,
     RunningFileJob,
@@ -486,6 +486,8 @@ impl Render for App {
         let radius = if square { px(0.) } else { WINDOW_RADIUS };
         // 窗口最大化或全屏时，边框为 0
         let border = if square { px(0.) } else { px(1.) };
+        let searching =
+            self.recursive_search() || self.pane().browser.search_options.local_filter();
         let clipboard_mode = cx.global::<FileClipboard>().cancellable_mode();
         v_flex()
             .id("file-manager")
@@ -498,7 +500,7 @@ impl Render for App {
             .capture_any_mouse_up(cx.listener(Self::finish_page_drag))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_page_drag))
             .font_family(cx.theme().font_family.clone())
-            .key_context(match (clipboard_mode, self.recursive_search()) {
+            .key_context(match (clipboard_mode, searching) {
                 (Some(TransferMode::Move), true) => "FileManager PendingFileCut SearchingDirectory",
                 (Some(TransferMode::Move), false) => "FileManager PendingFileCut",
                 (Some(TransferMode::Copy), false) => "FileManager PendingFileCopy",
@@ -552,6 +554,34 @@ impl Render for App {
             )
             .on_action(cx.listener(|this, action: &FileAction, window, cx| {
                 this.file_shortcut(*action, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keymap::EditPath, window, cx| {
+                let pane_id = this.tab().focused_pane().id;
+                this.with_pane(pane_id, |this| {
+                    this.focus_location_input(SearchTarget::Address, window, cx)
+                });
+            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::FilterDirectory, window, cx| {
+                    if !this.focus.is_focused(window) {
+                        cx.propagate();
+                        return;
+                    }
+                    let pane_id = this.tab().focused_pane().id;
+                    this.with_pane(pane_id, |this| {
+                        this.focus_location_input(SearchTarget::Filter, window, cx)
+                    });
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ToggleHidden, window, cx| {
+                if this.focus.is_focused(window)
+                    && this.pane_changes_allowed()
+                    && !this.at_trash_root()
+                {
+                    this.set_show_hidden_files(!this.pane().browser.show_hidden, cx);
+                } else {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &keymap::FocusSearch, window, cx| {
                 let pane_id = this.tab().focused_pane().id;
@@ -631,6 +661,14 @@ impl Render for App {
             }))
             .on_action(cx.listener(|this, _: &PaneDown, window, cx| {
                 this.focus_split_pane(SplitLayout::Stacked, true, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::SelectFirstFile, window, cx| {
+                    this.focus_file_boundary(true, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::SelectLastFile, window, cx| {
+                this.focus_file_boundary(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::SelectFileUp, window, cx| {
                 this.move_file_selection(FileSelectionDirection::Up, false, window, cx);

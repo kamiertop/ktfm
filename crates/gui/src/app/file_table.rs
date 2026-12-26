@@ -847,7 +847,8 @@ impl App {
                     .focus_ring(false)
                     .header_row_height(HEADER_HEIGHT)
                     .with_size(row_height)
-                    .scrollbar_visible(false, true),
+                    .scrollbar_visible(false, true)
+                    .scrollbar_mode(ScrollbarMode::Scrolling),
             )
             // DataTable 会截获表身的右键，给末行之后的空白接回文件区菜单。
             .when(
@@ -878,7 +879,7 @@ impl App {
                                 .id("file-list-scrollbar")
                                 .viewport_from_layout()
                                 .scroll_size(size(Pixels::ZERO, row_height * row_count))
-                                .mode(ScrollbarMode::Always)
+                                .mode(ScrollbarMode::Scrolling)
                                 .styles(|style| style.track(|track| track.width(SCROLLBAR_WIDTH))),
                         ),
                 )

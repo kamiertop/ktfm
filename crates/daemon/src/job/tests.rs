@@ -1,49 +1,8 @@
 use std::process::Command;
+use vfs::FileIdentity;
 
 use super::*;
 
-#[test]
-fn fill_rechecks_sources_and_destination_and_never_overwrites() -> io::Result<()> {
-    use std::fs;
-    let root = tempfile::tempdir()?;
-    let directory = root.path().join("out");
-    fs::create_dir(&directory)?;
-    let destination = FileIdentity::read(&directory)?;
-    let mut sources = Vec::new();
-    for name in ["changed", "already", "ok"] {
-        let path = root.path().join(name);
-        fs::write(&path, "source")?;
-        let id = FileIdentity::read(&path)?;
-        sources.push((path, id));
-    }
-    let job = || FileJob::Fill {
-        sources: sources.clone().into(),
-        directory: directory.clone(),
-        destination,
-    };
-    fs::remove_file(&sources[0].0)?;
-    fs::create_dir(&sources[0].0)?;
-    fs::write(sources[0].0.join("child"), "child")?;
-    fs::write(directory.join("already"), "existing")?;
-    let outcome = job().run();
-    assert_eq!(outcome.items.len(), 3);
-    assert!(outcome.items[0].result.is_err());
-    assert_eq!(
-        outcome.items[1].result.as_ref().unwrap_err().kind(),
-        io::ErrorKind::AlreadyExists
-    );
-    assert_eq!(outcome.changed_items().count(), 1);
-    assert_eq!(outcome.undo.len(), 1);
-    assert!(!directory.join("changed").exists());
-    assert_eq!(fs::read_to_string(directory.join("already"))?, "existing");
-    assert_eq!(fs::read_to_string(directory.join("ok"))?, "source");
-    fs::rename(&directory, root.path().join("old"))?;
-    fs::create_dir(&directory)?;
-    let replaced = job().run();
-    assert!(replaced.items.iter().all(|i| i.result.is_err()));
-    assert_eq!(fs::read_dir(directory)?.count(), 0);
-    Ok(())
-}
 #[test]
 fn cancelling_a_move_stops_before_the_next_item_and_records_completed_items() {
     let control = archive::JobControl::default();

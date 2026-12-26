@@ -59,7 +59,7 @@ Open the command palette with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>.
 | Open terminal | <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> |
 | Configure shortcuts | `Ctrl+P` → **Shortcuts** |
 
-The [user guide](docs/guide.md) covers comparing folders, retrying failed copies, adding scripts, creating archives and configuring desktop integration.
+The [user guide](docs/guide.md) covers retrying failed copies, adding scripts, creating archives and configuring desktop integration.
 
 ## Build from source
 

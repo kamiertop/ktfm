@@ -65,24 +65,33 @@ impl App {
             (theme.muted.opacity(0.35), toolbar_border_color(theme))
         };
         let field = if searching {
-            let (scope, _) = self.location_appearance(self.current_location(), cx);
-            let path_input = !self.pane().browser.search_options.content()
-                && is_navigation_path(&self.pane().search.read(cx).value());
+            let options = &self.pane().browser.search_options;
+            let local = options.local_filter();
+            let scope = if local {
+                tr!("search.current_folder").to_owned()
+            } else {
+                self.location_appearance(self.current_location(), cx).0
+            };
+            let path_input =
+                options.accepts_paths() && is_navigation_path(&self.pane().search.read(cx).value());
             let input = h_flex()
                 .flex_1()
                 .min_w_0()
-                .when(width >= px(340.) && !path_input, |field| {
-                    field.child(
-                        div()
-                            .ml_2()
-                            .pr_2()
-                            .max_w(px(112.))
-                            .truncate()
-                            .text_xs()
-                            .text_color(foreground)
-                            .child(scope),
-                    )
-                })
+                .when(
+                    (local || width >= px(340.)) && !tight && !path_input,
+                    |field| {
+                        field.child(
+                            div()
+                                .ml_2()
+                                .pr_2()
+                                .max_w(px(112.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(foreground)
+                                .child(scope),
+                        )
+                    },
+                )
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&self.pane().search)
@@ -444,15 +453,18 @@ impl App {
                         .child(div().px_1().text_color(cx.theme().danger).child("!")),
                 )
             })
-            .when(self.location().is_some(), |bar| {
-                bar.child(button(
-                    "search-ripgrep",
-                    "rg",
-                    tr!("search.search_file_contents_tab"),
-                    options.content(),
-                    options.clone().toggled(),
-                ))
-            })
+            .when(
+                self.location().is_some() && !options.local_filter(),
+                |bar| {
+                    bar.child(button(
+                        "search-ripgrep",
+                        "rg",
+                        tr!("search.search_file_contents_tab"),
+                        options.content(),
+                        options.clone().toggled(),
+                    ))
+                },
+            )
             .child(button(
                 "search-case-sensitive",
                 "Aa",

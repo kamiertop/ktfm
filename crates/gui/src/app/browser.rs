@@ -32,7 +32,7 @@ mod search;
 pub(super) use search::is_navigation_path;
 mod selection;
 
-pub(super) use search::SearchOptions;
+pub(super) use search::{SearchOptions, SearchTarget};
 pub(super) use selection::{FileSelectionDirection, PendingSelection, SelectionHitboxes};
 use selection::{Selection, SelectionDrag};
 

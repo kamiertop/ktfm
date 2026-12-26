@@ -78,9 +78,7 @@ pub fn file_error(error: &std::io::Error) -> String {
     };
     match reason {
         FileError::InvalidName => tr!("operation.invalid_name").into(),
-        FileError::CompareChanged => tr!("operation.compare_changed").into(),
         FileError::RecursiveMove => tr!("operation.recursive_move").into(),
-        FileError::CopyChanged => tr!("operation.copy_changed").into(),
         FileError::MoveChanged => tr!("operation.move_changed").into(),
         FileError::ContentChanged => tr!("operation.content_changed").into(),
         FileError::ItemChanged => tr!("operation.item_changed").into(),
