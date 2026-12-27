@@ -111,6 +111,28 @@ fn releases_thumbnail_work_only_when_no_pane_needs_it() {
     thumbnails.release_pane(right);
     assert!(!shared_cancelled.is_cancelled());
     assert_eq!(thumbnails.pending[&shared].panes, [] as [Uuid; 0]);
+
+    // 新目录预取不打断旧任务，首屏缺少槽位时才让出。
+    thumbnails.generating = 1;
+    thumbnails.generation_limit = 1;
+    thumbnails.visible_panes.push(left);
+    thumbnails.enqueue_generation(key("/new/nearby.mp4"));
+    assert!(!shared_cancelled.is_cancelled());
+    let visible = key("/new/visible.mp4");
+    thumbnails.update_viewport(
+        left,
+        HashMap::from([(
+            visible.clone(),
+            ThumbnailPriority {
+                visible: true,
+                order: 0,
+            },
+        )]),
+    );
+    thumbnails.enqueue_generation(visible);
+    assert!(shared_cancelled.is_cancelled());
+    assert!(!thumbnails.pending.contains_key(&shared));
+    assert_eq!(thumbnails.generating, 1);
 }
 
 #[test]

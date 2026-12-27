@@ -324,7 +324,7 @@ impl Thumbnails {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
         let disk = self.disk.clone();
         let stopped = cancelled.clone();
-        let job = cx.background_executor().spawn_with_priority(Priority::Low, async move {
+        let job = cx.background_executor().spawn_with_priority(self.job_priority(&key), async move {
             if stopped.is_cancelled() {
                 return None;
             }
@@ -381,7 +381,7 @@ impl Thumbnails {
             .ok()
             .and_then(|age| STABLE_FILE_AGE.checked_sub(age))
         else {
-            self.backlog.push_back(key);
+            self.enqueue_generation(key);
             return;
         };
         let timer = cx.background_executor().timer(delay);
@@ -390,12 +390,34 @@ impl Thumbnails {
             if !cancelled.is_cancelled() {
                 let _ = app.update(cx, |app, cx| {
                     let visible_panes = app.visible_thumbnail_panes();
-                    app.thumbnails.backlog.push_back(key);
+                    app.thumbnails.enqueue_generation(key);
                     app.thumbnails.pump(&visible_panes, cx);
                 });
             }
         })
         .detach();
+    }
+
+    fn job_priority(&self, key: &ThumbnailKey) -> Priority {
+        if self.is_pinned(key) {
+            Priority::Medium
+        } else {
+            Priority::Low
+        }
+    }
+
+    fn enqueue_generation(&mut self, key: ThumbnailKey) {
+        // 可见项缺少生成槽位时，让一个已无人查看的任务退出。等原任务回调再释放计数。
+        if self.generating >= self.generation_limit
+            && self.is_pinned(&key)
+            && let Some(obsolete) = self.pending.iter().find_map(|(key, pending)| {
+                (pending.generating && pending.panes.is_empty()).then(|| key.clone())
+            })
+            && let Some(pending) = self.pending.remove(&obsolete)
+        {
+            pending.cancelled.cancel();
+        }
+        self.backlog.push_back(key);
     }
 
     /// 优先服务选中窗格，忽略已经滚出网格绑定范围的预览。
@@ -436,15 +458,16 @@ impl Thumbnails {
         let renderer = cx.svg_renderer();
         let job_key = key.clone();
         let pending = self.pending.get_mut(&key).expect("生成任务仍在等待");
-        // 已启动的生成继续写入共享缓存，返回目录时可以直接复用。
+        // 没有可见项等待时，允许已启动的生成继续写入共享缓存。
         pending.generating = true;
         let cancelled = pending.cancelled.clone();
         let executor = cx.background_executor().clone();
         let stopped = cancelled.clone();
-        // 磁盘缓存读取和目录扫描优先，生成任务只占用后台空闲槽位。
+        // 可见项使用普通优先级，预取只占后台空闲槽位。
+        let priority = self.job_priority(&key);
         let job = cx
             .background_executor()
-            .spawn_with_priority(Priority::Low, async move {
+            .spawn_with_priority(priority, async move {
                 let is_cancelled = || stopped.is_cancelled();
                 if is_cancelled() {
                     return None;

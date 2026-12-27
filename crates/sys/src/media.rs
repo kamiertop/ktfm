@@ -70,6 +70,8 @@ pub fn thumbnail_at_size(
             "1",
             "-c:v",
             "png",
+            "-compression_level",
+            "1",
             "-f",
             "image2pipe",
             "pipe:1",
@@ -181,11 +183,33 @@ fn read_media_output(mut command: Command, cancelled: impl Fn() -> bool) -> Opti
 }
 
 fn wait_for_media(child: &mut Child, cancelled: impl Fn() -> bool) -> bool {
+    #[cfg(target_os = "linux")]
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
+        process::{Pid, PidfdFlags, pidfd_open},
+    };
+
+    // 子进程退出时立即唤醒，同时定期检查取消请求。旧内核沿用轮询。
+    #[cfg(target_os = "linux")]
+    let mut pidfd = pidfd_open(Pid::from_child(child), PidfdFlags::empty()).ok();
+    let interval = Duration::from_millis(15);
+    #[cfg(target_os = "linux")]
+    let timeout = Timespec::try_from(interval).expect("轮询间隔可表示为系统时间");
     let deadline = Instant::now() + TIMEOUT;
     while !cancelled() && Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Ok(None) => {
+                #[cfg(target_os = "linux")]
+                if let Some(fd) = &pidfd {
+                    let mut fds = [PollFd::new(fd, PollFlags::IN)];
+                    if poll(&mut fds, Some(&timeout)).is_ok() {
+                        continue;
+                    }
+                    pidfd = None;
+                }
+                thread::sleep(interval);
+            }
             Err(_) => break,
         }
     }
