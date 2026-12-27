@@ -210,6 +210,14 @@ pub fn open_terminal(directory: &Path, program: &str) -> io::Result<std::process
 /// $PATH。返回解析到的完整路径。
 #[must_use]
 pub fn resolve_executable(token: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH");
+    resolve_executable_in(token, path.iter().flat_map(std::env::split_paths))
+}
+
+pub(crate) fn resolve_executable_in(
+    token: &str,
+    directories: impl Iterator<Item = PathBuf>,
+) -> Option<PathBuf> {
     #[cfg(unix)]
     fn is_executable(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
@@ -226,8 +234,7 @@ pub fn resolve_executable(token: &str) -> Option<PathBuf> {
     if token.contains('/') {
         return is_executable(Path::new(token)).then(|| PathBuf::from(token));
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    directories
         .map(|dir| dir.join(token))
         .find(|full| is_executable(full))
 }

@@ -89,6 +89,8 @@ extensions = ["jpg", "jpeg", "png"]
 args = ["{path}"]
 ```
 
+程序可以填写绝对路径或可执行文件名。在 Linux 上，ktfm 先查找自身的 `PATH`。如果找不到程序名，会启动 `$SHELL` 的交互式会话读取 `PATH`，并在查找成功后将该路径传给脚本。Shell 别名和函数不能作为程序名。
+
 单选匹配项时脚本出现在右键菜单和命令面板。`target` 可选 `file`、`directory`、`any`。扩展名不带点，忽略 ASCII 大小写。工作目录为选中项的父目录。`args` 每项是独立参数，支持 `{path}`、`{parent}`、`{name}`、`{stem}`，不经 Shell 展开。
 
 ### 桌面集成

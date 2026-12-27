@@ -7636,6 +7636,7 @@ dependencies = [
 name = "sys"
 version = "0.4.0"
 dependencies = [
+ "async-io",
  "async-process",
  "clipboard-rs",
  "crc32fast",

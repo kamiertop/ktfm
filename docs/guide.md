@@ -89,6 +89,8 @@ extensions = ["jpg", "jpeg", "png"]
 args = ["{path}"]
 ```
 
+Enter an absolute path or an executable name. On Linux, ktfm checks its own `PATH` first. If the name is missing, ktfm reads `PATH` from an interactive session of `$SHELL` and passes that search path to the script when it finds the executable. Shell aliases and functions are not supported.
+
 Matching actions appear in the context menu and palette for a single selection. `target` accepts `file`, `directory` or `any`. Extensions omit dots and ignore ASCII case. The working directory is the item's parent. Each `args` entry passes as one argument without shell expansion. Placeholders include `{path}`, `{parent}`, `{name}` and `{stem}`.
 
 ### Desktop integration

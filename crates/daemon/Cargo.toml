@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 thiserror.workspace = true
 archive = { path = "../archive" }
-async-io = "2.7"
+async-io.workspace = true
 grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
