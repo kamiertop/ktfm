@@ -2,7 +2,7 @@
 
 [简体中文](docs/CHANGELOG_CN.md) · [Back to ktfm](README.md)
 
-## Unreleased
+## v0.4.0
 
 ### Added
 
@@ -12,6 +12,16 @@
 ### Changed
 
 - Scrollbars in list and grid views now fade out after scrolling stops.
+- Batch rename now shows original and new names side by side and highlights the characters that change.
+- The command palette shows keyboard hints. Empty folders, empty search results and an empty trash now offer guidance.
+- Click a blank area in the file view or switch panes to close an empty search field.
+- A clearer border marks the focused pane. The split layout now supports up to three columns with two panes per column.
+- Directory views share more data to reduce memory use. Visible thumbnails take priority over background work, and FFmpeg previews spend less time waiting for the process to exit.
+
+### Fixed
+
+- Returning to a folder after moving files out of it no longer briefly shows the old file list.
+- The title bar divider stays aligned in narrow windows.
 
 ### Removed
 
