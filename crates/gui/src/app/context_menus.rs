@@ -144,10 +144,12 @@ impl MenuScope {
                 &[Properties],
             ],
             Self::Folder => &[
-                &[Open, NewTab, NewWindow, NewSplit, Terminal, OpenWith],
-                &[Cut, Copy, CopyPath, Duplicate, Paste],
-                &[Rename, Compress, Bookmark, Tags, Scripts],
+                &[Open],
+                &[Cut, Copy, Paste, Rename],
                 &[Trash],
+                &[CopyPath, Duplicate, Compress],
+                &[NewTab, NewWindow, NewSplit, Terminal, OpenWith],
+                &[Bookmark, Tags, Scripts],
                 &[Properties],
             ],
             Self::Background => &[
@@ -265,5 +267,29 @@ impl MenuEntries {
             };
         }
         menu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContextMenuLayout, MenuItem, MenuScope};
+
+    #[test]
+    fn folder_menu_prioritizes_file_actions_unless_reordered() {
+        use MenuItem::{Copy, Cut, NewTab, Open, Paste, Rename, Trash};
+
+        let order = |layout| {
+            MenuScope::Folder
+                .ordered(layout)
+                .into_iter()
+                .map(|(item, _)| item)
+                .collect::<Vec<_>>()
+        };
+        assert!(order(None).starts_with(&[Open, Cut, Copy, Paste, Rename, Trash]));
+        let custom = ContextMenuLayout {
+            order: vec![NewTab.key().into(), Open.key().into()],
+            ..ContextMenuLayout::default()
+        };
+        assert!(order(Some(&custom)).starts_with(&[NewTab, Open, Cut, Copy]));
     }
 }
