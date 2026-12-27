@@ -252,6 +252,7 @@ pub(super) struct Preferences {
     page: Page,
     menu_scope: MenuScope,
     script_editor: Option<scripts::Editor>,
+    pending_script_edit: Option<scripts::EditRequest>,
     font_controls: appearance::FontControls,
     draft: PreferenceValues,
     /// 正在录制的动作下标和绑定下标。绑定下标等于现有数量时追加。
@@ -416,6 +417,7 @@ impl App {
                     handler: Preferences::query_handler(false, cx),
                     menu_scope: MenuScope::default(),
                     script_editor: None,
+                    pending_script_edit: None,
                     shortcut_search,
                     shortcut_focus,
                     search_capture: false,
@@ -669,6 +671,9 @@ impl Preferences {
                         if saved.is_none()
                             || this.draft.context_menus == this.baseline.context_menus
                         {
+                            if let Some(request) = this.pending_script_edit.take() {
+                                this.edit_script(request, window, cx);
+                            }
                             cx.notify();
                         } else {
                             this.save(window, cx);
@@ -711,6 +716,9 @@ impl Preferences {
                     })
                     .when(!active, |row| row.hover(|style| style.bg(palette.hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if page != Page::Scripts {
+                            this.pending_script_edit = None;
+                        }
                         this.page = page;
                         #[cfg(target_os = "linux")]
                         if page == Page::General

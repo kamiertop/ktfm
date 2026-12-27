@@ -13,6 +13,11 @@ use super::{Preferences, preference_choice, preference_segments};
 use crate::components::icon_button;
 use uuid::Uuid;
 
+pub(super) enum EditRequest {
+    Add,
+    Edit(Uuid),
+}
+
 pub(super) struct Editor {
     original: Option<CustomAction>,
     name: Entity<InputState>,
@@ -134,17 +139,28 @@ impl Editor {
     }
 }
 impl Preferences {
-    fn edit_script(&mut self, id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() {
+    pub(super) fn edit_script(
+        &mut self,
+        request: EditRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 保存开关或排序时仍接受点击，等保存或回滚后再按 ID 读取最新脚本。
+        if self.saving {
+            self.pending_script_edit = Some(request);
             return;
         }
-        let original = if let Some(id) = id {
-            let Some(action) = self.draft.custom_actions.iter().find(|a| a.id == id) else {
-                return;
-            };
-            Some(action.clone())
-        } else {
-            None
+        if self.choosing_path {
+            return;
+        }
+        let original = match request {
+            EditRequest::Add => None,
+            EditRequest::Edit(id) => {
+                let Some(action) = self.draft.custom_actions.iter().find(|a| a.id == id) else {
+                    return;
+                };
+                Some(action.clone())
+            }
         };
         self.error = None;
         self.script_editor = Some(Editor::new(original, window, cx));
@@ -241,7 +257,6 @@ impl Preferences {
         if let Some(editor) = &self.script_editor {
             return self.script_form(editor, cx).into_any_element();
         }
-        let busy = self.busy();
         let muted = cx.theme().muted_foreground;
         let scripts = &self.draft.custom_actions;
         v_flex()
@@ -255,9 +270,9 @@ impl Preferences {
                             .primary()
                             .small()
                             .label(tr!("script.add_script"))
-                            .disabled(busy)
+                            .disabled(self.choosing_path)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.edit_script(None, window, cx)
+                                this.edit_script(EditRequest::Add, window, cx)
                             })),
                     ),
             )
@@ -373,9 +388,9 @@ impl Preferences {
                 Button::new("edit")
                     .small()
                     .label(tr!("script.edit"))
-                    .disabled(busy)
+                    .disabled(self.choosing_path)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_script(Some(script_id), window, cx)
+                        this.edit_script(EditRequest::Edit(script_id), window, cx)
                     })),
             )
     }

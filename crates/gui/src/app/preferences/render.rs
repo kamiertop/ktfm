@@ -83,6 +83,7 @@ impl Render for Preferences {
                 }
                 // Esc 退出当前交互，不关闭设置窗口。
                 if this.recording.is_some() || this.search_capture || this.saving {
+                    this.pending_script_edit = None;
                     cx.stop_propagation();
                     return;
                 }
