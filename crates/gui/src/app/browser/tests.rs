@@ -71,7 +71,7 @@ pub(super) fn browser_with_entries() -> Browser {
         })
         .into(),
     );
-    browser.visible = vec![0, 2, 5, 8];
+    browser.visible = vec![0, 2, 5, 8].into();
     browser
 }
 
@@ -120,7 +120,7 @@ fn copying_a_pane_preserves_search_and_both_positions_without_consuming_them() {
 #[test]
 fn tab_switch_keeps_search_and_pre_search_positions_separate() {
     let mut browser = browser_with_entries();
-    browser.visible = vec![0, 2, 5, 8];
+    browser.visible = vec![0, 2, 5, 8].into();
     browser.select_entry(2, Modifiers::default());
     browser.restore_row = Some(super::RowRestore {
         position: 1,
@@ -172,7 +172,7 @@ fn reuses_recent_directory_only_with_matching_view_and_fresh_snapshot() {
 
     let cached = cache.get(path, &browser).unwrap();
     assert!(Arc::ptr_eq(&cached.snapshot, &snapshot));
-    assert_eq!(cached.visible, browser.visible);
+    assert!(Arc::ptr_eq(&cached.visible, &browser.visible));
     browser.show_hidden = true;
     assert!(cache.get(path, &browser).is_none());
     browser.show_hidden = false;
@@ -204,7 +204,7 @@ fn filling_a_partial_directory_keeps_an_untouched_viewport_at_the_top() {
         _ => panic!("测试快照应已加载"),
     };
     let mut visible = browser.visible.clone();
-    visible.reverse();
+    Arc::make_mut(&mut visible).reverse();
     browser.replace_snapshot(snapshot, visible, None);
     assert!(browser.restore_row.is_none());
 }
@@ -213,11 +213,11 @@ fn filling_a_partial_directory_keeps_an_untouched_viewport_at_the_top() {
 fn grid_scrollbar_uses_all_row_heights_after_initial_enumeration() {
     let mut browser = browser_with_entries();
     browser.coverage = super::SnapshotCoverage::Partial;
-    browser.visible.truncate(4);
+    Arc::make_mut(&mut browser.visible).truncate(4);
     browser.prepare_grid_scroll(3, px(100.), px(80.));
     assert!(!browser.scrollbar_ready());
 
-    browser.visible.extend([4, 5, 6, 7, 8]);
+    Arc::make_mut(&mut browser.visible).extend([4, 5, 6, 7, 8]);
     browser.coverage = super::SnapshotCoverage::Complete;
     browser.prepare_grid_scroll(3, px(100.), px(80.));
     assert!(browser.scrollbar_ready());
@@ -237,13 +237,13 @@ fn grid_scrollbar_uses_all_row_heights_after_initial_enumeration() {
 #[test]
 fn grid_appends_search_rows_without_moving_the_scroll_anchor() {
     let mut browser = browser_with_entries();
-    browser.visible = vec![0, 1, 2, 3, 4];
+    browser.visible = vec![0, 1, 2, 3, 4].into();
     browser.prepare_grid_scroll(3, px(100.), px(80.));
     browser.grid_scroll.scroll_to(gpui_kit::ListOffset {
         item_ix: 1,
         offset_in_item: px(12.),
     });
-    browser.visible.extend([5, 6, 7, 8]);
+    Arc::make_mut(&mut browser.visible).extend([5, 6, 7, 8]);
     browser.prepare_grid_scroll(3, px(100.), px(80.));
     assert_eq!(browser.grid_scroll.item_count(), 3);
     let top = browser.grid_scroll.logical_scroll_top();

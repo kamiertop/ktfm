@@ -1,12 +1,14 @@
 //! 目录快照、文件名搜索和排序。
 
+use hashbrown::{HashTable, hash_table};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
-use vfs::{Directory, EntryKind, EntryOrigin, FileIdentity, PathEntryReader};
+use vfs::{Directory, EntryKind, EntryOrigin, FileIdentity, PathEntryReader, TrashOrigin};
 
 mod counts;
 mod ripgrep;
@@ -19,10 +21,12 @@ pub use search::search_directory;
 pub use sort::{FileSort, SortColumn, SortDirection, type_sort_key};
 
 /// 一次浏览读取的结果，以及按路径定位条目的索引。
+#[derive(Clone)]
 pub struct DirectorySnapshot {
     pub previews: Previews,
     pub directory: Directory,
-    pub indices: HashMap<PathBuf, usize>,
+    indices: HashTable<usize>,
+    hasher: RandomState,
 }
 
 impl DirectorySnapshot {
@@ -48,7 +52,7 @@ impl DirectorySnapshot {
                     if is_cancelled() {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
-                    entry.origin = EntryOrigin::Trash {
+                    entry.origin = EntryOrigin::Trash(Box::new(TrashOrigin {
                         original_path: info
                             .original_path
                             .as_ref()
@@ -56,7 +60,7 @@ impl DirectorySnapshot {
                         deletion_date: info.deletion_date.clone(),
                         identity: FileIdentity::read(&entry.path).ok(),
                         top_level: false,
-                    };
+                    }));
                 }
                 directory
             }
@@ -87,34 +91,74 @@ impl DirectorySnapshot {
     /// 为已有目录结果建立路径索引。
     #[must_use]
     pub fn new(directory: Directory) -> Self {
-        let indices = directory
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.path.clone(), index))
-            .collect();
-        Self {
+        let mut snapshot = Self {
+            indices: HashTable::with_capacity(directory.entries.len()),
+            hasher: RandomState::new(),
             directory,
-            indices,
             previews: HashMap::new(),
+        };
+        snapshot.reindex();
+        snapshot
+    }
+
+    // 索引只存下标，路径由条目持有。删除或重排条目后须重建索引。
+    fn reindex(&mut self) {
+        self.indices.clear();
+        for (index, entry) in self.directory.entries.iter().enumerate() {
+            index_entry(
+                &mut self.indices,
+                &self.hasher,
+                &self.directory.entries,
+                &entry.path,
+            )
+            .insert(index);
         }
+    }
+
+    #[must_use]
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        self.indices
+            .find(self.hasher.hash_one(path), |&i| {
+                self.directory.entries[i].path == path
+            })
+            .copied()
+    }
+
+    pub fn remove_paths(&mut self, paths: &std::collections::HashSet<PathBuf, impl BuildHasher>) {
+        self.directory
+            .entries
+            .retain(|entry| !paths.contains(&entry.path));
+        self.previews.retain(|path, _| !paths.contains(path));
+        self.reindex();
     }
 
     /// 追加搜索结果，保持已显示条目的索引稳定。
     pub fn append(&mut self, batch: Directory) {
+        let entries = &mut self.directory.entries;
         for entry in batch.entries {
-            match self.indices.entry(entry.path.clone()) {
-                std::collections::hash_map::Entry::Occupied(index) => {
-                    self.directory.entries[*index.get()] = entry;
-                }
-                std::collections::hash_map::Entry::Vacant(index) => {
-                    index.insert(self.directory.entries.len());
-                    self.directory.entries.push(entry);
+            match index_entry(&mut self.indices, &self.hasher, entries, &entry.path) {
+                hash_table::Entry::Occupied(index) => entries[*index.get()] = entry,
+                hash_table::Entry::Vacant(index) => {
+                    index.insert(entries.len());
+                    entries.push(entry);
                 }
             }
         }
         self.directory.read_errors += batch.read_errors;
     }
+}
+
+fn index_entry<'a>(
+    indices: &'a mut HashTable<usize>,
+    hasher: &RandomState,
+    entries: &[vfs::Entry],
+    path: &Path,
+) -> hash_table::Entry<'a, usize> {
+    indices.entry(
+        hasher.hash_one(path),
+        |&i| entries[i].path == path,
+        |&i| hasher.hash_one(&entries[i].path),
+    )
 }
 
 /// 目录快照的读取来源，包括已失效的标签。
@@ -134,7 +178,6 @@ fn read_trash(cancelled: impl Fn() -> bool) -> io::Result<Directory> {
         entries: Vec::new(),
         read_errors: 0,
     };
-    let mut dated_entries = Vec::new();
     for path in trash.paths(&cancelled) {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -154,23 +197,22 @@ fn read_trash(cancelled: impl Fn() -> bool) -> io::Result<Directory> {
         if let Some(name) = original_path.as_deref().and_then(Path::file_name) {
             name.clone_into(&mut entry.name);
         }
-        entry.origin = EntryOrigin::Trash {
+        entry.origin = EntryOrigin::Trash(Box::new(TrashOrigin {
             original_path,
-            deletion_date: info.deletion_date.clone(),
+            deletion_date: info.deletion_date,
             identity,
             top_level: true,
-        };
-        dated_entries.push((info.deletion_date, entry));
+        }));
+        directory.entries.push(entry);
     }
-    order_trash_entries(&mut dated_entries);
-    directory.entries = dated_entries.into_iter().map(|(_, entry)| entry).collect();
+    order_trash_entries(&mut directory.entries);
     Ok(directory)
 }
 
-fn order_trash_entries(entries: &mut [(Option<String>, vfs::Entry)]) {
-    entries.sort_unstable_by(|(date_a, a), (date_b, b)| {
-        date_b
-            .cmp(date_a)
+fn order_trash_entries(entries: &mut [vfs::Entry]) {
+    entries.sort_unstable_by(|a, b| {
+        b.deletion_date()
+            .cmp(&a.deletion_date())
             .then_with(|| (&a.name, &a.path).cmp(&(&b.name, &b.path)))
     });
 }
@@ -189,13 +231,7 @@ fn filtered_entries(
         .filter(|(_, entry)| {
             (show_hidden
                 || !entry.is_hidden()
-                || matches!(
-                    entry.origin,
-                    EntryOrigin::Trash {
-                        top_level: true,
-                        ..
-                    }
-                ))
+                || matches!(&entry.origin, EntryOrigin::Trash(info) if info.top_level))
                 && matcher.is_some_and(|matcher| matcher.matches(&entry.name))
         })
         .map(|(index, _)| index)
@@ -259,11 +295,40 @@ mod tests {
     use vfs::{Entry, EntryKind};
 
     #[test]
+    fn index_survives_growth_duplicates_and_removal() {
+        let mut reader = PathEntryReader::default();
+        let entry = reader.read("same".into());
+        let mut snapshot = DirectorySnapshot::new(Directory {
+            entries: vec![entry.clone(), entry],
+            read_errors: 0,
+        });
+        assert_eq!(snapshot.index_of(Path::new("same")), Some(1));
+        snapshot.append(Directory {
+            entries: (0..300)
+                .map(|i| reader.read(format!("item-{i}").into()))
+                .collect(),
+            read_errors: 0,
+        });
+        assert_eq!(snapshot.index_of(Path::new("item-299")), Some(301));
+        snapshot.remove_paths(&std::collections::HashSet::from([PathBuf::from("same")]));
+        assert_eq!(snapshot.index_of(Path::new("same")), None);
+        for (i, entry) in snapshot.directory.entries.iter().enumerate() {
+            assert_eq!(snapshot.index_of(&entry.path), Some(i));
+        }
+    }
+
+    #[test]
     fn trash_lists_newer_files_before_older_directories() {
         let entry = |name: &str, kind, date: Option<&str>| {
             let mut entry = PathEntryReader::default().read(PathBuf::from(name));
             entry.kind = kind;
-            (date.map(str::to_owned), entry)
+            entry.origin = EntryOrigin::Trash(Box::new(TrashOrigin {
+                original_path: None,
+                deletion_date: date.map(str::to_owned),
+                identity: None,
+                top_level: true,
+            }));
+            entry
         };
         let mut entries = [
             entry("旧目录", EntryKind::Directory, Some("2026-12-01T10:30:00")),
@@ -272,7 +337,7 @@ mod tests {
         ];
         order_trash_entries(&mut entries);
         assert_eq!(
-            entries.map(|(_, entry)| entry.name),
+            entries.map(|entry| entry.name),
             ["新文件", "旧目录", "未知日期"].map(std::ffi::OsString::from)
         );
     }

@@ -95,10 +95,9 @@ impl App {
         let video_path = entry.path.clone();
         let kind = entry.kind;
         let path_label_key = match &entry.origin {
-            EntryOrigin::Trash {
-                original_path: Some(_),
-                ..
-            } => "properties.original_location",
+            EntryOrigin::Trash(info) if info.original_path.is_some() => {
+                "properties.original_location"
+            }
             _ => "properties.path",
         };
         let size = entry.size.filter(|_| entry.kind == EntryKind::File);
@@ -106,10 +105,7 @@ impl App {
             .access
             .clone()
             .filter(|_| kind != EntryKind::Directory);
-        let deletion_date = match &entry.origin {
-            EntryOrigin::Trash { deletion_date, .. } => deletion_date.clone(),
-            EntryOrigin::Local => None,
-        };
+        let deletion_date = entry.deletion_date().map(str::to_owned);
         let directory = (kind == EntryKind::Directory)
             .then(|| DirectoryProperties::load(video_path.clone(), cx));
         let target = PropertiesTarget::Entry {

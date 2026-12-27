@@ -21,7 +21,7 @@ pub struct ContentFilter {
     pub git_ignore: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContentLine {
     pub number: u64,
     pub text: String,

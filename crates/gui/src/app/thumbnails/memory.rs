@@ -52,7 +52,7 @@ impl ThumbnailKey {
         resolution: u16,
     ) -> bool {
         self.resolution == resolution
-            && snapshot.indices.get(&self.path).is_some_and(|&index| {
+            && snapshot.index_of(&self.path).is_some_and(|index| {
                 let entry = &snapshot.directory.entries[index];
                 self.matches_entry(entry)
             })

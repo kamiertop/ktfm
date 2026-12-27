@@ -21,6 +21,10 @@ use super::{
 
 const CACHED_REFRESH_DELAY: Duration = Duration::from_millis(220);
 
+fn should_publish(len: usize, next: usize, elapsed: Duration) -> bool {
+    elapsed >= Duration::from_millis(120) || (len >= next && elapsed >= Duration::from_millis(16))
+}
+
 struct DirectoryReadResult {
     snapshot: DirectorySnapshot,
     visible: Vec<usize>,
@@ -538,6 +542,7 @@ impl App {
                 (Some(directory), _) => directory,
                 (None, ReadSource::Directory(path)) if progressive => {
                     let mut last_published: Option<std::time::Instant> = None;
+                    let mut next_publish = 100;
                     vfs::read_directory_progressively(
                         &path,
                         || {
@@ -545,11 +550,12 @@ impl App {
                             read_cancelled.load(Relaxed)
                         },
                         |batch| {
-                            // 让首批尽快显示，后续合并同一帧内的多批通知。
+                            // 首批立即显示，之后按条目数倍增；慢目录每次收到进度时检查等待上限。
                             if send.is_empty()
                                 && !read_cancelled.load(Relaxed)
-                                && last_published.is_none_or(|last| last.elapsed() >= Duration::from_millis(16))
+                                && last_published.is_none_or(|last| should_publish(batch.entries.len(), next_publish, last.elapsed()))
                             {
+                                next_publish = batch.entries.len().saturating_mul(2);
                                 let mut batch = batch.clone();
                                 batch.sort_entries();
                                 let snapshot = DirectorySnapshot::new(batch);
@@ -825,7 +831,7 @@ impl App {
     pub(super) fn replace_snapshot(
         &mut self,
         snapshot: Arc<DirectorySnapshot>,
-        visible: Vec<usize>,
+        visible: impl Into<Arc<Vec<usize>>>,
         counts: Option<HashMap<usize, ChildCount>>,
     ) {
         self.pane_mut()
@@ -835,5 +841,18 @@ impl App {
 
     pub(super) fn restore_snapshot_position(&mut self) {
         self.pane_mut().browser.restore_snapshot_position();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_respects_frame_interval_and_slow_reads() {
+        assert!(!should_publish(400, 400, Duration::from_millis(15)));
+        assert!(should_publish(400, 400, Duration::from_millis(16)));
+        assert!(!should_publish(300, 400, Duration::from_millis(20)));
+        assert!(should_publish(300, 400, Duration::from_millis(120)));
     }
 }

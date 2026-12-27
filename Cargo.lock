@@ -1544,6 +1544,7 @@ dependencies = [
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
+ "hashbrown 0.17.1",
  "ignore",
  "rayon",
  "regex",

@@ -28,7 +28,7 @@ impl DirectorySnapshot {
             .iter()
             .filter_map(|(&index, &count)| {
                 let path = &previous.directory.entries.get(index)?.path;
-                let &index = self.indices.get(path)?;
+                let index = self.index_of(path)?;
                 (self.directory.entries[index].kind == EntryKind::Directory)
                     .then_some((index, count))
             })
@@ -46,7 +46,7 @@ pub struct ChildCountMonitor {
     snapshot: Arc<DirectorySnapshot>,
     targets: Vec<usize>,
     counts: HashMap<usize, ChildCount>,
-    visible: Option<Vec<usize>>,
+    visible: Option<Arc<Vec<usize>>>,
     sort: FileSort,
     watch: Option<DirectoryWatch>,
 }
@@ -56,7 +56,7 @@ impl ChildCountMonitor {
         snapshot: Arc<DirectorySnapshot>,
         targets: Vec<usize>,
         counts: HashMap<usize, ChildCount>,
-        visible: Option<Vec<usize>>,
+        visible: Option<Arc<Vec<usize>>>,
         sort: FileSort,
         cancelled: &AtomicBool,
     ) -> Self {
@@ -86,7 +86,7 @@ impl ChildCountMonitor {
             .as_ref()
             .filter(|_| !changed.is_empty() && !cancelled.load(Relaxed))
             .map(|visible| {
-                let mut visible = visible.clone();
+                let mut visible = visible.as_ref().clone();
                 self.sort
                     .order(&self.snapshot.directory.entries, &mut visible, |index| {
                         self.counts.get(&index).and_then(|entry| entry.count)
@@ -183,8 +183,8 @@ mod tests {
         let next = DirectorySnapshot::new(vfs::read_directory(root.path(), || false)?);
         let remapped = next.remap_child_counts(&previous, &counts);
 
-        let old_index = previous.indices[&surviving];
-        let new_index = next.indices[&surviving];
+        let old_index = previous.index_of(&surviving).unwrap();
+        let new_index = next.index_of(&surviving).unwrap();
         assert_ne!(old_index, new_index);
         assert_eq!(remapped.len(), 1);
         assert_eq!(remapped[&new_index].count, Some(1));

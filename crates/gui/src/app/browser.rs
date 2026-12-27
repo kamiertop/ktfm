@@ -137,7 +137,7 @@ pub(super) struct Browser {
     pub(super) search_options: SearchOptions,
     matcher: Result<SearchMatcher, String>,
     pub(super) show_hidden: bool,
-    pub(super) visible: Vec<usize>,
+    pub(super) visible: Arc<Vec<usize>>,
     sort: FileSort,
     sort_scope: SortScope,
     saved_sorts: [FileSort; 3],
@@ -178,7 +178,7 @@ impl Browser {
     fn replace_snapshot(
         &mut self,
         snapshot: Arc<DirectorySnapshot>,
-        visible: Vec<usize>,
+        visible: impl Into<Arc<Vec<usize>>>,
         counts: Option<HashMap<usize, ChildCount>>,
     ) {
         // 刷新时按路径保留滚动锚点，文件插入或移除后仍能回到附近。
@@ -199,7 +199,7 @@ impl Browser {
             })
         });
         self.state = DirectoryState::Ready(snapshot);
-        self.visible = visible;
+        self.visible = visible.into();
         self.prune_selection(false);
         if let Some(anchor) = scroll
             && self.visible_position(&anchor.path) != Some(anchor.position)
@@ -217,7 +217,7 @@ impl Browser {
         self.child_counts.clear();
         self.filter_task = None;
         self.filtering = FilterPhase::Idle;
-        self.visible.clear();
+        self.visible = Arc::default();
         self.clear_selection();
         self.state = DirectoryState::Failed(error.to_string());
     }
@@ -383,7 +383,7 @@ impl Browser {
     }
 
     pub(super) fn visible_position(&self, path: &Path) -> Option<usize> {
-        let index = *self.snapshot()?.indices.get(path)?;
+        let index = self.snapshot()?.index_of(path)?;
         self.visible.iter().position(|&entry| entry == index)
     }
 
@@ -433,9 +433,9 @@ impl Browser {
     }
 
     fn replace_visible_order(&mut self, visible: Vec<usize>) {
-        if self.visible != visible {
+        if *self.visible != visible {
             let anchor = self.scroll_anchor();
-            self.visible = visible;
+            self.visible = visible.into();
             if self.grid_layout.is_some() {
                 self.reset_grid_scroll();
             }
@@ -536,7 +536,7 @@ impl Browser {
             search_options: SearchOptions::default(),
             matcher: Ok(SearchMatcher::FileName(NameMatcher::All)),
             show_hidden,
-            visible: Vec::new(),
+            visible: Arc::default(),
             sort: FileSort::default(),
             sort_scope: SortScope::Directory,
             saved_sorts: [FileSort::default(); 3],
@@ -849,7 +849,7 @@ impl App {
                     if preserve_scroll {
                         browser.replace_visible_order(visible);
                     } else {
-                        browser.visible = visible;
+                        browser.visible = visible.into();
                         browser.scroll = UniformListScrollHandle::new();
                         browser.reset_grid_scroll();
                         browser.restore_row = None;

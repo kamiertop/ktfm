@@ -24,18 +24,13 @@ pub struct TrashItem {
 impl TrashItem {
     #[must_use]
     pub fn from_entry(entry: &Entry) -> Option<Self> {
-        let EntryOrigin::Trash {
-            identity,
-            original_path,
-            ..
-        } = &entry.origin
-        else {
+        let EntryOrigin::Trash(info) = &entry.origin else {
             return None;
         };
         (entry.kind != EntryKind::Missing).then(|| Self {
             path: entry.path.clone(),
-            original_path: original_path.clone(),
-            identity: *identity,
+            original_path: info.original_path.clone(),
+            identity: info.identity,
         })
     }
 

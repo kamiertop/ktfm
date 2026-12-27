@@ -1,6 +1,6 @@
 //! 定位面板共享目录快照，只为可见行生成显示名称。
 use super::App;
-use crate::app::browser::DirectoryState;
+use crate::app::browser::{DirectoryState, FilterPhase};
 use daemon::browse::{DirectorySnapshot, NameMatcher};
 use gpui_kit::{
     AnyElement, ScrollStrategy, Task, UniformListScrollHandle, Window,
@@ -9,10 +9,35 @@ use gpui_kit::{
     prelude::*,
     px, uniform_list,
 };
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::{sync::Arc, time::Duration};
 
+#[derive(Clone)]
+enum LocatorSource {
+    Snapshot(Arc<DirectorySnapshot>),
+    // 递归搜索尚在追加结果时，只保留路径，避免下一批写入复制整个快照。
+    Search(Arc<Vec<PathBuf>>),
+}
+
+impl LocatorSource {
+    fn path(&self, index: usize) -> &Path {
+        match self {
+            Self::Snapshot(snapshot) => &snapshot.directory.entries[index].path,
+            Self::Search(paths) => &paths[index],
+        }
+    }
+
+    fn name(&self, index: usize) -> &OsStr {
+        match self {
+            Self::Snapshot(snapshot) => &snapshot.directory.entries[index].name,
+            Self::Search(paths) => paths[index].file_name().unwrap_or(paths[index].as_os_str()),
+        }
+    }
+}
+
 pub(super) struct Locator {
-    snapshot: Arc<DirectorySnapshot>,
+    source: LocatorSource,
     visible: Arc<Vec<usize>>,
     results: Arc<Vec<usize>>,
     selected: usize,
@@ -50,7 +75,7 @@ impl Locator {
         let active = cx.theme().primary;
         let foreground = cx.theme().primary_foreground;
         let selected = self.selected;
-        let snapshot = self.snapshot.clone();
+        let source = self.source.clone();
         let results = self.results.clone();
         let owner = cx.weak_entity();
         let revision = self.revision;
@@ -61,7 +86,7 @@ impl Locator {
                 range
                     .map(|row| {
                         let i = results[row];
-                        let e = &snapshot.directory.entries[i];
+                        let name = source.name(i);
                         let owner = owner.clone();
                         div()
                             .id(("locate", i))
@@ -77,11 +102,7 @@ impl Locator {
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             })
                             .when(row != selected, |d| d.hover(|s| s.bg(hover)))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .child(e.name.to_string_lossy().into_owned()),
-                            )
+                            .child(div().truncate().child(name.to_string_lossy().into_owned()))
                             .on_click(move |_, w, cx| {
                                 let _ = owner
                                     .update(cx, |app, cx| app.locate_result(row, revision, w, cx));
@@ -103,9 +124,21 @@ impl App {
         let DirectoryState::Ready(snapshot) = &b.state else {
             return;
         };
-        let visible = Arc::new(b.visible.clone());
+        let source = if b.filtering == FilterPhase::Search && self.recursive_search() {
+            LocatorSource::Search(Arc::new(
+                snapshot
+                    .directory
+                    .entries
+                    .iter()
+                    .map(|e| e.path.clone())
+                    .collect(),
+            ))
+        } else {
+            LocatorSource::Snapshot(snapshot.clone())
+        };
+        let visible = b.visible.clone();
         let locator = Locator {
-            snapshot: snapshot.clone(),
+            source,
             results: visible.clone(),
             visible,
             selected: 0,
@@ -129,7 +162,7 @@ impl App {
         let Some(&i) = l.results.get(row) else {
             return;
         };
-        let path = l.snapshot.directory.entries[i].path.clone();
+        let path = l.source.path(i).to_owned();
         self.close_palette(w, cx);
         self.pane_mut().browser.locate(&path);
         self.refresh_selected_size(cx);
@@ -177,7 +210,7 @@ impl App {
         }
         l.results = Arc::default();
         let visible = l.visible.clone();
-        let snapshot = l.snapshot.clone();
+        let source = l.source.clone();
         let executor = cx.background_executor().clone();
         l.work = Some(cx.spawn(async move |owner, cx| {
             executor.timer(Duration::from_millis(75)).await;
@@ -187,7 +220,7 @@ impl App {
                     visible
                         .iter()
                         .copied()
-                        .filter(|&i| matcher.matches(&snapshot.directory.entries[i].name))
+                        .filter(|&i| matcher.matches(source.name(i)))
                         .collect::<Vec<_>>()
                 })
                 .await;

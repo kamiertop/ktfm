@@ -33,7 +33,7 @@ pub(super) struct RecentDirectory {
 #[derive(Clone)]
 pub(super) struct CachedDirectoryView {
     pub(super) snapshot: Arc<DirectorySnapshot>,
-    pub(super) visible: Vec<usize>,
+    pub(super) visible: Arc<Vec<usize>>,
     pub(super) counts: HashMap<usize, ChildCount>,
     pub(super) watch: Option<CachedWatch>,
 }

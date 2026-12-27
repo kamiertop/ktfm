@@ -18,12 +18,15 @@ pub enum EntryKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryOrigin {
     Local,
-    Trash {
-        original_path: Option<PathBuf>,
-        deletion_date: Option<String>,
-        identity: Option<FileIdentity>,
-        top_level: bool,
-    },
+    Trash(Box<TrashOrigin>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashOrigin {
+    pub original_path: Option<PathBuf>,
+    pub deletion_date: Option<String>,
+    pub identity: Option<FileIdentity>,
+    pub top_level: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,12 +76,20 @@ pub struct Entry {
 }
 
 impl Entry {
+    #[must_use]
+    pub fn deletion_date(&self) -> Option<&str> {
+        match &self.origin {
+            EntryOrigin::Local => None,
+            EntryOrigin::Trash(info) => info.deletion_date.as_deref(),
+        }
+    }
+
     /// 回收站条目展示原位置，文件操作仍使用实际路径。
     #[must_use]
     pub fn display_path(&self) -> Option<&Path> {
         match &self.origin {
             EntryOrigin::Local => Some(&self.path),
-            EntryOrigin::Trash { original_path, .. } => original_path.as_deref(),
+            EntryOrigin::Trash(info) => info.original_path.as_deref(),
         }
     }
 
@@ -137,7 +148,7 @@ fn read_directory_inner(
         read_errors: 0,
     };
 
-    let mut access = AccessReader::default();
+    let mut reader = PathEntryReader::default();
     for item in fs::read_dir(path)? {
         check_cancelled()?;
         let Ok(item) = item else {
@@ -155,28 +166,9 @@ fn read_directory_inner(
                 }
             },
         };
-        let path = item.path();
-        directory.entries.push(Entry {
-            name: item.file_name(),
-            path,
-            origin: EntryOrigin::Local,
-            identity: metadata
-                .as_ref()
-                .and_then(|m| FileIdentity::from_metadata(m).ok()),
-            kind,
-            size: metadata
-                .as_ref()
-                .filter(|metadata| metadata.is_file())
-                .map(fs::Metadata::len),
-            modified: metadata
-                .as_ref()
-                .and_then(|metadata| metadata.modified().ok()),
-            created: metadata
-                .as_ref()
-                .and_then(|metadata| metadata.created().ok()),
-            access: metadata.as_ref().and_then(|metadata| access.read(metadata)),
-            accessed: metadata.and_then(|metadata| metadata.accessed().ok()),
-        });
+        directory
+            .entries
+            .push(reader.build_entry(item.file_name(), item.path(), kind, metadata));
         if directory.entries.len() == next_batch
             && let Some(publish) = publish.as_mut()
         {
@@ -207,6 +199,8 @@ pub fn update_directory<S: std::hash::BuildHasher>(
             entries.push(entry.clone());
         }
     }
+    // 已移除变更项，按本批最多新增的条目数一次预留，避免新增一个文件导致容量翻倍。
+    entries.reserve_exact(paths.len());
     for path in paths {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -289,6 +283,16 @@ impl PathEntryReader {
             entry_kind(metadata.file_type())
         });
         let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+        self.build_entry(name, path, kind, metadata)
+    }
+
+    fn build_entry(
+        &mut self,
+        name: OsString,
+        path: PathBuf,
+        kind: EntryKind,
+        metadata: Option<fs::Metadata>,
+    ) -> Entry {
         Entry {
             name,
             path,
@@ -524,6 +528,16 @@ mod tests {
                 fs::write(file, b"x")?;
             }
             let before = read_directory(&path, || false)?;
+            let added = path.join("extra.mp4");
+            fs::write(&added, b"x")?;
+            let expanded = update_directory(
+                &before,
+                std::collections::HashSet::from([added.clone()]),
+                || false,
+            )?;
+            assert_eq!(expanded.entries.len(), before.entries.len() + 1);
+            assert!(expanded.entries.capacity() < before.entries.len() * 2);
+            fs::remove_file(added)?;
             fs::rename(&old, &new)?;
             fs::write(&modified, b"changed")?;
             fs::write(&untouched, b"not reported yet")?;

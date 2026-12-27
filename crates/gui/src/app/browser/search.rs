@@ -100,7 +100,7 @@ impl SearchOptions {
 
 pub(super) struct BrowseBeforeSearch {
     snapshot: Arc<DirectorySnapshot>,
-    visible: Vec<usize>,
+    visible: Arc<Vec<usize>>,
     sort: FileSort,
     show_hidden: bool,
 }
@@ -276,7 +276,8 @@ impl App {
             let changed = base.sort != browser.sort || base.show_hidden != browser.show_hidden;
             let mut visible = base.visible;
             if !browser.show_hidden && base.show_hidden {
-                visible.retain(|&index| !base.snapshot.directory.entries[index].is_hidden());
+                Arc::make_mut(&mut visible)
+                    .retain(|&index| !base.snapshot.directory.entries[index].is_hidden());
             }
             if changed {
                 browser.state = DirectoryState::Ready(base.snapshot);
@@ -310,8 +311,7 @@ impl App {
             if let DirectoryState::Ready(snapshot) = &browser.state {
                 let anchor = browser.scroll_anchor();
                 let previous_len = browser.visible.len();
-                browser
-                    .visible
+                Arc::make_mut(&mut browser.visible)
                     .retain(|&index| !hidden_under(&root, &snapshot.directory.entries[index].path));
                 if browser.visible.len() != previous_len {
                     browser.snapshot_revision += 1;
@@ -374,7 +374,7 @@ impl App {
             provisional.extend(entries.iter().map(|entry| entry.path.clone()));
             browser.reset_entries();
             browser.selection = Selection::default();
-            browser.visible.extend(0..entries.len());
+            Arc::make_mut(&mut browser.visible).extend(0..entries.len());
             browser.state = DirectoryState::Ready(Arc::new(DirectorySnapshot::new(Directory {
                 entries,
                 read_errors: 0,
@@ -491,7 +491,7 @@ impl App {
                     match result {
                         Ok(Some((snapshot, visible, counts, sort, unchanged))) => {
                             let sort_changed = browser.search_sort() != sort;
-                            if unchanged && !sort_changed && browser.visible == visible {
+                            if unchanged && !sort_changed && *browser.visible == visible {
                                 browser.filtering = FilterPhase::Idle;
                                 app.restore_snapshot_position();
                             } else {
@@ -513,7 +513,7 @@ impl App {
                         }
                         Err(error) if !pending => {
                             browser.filtering = FilterPhase::Idle;
-                            browser.visible.clear();
+                            browser.visible = Arc::default();
                             browser.clear_selection();
                             browser.state = DirectoryState::Failed(error.to_string());
                         }
@@ -591,7 +591,7 @@ impl Browser {
         self.filter_task = None;
         self.stop_child_counts();
         self.child_counts.clear();
-        self.visible.clear();
+        self.visible = Arc::default();
         self.scroll = UniformListScrollHandle::new();
         self.reset_grid_scroll();
         self.restore_row = None;
@@ -611,20 +611,10 @@ impl Browser {
         let DirectoryState::Ready(snapshot) = &mut self.state else {
             return;
         };
-        let snapshot = Arc::get_mut(snapshot).expect("搜索期间快照应由当前窗格独占");
-        snapshot
-            .directory
-            .entries
-            .retain(|entry| !paths.contains(&entry.path));
-        *snapshot = DirectorySnapshot::new(std::mem::replace(
-            &mut snapshot.directory,
-            Directory {
-                entries: Vec::new(),
-                read_errors: 0,
-            },
-        ));
+        let snapshot = Arc::make_mut(snapshot);
+        snapshot.remove_paths(paths);
         self.snapshot_revision += 1;
-        self.visible = (0..snapshot.directory.entries.len()).collect();
+        self.visible = Arc::new((0..snapshot.directory.entries.len()).collect());
         self.prune_selection(false);
         if let Some(anchor) = anchor {
             self.restore_scroll(&anchor);
@@ -635,12 +625,12 @@ impl Browser {
         let DirectoryState::Ready(snapshot) = &mut self.state else {
             return;
         };
-        // 搜索完成之前，排序与目录子项统计都不会复制这份快照。
-        let snapshot = Arc::get_mut(snapshot).expect("搜索期间快照应由当前窗格独占");
+        // 通常原地追加；若仍有读者，保留其看到的旧版本。
+        let snapshot = Arc::make_mut(snapshot);
         let start = snapshot.directory.entries.len();
         snapshot.append(batch);
         snapshot.previews.extend(previews);
-        self.visible.extend(start..snapshot.directory.entries.len());
+        Arc::make_mut(&mut self.visible).extend(start..snapshot.directory.entries.len());
     }
 }
 
@@ -655,10 +645,10 @@ mod tests {
         browser.filtering = FilterPhase::Recompute;
         browser.remember_before_search();
         assert!(browser.search_base.is_none());
-        assert_eq!(browser.visible, [0, 2, 5, 8]);
+        assert_eq!(*browser.visible, [0, 2, 5, 8]);
         browser.filtering = FilterPhase::Idle;
         browser.remember_before_search();
-        assert_eq!(browser.search_base.unwrap().visible, [0, 2, 5, 8]);
+        assert_eq!(*browser.search_base.unwrap().visible, [0, 2, 5, 8]);
     }
 
     #[test]
@@ -709,7 +699,11 @@ mod tests {
             entries: vec![entry("/root/stale", 0), entry("/root/hit", 0)],
             read_errors: 0,
         })));
-        browser.visible = vec![0, 1];
+        browser.visible = vec![0, 1].into();
+        let DirectoryState::Ready(reader) = &browser.state else {
+            unreachable!()
+        };
+        let reader = reader.clone();
         browser.append_search_batch(
             Directory {
                 entries: vec![entry("/root/hit", 10), entry("/root/child/hit", 20)],
@@ -717,11 +711,17 @@ mod tests {
             },
             HashMap::new(),
         );
-        assert_eq!(browser.visible, [0, 1, 2]);
+        assert_eq!(*browser.visible, [0, 1, 2]);
         assert_eq!(browser.entry(1).unwrap().size, Some(10));
+        assert_eq!(reader.directory.entries[1].size, Some(0));
+        let DirectoryState::Ready(reader) = &browser.state else {
+            unreachable!()
+        };
+        let reader = reader.clone();
 
         browser.remove_unconfirmed(&HashSet::from([PathBuf::from("/root/stale")]));
-        assert_eq!(browser.visible, [0, 1]);
+        assert_eq!(*browser.visible, [0, 1]);
+        assert_eq!(reader.directory.entries.len(), 3);
         assert_eq!(browser.visible_entry_index(Path::new("/root/hit")), Some(0));
         assert_eq!(
             browser.visible_entry_index(Path::new("/root/child/hit")),

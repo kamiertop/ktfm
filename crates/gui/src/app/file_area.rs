@@ -16,7 +16,7 @@ use gpui_kit::{
 use settings::command::AppCommand;
 use settings::config::tab::Location;
 use settings::config::view::ViewMode;
-use vfs::{Entry, EntryOrigin};
+use vfs::Entry;
 
 use super::App;
 use super::bookmarks::BrowserDrag;
@@ -70,16 +70,10 @@ pub(super) fn format_size(bytes: u64) -> String {
 }
 
 pub(super) fn entry_source(entry: &Entry) -> Option<String> {
-    if matches!(
-        entry.origin,
-        EntryOrigin::Trash {
-            original_path: None,
-            ..
-        }
-    ) {
+    let Some(path) = entry.display_path() else {
         return Some(tr!("task.original_location_unknown").to_owned());
-    }
-    let parent = entry.display_path()?.parent()?;
+    };
+    let parent = path.parent()?;
     Some(parent.to_string_lossy().into_owned())
 }
 

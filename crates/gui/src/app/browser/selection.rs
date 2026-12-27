@@ -221,7 +221,7 @@ impl Browser {
         }
         let snapshot = self.snapshot()?;
         let path = self.selection.paths.first()?;
-        snapshot.directory.entries.get(*snapshot.indices.get(path)?)
+        snapshot.directory.entries.get(snapshot.index_of(path)?)
     }
 
     pub(in crate::app) fn selected_entries_in_display_order(&self) -> impl Iterator<Item = &Entry> {
@@ -244,7 +244,7 @@ impl Browser {
             .selection
             .paths
             .iter()
-            .filter_map(|path| snapshot?.indices.get(path).copied())
+            .filter_map(|path| snapshot?.index_of(path))
             .collect::<Vec<_>>();
         // 沿用目录快照顺序，避免为少量选中项扫描整个视图。
         indices.sort_unstable();
@@ -485,12 +485,16 @@ impl Browser {
         {
             return;
         }
-        let visible_indices: HashSet<_> = self.visible.iter().copied().collect();
+        // 可见列表是快照下标的无重复子集，全量显示时无需再建集合。
+        let visible_indices = (self.visible.len() != snapshot.directory.entries.len())
+            .then(|| self.visible.iter().copied().collect::<HashSet<_>>());
         let visible = |path: &Path| {
-            snapshot.indices.get(path).is_some_and(|index| {
-                visible_indices.contains(index)
+            snapshot.index_of(path).is_some_and(|index| {
+                visible_indices
+                    .as_ref()
+                    .is_none_or(|indices| indices.contains(&index))
                     && (!drop_missing
-                        || snapshot.directory.entries[*index].kind != EntryKind::Missing)
+                        || snapshot.directory.entries[index].kind != EntryKind::Missing)
             })
         };
         self.selection.paths.retain(|path| visible(path));
@@ -519,6 +523,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
     use daemon::browse::DirectorySnapshot;
     use gpui_kit::{Bounds, Modifiers, point, px, size};
@@ -531,7 +536,7 @@ mod tests {
     #[test]
     fn pattern_and_inversion_only_select_visible_rows() {
         let mut browser = browser_with_entries();
-        browser.visible = vec![5, 3, 1];
+        browser.visible = vec![5, 3, 1].into();
         let matcher = globset::Glob::new("[15]").unwrap().compile_matcher();
         browser.select_matching(|entry, _| matcher.is_match(&entry.name));
         assert_eq!(selected_names(&browser), ["1", "5"]);
@@ -558,7 +563,11 @@ mod tests {
             entries,
             read_errors: 0,
         });
-        browser.replace_snapshot(snapshot.into(), (0..remaining.len()).collect(), None);
+        browser.replace_snapshot(
+            snapshot.into(),
+            (0..remaining.len()).collect::<Vec<_>>(),
+            None,
+        );
     }
 
     #[test]
@@ -601,7 +610,7 @@ mod tests {
     #[test]
     fn locate_replaces_multiple_selection_and_rejects_hidden_results() {
         let mut browser = browser_with_entries();
-        browser.visible = vec![8, 2, 5];
+        browser.visible = vec![8, 2, 5].into();
         browser.select_all();
         let before = browser.selection_revision;
         browser.locate(Path::new("/2"));
@@ -615,7 +624,7 @@ mod tests {
     fn returning_to_parent_reveals_child_after_loading_or_from_cache() {
         for cached in [true, false] {
             let mut browser = browser_with_entries();
-            browser.visible = vec![8, 2, 5];
+            browser.visible = vec![8, 2, 5].into();
             if !cached {
                 browser.filtering = FilterPhase::Search;
             }
@@ -671,7 +680,7 @@ mod tests {
             (&[5, 8, 2, 0][..], &[][..], None),
         ] {
             let mut browser = browser_with_entries();
-            browser.visible = vec![5, 8, 2, 0];
+            browser.visible = vec![5, 8, 2, 0].into();
             for &index in removed {
                 browser.select_entry(
                     index,
@@ -733,7 +742,7 @@ mod tests {
     #[test]
     fn home_and_end_select_the_edges_in_visible_order() {
         let mut browser = browser_with_entries();
-        browser.visible = vec![5, 3, 1];
+        browser.visible = vec![5, 3, 1].into();
         assert!(browser.select_file_boundary(true));
         browser.set_search_pattern(
             "[135]",
@@ -750,7 +759,7 @@ mod tests {
         assert!(browser.select_file_boundary(false));
         assert_eq!(selected_names(&browser), ["1"]);
         assert_eq!(browser.reveal_row, Some(2));
-        browser.visible.clear();
+        browser.visible = Arc::default();
         assert!(!browser.select_file_boundary(false));
         assert!(!browser.select_file_boundary(true));
     }
@@ -760,7 +769,7 @@ mod tests {
         use FileSelectionDirection::{Down, Left, Up};
 
         let mut browser = browser_with_entries();
-        browser.visible = vec![5, 2, 8, 0];
+        browser.visible = vec![5, 2, 8, 0].into();
         assert!(browser.move_selection(Down, None, false));
         assert_eq!(selected_names(&browser), ["5"]);
         assert_eq!(browser.reveal_row, Some(0));
@@ -783,7 +792,7 @@ mod tests {
             for extend in [false, true] {
                 for direction in [Up, Down, Left, Right] {
                     let mut browser = browser_with_entries();
-                    browser.visible = vec![5, 2, 8, 0];
+                    browser.visible = vec![5, 2, 8, 0].into();
                     assert!(browser.move_selection(direction, columns, extend));
                     assert_eq!(selected_names(&browser), ["5"]);
                     assert_eq!(browser.reveal_row, Some(0));
@@ -810,7 +819,7 @@ mod tests {
         use FileSelectionDirection::{Left, Right};
 
         let mut browser = browser_with_entries();
-        browser.visible = vec![5, 0, 8, 2];
+        browser.visible = vec![5, 0, 8, 2].into();
         for columns in [Some(3), Some(1)] {
             browser.select_entry(8, Modifiers::default());
             assert!(browser.move_selection(Right, columns, true));
@@ -837,7 +846,7 @@ mod tests {
         use FileSelectionDirection::{Down, Left, Right, Up};
 
         let mut browser = browser_with_entries();
-        browser.visible = vec![2, 5, 8];
+        browser.visible = vec![2, 5, 8].into();
         assert!(browser.move_selection(Down, None, true));
         assert_eq!(selected_names(&browser), ["2"]);
         browser.select_entry(
@@ -855,7 +864,7 @@ mod tests {
         assert!(browser.move_selection(Up, None, true));
         assert_eq!(selected_names(&browser), ["2"]);
 
-        browser.visible = (0..9).collect();
+        browser.visible = Arc::new((0..9).collect());
         browser.select_entry(1, Modifiers::default());
         assert!(browser.move_selection(Down, Some(3), true));
         assert!(browser.move_selection(Right, Some(3), true));
@@ -868,7 +877,7 @@ mod tests {
     #[test]
     fn range_selection_follows_reordered_rows() {
         let mut browser = browser_with_entries();
-        browser.visible = vec![5, 0, 8, 2];
+        browser.visible = vec![5, 0, 8, 2].into();
         browser.select_entry(5, Modifiers::default());
         browser.select_entry(
             8,
@@ -942,7 +951,7 @@ mod tests {
         );
         browser.update_selection_drag(point(px(22.), px(22.)), viewport);
         assert_eq!(selected_names(&browser), ["2", "5", "8"]);
-        browser.visible.retain(|&index| index != 8);
+        Arc::make_mut(&mut browser.visible).retain(|&index| index != 8);
         browser.prune_selection(false);
         browser.update_selection_drag(point(px(23.), px(22.)), viewport);
         assert_eq!(selected_names(&browser), ["2", "5"]);
@@ -999,7 +1008,7 @@ mod tests {
             })
             .into(),
         );
-        browser.visible = vec![0, 1, 3];
+        browser.visible = vec![0, 1, 3].into();
         browser.prune_selection(false);
 
         assert_eq!(selected_names(&browser), ["8", "2", "0"]);
