@@ -29,7 +29,7 @@ use vfs::{Entry, EntryKind};
 use super::App;
 use super::bookmarks::BrowserDrag;
 use super::browser::Browser;
-use super::file_area::{PENDING_CUT_OPACITY, entry_source, format_size};
+use super::file_area::{EmptyState, PENDING_CUT_OPACITY, entry_source, format_size};
 use super::file_icon::{entry_icon_fallback, file_icon};
 use super::file_operations::{FileClipboard, clipboard_marker};
 use super::io_queue::IoQueue;
@@ -225,7 +225,7 @@ pub(super) struct FileTableDelegate {
     columns: Vec<FileColumnSetting>,
     sort: FileSort,
     icon_size: Pixels,
-    empty_message: Option<String>,
+    empty_message: Option<EmptyState>,
     show_source: bool,
     time_format: FileDateFormat,
 }
@@ -399,6 +399,7 @@ impl TableDelegate for FileTableDelegate {
                 cx.stop_propagation();
                 let _ = click_owner.update(cx, |app, cx| {
                     if app.pane().id == pane_id && app.pane().browser.snapshot_revision == revision {
+                        app.dismiss_inactive_search(window, cx);
                         window.focus(&app.focus, cx);
                         app.activate_entry(index, event.click_count(), event.modifiers(), window, cx);
                     }
@@ -570,7 +571,7 @@ impl TableDelegate for FileTableDelegate {
             .justify_center()
             .items_center()
             .text_color(cx.theme().muted_foreground)
-            .children(self.empty_message.clone())
+            .children(self.empty_message.as_ref().map(|message| message.view(cx)))
             .context_menu(file_list_background_menu(owner, pane_id))
     }
 
@@ -722,7 +723,7 @@ impl App {
         &mut self,
         width: Pixels,
         icon_size: Pixels,
-        message: Option<String>,
+        message: Option<EmptyState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {

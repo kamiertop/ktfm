@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -8,9 +9,12 @@ use daemon::job::batch::{LetterCase, RenamePlan, RenameRule, RenameSources};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AppContext, Entity, Task, Window, div};
+use gpui_kit::{
+    AppContext, Entity, FontWeight, HighlightStyle, Pixels, StyledText, Task, Window, div, px,
+};
 use vfs::EntryKind;
 
 const PAGE_SIZE: usize = 6;
@@ -184,11 +188,32 @@ impl App {
     }
 }
 
+// 在字符边界上截取前后相同的部分，插入、删除和多字节文件名都能正确标记。
+fn changed_ranges(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let shared_bytes = |a: &str, b: &str| {
+        a.chars()
+            .zip(b.chars())
+            .take_while(|(x, y)| x == y)
+            .map(|(x, _)| x.len_utf8())
+            .sum::<usize>()
+    };
+    let start = shared_bytes(old, new);
+    let suffix = old[start..]
+        .chars()
+        .rev()
+        .zip(new[start..].chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|(x, _)| x.len_utf8())
+        .sum::<usize>();
+    (start..old.len() - suffix, start..new.len() - suffix)
+}
+
 impl Batch {
     pub fn panel(
         &self,
         input: Input,
         running: bool,
+        height: Pixels,
         cx: &mut Context<App>,
     ) -> impl IntoElement + use<> {
         let [find, replace, start, step] = self.fields.each_ref().map(|field| {
@@ -197,10 +222,29 @@ impl Batch {
                 .min_w_0()
                 .child(Input::new(field).disabled(running))
         });
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let header = theme.muted;
+        let changed = HighlightStyle {
+            background_color: Some(theme.sidebar_accent),
+            color: Some(theme.foreground),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let removed = HighlightStyle {
+            background_color: Some(theme.danger.opacity(0.12)),
+            ..Default::default()
+        };
         let mut panel = v_flex()
             .gap_2()
             .text_sm()
-            .child(tr!("rename.template_hint"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr!("rename.template_hint")),
+            )
             .child(input)
             .child(
                 h_flex().gap_2().child(find).child(replace).child(
@@ -253,6 +297,10 @@ impl Batch {
             let pages = count.div_ceil(PAGE_SIZE);
             let page = self.page;
             let pager = h_flex()
+                .mt_1()
+                .pt_2()
+                .border_t_1()
+                .border_color(border)
                 .gap_2()
                 .child(div().flex_1().child(tr!(
                     "rename.preview_count",
@@ -290,33 +338,88 @@ impl Batch {
                             })),
                     )
                 });
-            panel = panel.child(pager).children(
-                plan.changes()
-                    .skip(page * PAGE_SIZE)
-                    .take(PAGE_SIZE)
-                    .map(|(from, to)| {
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div().flex_1().truncate().child(
-                                    from.file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .into_owned(),
-                                ),
+            let line = |left, right| {
+                h_flex()
+                    .px_2()
+                    .gap_2()
+                    .py_1()
+                    .flex_shrink_0()
+                    .child(div().flex_1().min_w_0().truncate().child(left))
+                    .child(div().text_color(muted).child("→"))
+                    .child(div().flex_1().min_w_0().truncate().child(right))
+            };
+            let rows = plan
+                .changes()
+                .skip(page * PAGE_SIZE)
+                .take(PAGE_SIZE)
+                .map(|(from, to)| {
+                    let old = from
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let new = to
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let (before, after) = changed_ranges(&old, &new);
+                    let text = |name: String, range: Range<usize>, style| {
+                        let text = StyledText::new(name);
+                        if range.is_empty() {
+                            text
+                        } else {
+                            text.with_highlights([(range, style)])
+                        }
+                    };
+                    line(text(old, before, removed), text(new, after, changed))
+                });
+            panel = panel.child(pager).when(count > 0, |panel| {
+                panel.child(
+                    v_flex()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .overflow_hidden()
+                        .child(
+                            line(
+                                StyledText::new(tr!("rename.original_name")),
+                                StyledText::new(tr!("rename.new_name")),
                             )
-                            .child("→")
-                            .child(
-                                div().flex_1().truncate().child(
-                                    to.file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .into_owned(),
-                                ),
-                            )
-                    }),
-            );
+                            .bg(header)
+                            .text_xs()
+                            .text_color(muted)
+                            .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            v_flex()
+                                .id("batch-preview")
+                                .max_h((height - px(358.)).max(px(30.)))
+                                .children(rows)
+                                .overflow_y_scrollbar(),
+                        ),
+                )
+            });
         }
         panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_ranges;
+
+    #[test]
+    fn changed_parts_preserve_character_boundaries() {
+        for (old, new, deleted, inserted) in [
+            ("项目.txt", "项目_001.txt", "", "_001"),
+            ("图🙂.png", "图标.png", "🙂", "标"),
+            ("abcabc", "abc", "abc", ""),
+            ("abc", "abc", "", ""),
+        ] {
+            let (before, after) = changed_ranges(old, new);
+            assert_eq!(&old[before], deleted);
+            assert_eq!(&new[after], inserted);
+        }
     }
 }

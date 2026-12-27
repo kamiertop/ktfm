@@ -36,6 +36,7 @@ impl App {
             .gap_1()
             .child(
                 button_group(toolbar_border_color(cx.theme()))
+                    .bg(cx.theme().background)
                     .child(with_tooltip(
                         title_icon_button(
                             "back",
@@ -139,6 +140,7 @@ impl App {
             )
         };
         let split_controls = button_group(toolbar_border_color(cx.theme()))
+            .bg(cx.theme().background)
             .child(split_button(
                 SplitLayout::SideBySide,
                 "split-right",
@@ -216,7 +218,7 @@ impl App {
             tabs,
             h_flex()
                 .flex_shrink_0()
-                .gap_2()
+                .gap_1()
                 .child(hidden_files)
                 .child(split_controls)
                 .child(with_tooltip(

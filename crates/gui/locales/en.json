@@ -19,6 +19,9 @@
     "wrong_password": "Incorrect password or damaged archive"
   },
   "browser": {
+    "empty_folder_hint": "Drop files here or use the context menu to create a folder.",
+    "empty_search_hint": "Try a different search or adjust the filters.",
+    "empty_trash_hint": "Deleted items will appear here.",
     "could_not_find_home_folder": "Could not find home folder",
     "could_not_read_folder": "Could not read folder",
     "could_not_read_trash": "Could not read Trash",
@@ -304,6 +307,9 @@
     "undo_item_changed": "Cannot undo because the item changed"
   },
   "palette": {
+    "navigate_rows": "Navigate",
+    "confirm": "Select",
+    "dismiss": "Close",
     "add_to_favorites": "Add to Favorites",
     "cancelled": "Cancelled",
     "could_not_save": "Could not save: %{e}",
@@ -488,6 +494,8 @@
     "unreadable_items_totals_may_be_incomplete": "Unreadable items: %{value}. Totals may be incomplete."
   },
   "rename": {
+    "original_name": "Original name",
+    "new_name": "New name",
     "enter_non_negative_integers_for_start": "Enter non-negative integers for start and step",
     "find": "Find",
     "keep": "Keep",

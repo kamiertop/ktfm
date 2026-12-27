@@ -72,8 +72,8 @@ impl Locator {
                 .into_any_element();
         }
         let hover = cx.theme().list_hover;
-        let active = cx.theme().primary;
-        let foreground = cx.theme().primary_foreground;
+        let active = cx.theme().sidebar_accent;
+        let foreground = cx.theme().foreground;
         let selected = self.selected;
         let source = self.source.clone();
         let results = self.results.clone();
@@ -112,7 +112,7 @@ impl Locator {
             },
         )
         .track_scroll(&self.scroll)
-        .h(px(320.))
+        .h(px(288.))
         .w_full()
         .into_any_element()
     }

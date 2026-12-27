@@ -87,8 +87,7 @@ impl App {
                         IconName::SquareTerminal,
                         terminal_label,
                     )
-                    .small()
-                    .when(tight, |button| button.with_size(px(16.)))
+                    .with_size(px(if tight { 16. } else { 26. }))
                     .selected(terminal_visible)
                     .toggled(terminal_visible)
                     .disabled(external && self.location().is_none())
@@ -119,8 +118,7 @@ impl App {
                         with_anchored_tooltip(
                             label,
                             icon_button(label, icon, label)
-                                .small()
-                                .when(tight, |button| button.with_size(px(16.)))
+                                .with_size(px(if tight { 16. } else { 26. }))
                                 .disabled(!enabled)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.with_pane(pane_id, |this| {
@@ -140,8 +138,7 @@ impl App {
                         IconName::Info,
                         tr!("file.properties"),
                     )
-                    .small()
-                    .when(tight, |button| button.with_size(px(16.)))
+                    .with_size(px(if tight { 16. } else { 26. }))
                     .disabled(
                         pane.browser.single_selected_entry().is_none() && self.location().is_none(),
                     )

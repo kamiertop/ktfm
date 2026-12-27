@@ -293,29 +293,14 @@ impl Preferences {
                 .size(px(15.))
                 .text_color(theme.muted_foreground)
                 .into_any_element()
-        } else if let Some(label) = mouse_binding_label(value) {
-            keycap(label, border, theme.list_hover).into_any_element()
         } else {
-            match parse_shortcut(value, entry.label()) {
-                Ok(key) if !value.trim().is_empty() => h_flex()
-                    .items_center()
-                    .gap_1()
-                    .children(
-                        keycap_labels(&key)
-                            .into_iter()
-                            .map(|label| keycap(&label, border, theme.list_hover)),
-                    )
-                    .into_any_element(),
-                _ if value.trim().is_empty() => div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(tr!("shortcut.unbound"))
-                    .into_any_element(),
-                _ => div()
-                    .text_xs()
-                    .child(value.to_lowercase())
-                    .into_any_element(),
-            }
+            binding_caps(
+                entry,
+                value,
+                border,
+                theme.list_hover,
+                theme.muted_foreground,
+            )
         };
         // 整块仍是可点击组件，但不再用边框包裹，悬停以底色反馈。
         h_flex()
@@ -517,6 +502,51 @@ impl Preferences {
                 )
             })
     }
+}
+
+pub(in crate::app) fn binding_caps(
+    entry: &ShortcutEntry,
+    value: &str,
+    border: Hsla,
+    surface: Hsla,
+    muted: Hsla,
+) -> AnyElement {
+    if let Some(label) = mouse_binding_label(value) {
+        keycap(label, border, surface).into_any_element()
+    } else {
+        match parse_shortcut(value, entry.label()) {
+            Ok(key) if !value.trim().is_empty() => h_flex()
+                .items_center()
+                .gap_1()
+                .children(
+                    keycap_labels(&key)
+                        .into_iter()
+                        .map(|label| keycap(&label, border, surface)),
+                )
+                .into_any_element(),
+            _ if value.trim().is_empty() => div()
+                .text_xs()
+                .text_color(muted)
+                .child(tr!("shortcut.unbound"))
+                .into_any_element(),
+            _ => div()
+                .text_xs()
+                .child(value.to_lowercase())
+                .into_any_element(),
+        }
+    }
+}
+
+pub(in crate::app) fn key_hint(
+    key: &str,
+    label: &'static str,
+    border: Hsla,
+    surface: Hsla,
+) -> impl IntoElement + use<> {
+    h_flex()
+        .gap_1()
+        .child(keycap(key, border, surface))
+        .child(label)
 }
 
 /// 键帽展示顺序与文本：修饰键在前，主键在后。

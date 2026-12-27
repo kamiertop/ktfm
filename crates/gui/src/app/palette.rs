@@ -5,19 +5,20 @@ use super::{
     file_area::task::task_label,
     keymap::{
         CancelWorkspace, NextCommand, Palette as PaletteAction, PreviousCommand, SHORTCUTS,
-        ShortcutScope,
+        ShortcutGroup, ShortcutScope,
     },
-    preferences::ActivePreferences,
+    preferences::{ActivePreferences, binding_caps, key_hint},
 };
 use crate::components::popup_surface;
 use daemon::{
     files::TransferMode,
     job::{FileJob, JobResult},
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::{
     Entity, Point, ScrollHandle, Subscription, Window,
     component::{
-        ActiveTheme,
+        ActiveTheme, Icon, h_flex,
         input::{Input, InputEvent, InputState},
         scroll::ScrollableElement as _,
         v_flex,
@@ -77,6 +78,7 @@ impl Palette {
     // 键盘、鼠标与回车共用同一页结果，避免跳到末尾时渲染整个大目录。
     fn matches(&self, cx: &Context<App>) -> impl Iterator<Item = (usize, &str, &Command)> {
         let query = self.input.read(cx).value().trim().to_lowercase();
+        let bindings = &cx.global::<ActivePreferences>().0.shortcuts;
         self.rows
             .iter()
             .enumerate()
@@ -84,7 +86,12 @@ impl Palette {
                 query.is_empty()
                     || s.to_lowercase().contains(&query)
                     || match command {
-                        Command::Action(i) => SHORTCUTS[*i].matches_label(&query),
+                        Command::Action(i) => {
+                            SHORTCUTS[*i].matches_label(&query)
+                                || (SHORTCUTS[*i].get)(bindings)
+                                    .iter()
+                                    .any(|key| key.to_lowercase().contains(&query))
+                        }
                         Command::Tool(Tool::Favorite(id)) => SHORTCUTS
                             .iter()
                             .any(|s| s.id == id && s.matches_label(&query)),
@@ -162,14 +169,7 @@ impl App {
         }
         for (i, s) in SHORTCUTS.iter().enumerate() {
             if s.scope != ShortcutScope::Terminal && s.id != "command_palette" {
-                rows.push((
-                    format!(
-                        "{}    {}",
-                        s.label(),
-                        (s.get)(&config.shortcuts).join(" / ")
-                    ),
-                    Command::Action(i),
-                ));
+                rows.push((s.label().to_owned(), Command::Action(i)));
             }
         }
         let mut paths = self.pane().browser.selected_paths_in_display_order();
@@ -449,19 +449,70 @@ impl App {
     }
     pub(super) fn palette_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let p = self.palette.as_ref()?;
-        let hover = cx.theme().list_hover;
-        let active = cx.theme().primary;
-        let foreground = cx.theme().primary_foreground;
+        let theme = cx.theme();
+        let hover = theme.list_hover;
+        let active = theme.sidebar_accent;
+        let foreground = theme.foreground;
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let surface = theme.background;
+        let bindings = &cx.global::<ActivePreferences>().0.shortcuts;
         let rows = p
             .matches(cx)
             .enumerate()
             .map(|(row, (i, label, c))| {
                 let c = c.clone();
-                div()
+                let icon = match &c {
+                    Command::Action(index) => action_icon(&SHORTCUTS[*index]),
+                    Command::Tool(Tool::Locate) => IconName::Search,
+                    Command::Tool(Tool::Favorites | Tool::Favorite(_)) => IconName::Star,
+                    Command::Tool(Tool::Reload) => IconName::RefreshCw,
+                    Command::History => IconName::Clock,
+                    Command::Retry(..) => IconName::RotateCcw,
+                    Command::Script(..) => IconName::SquareTerminal,
+                    Command::PreviewArchive(..) => IconName::Archive,
+                    Command::More => IconName::Ellipsis,
+                    _ => IconName::ChevronRight,
+                };
+                h_flex()
                     .id(("command", i))
                     .flex_shrink_0()
-                    .p_2()
-                    .child(label.to_owned())
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .text_sm()
+                    .map(|row| {
+                        if matches!(c, Command::Detail) {
+                            return row.text_color(muted).child(label.to_owned());
+                        }
+                        let row = row
+                            .min_h(px(36.))
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(15.))
+                                    .text_color(muted)
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(label.to_owned()));
+                        if let Command::Action(index) = &c {
+                            let entry = &SHORTCUTS[*index];
+                            return row.child(
+                                h_flex()
+                                    .gap_2()
+                                    .max_w(relative(0.55))
+                                    .overflow_hidden()
+                                    .children(
+                                        (entry.get)(bindings)
+                                            .iter()
+                                            .filter(|key| !key.is_empty())
+                                            .map(|key| {
+                                                binding_caps(entry, key, border, surface, muted)
+                                            }),
+                                    ),
+                            );
+                        }
+                        row
+                    })
                     .when(!matches!(c, Command::Detail), |d| {
                         d.cursor_pointer()
                             .rounded_md()
@@ -479,28 +530,64 @@ impl App {
             .collect::<Vec<_>>();
         let content = if let Some(locator) = &p.locator {
             locator.view(cx)
+        } else if rows.is_empty() {
+            div()
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child(tr!("browser.no_matches"))
+                .into_any_element()
         } else {
             v_flex()
                 .id("command-results")
                 .relative()
-                .max_h(px(320.))
+                .max_h(px(288.))
                 .overflow_y_scroll()
                 .track_scroll(&p.scroll)
                 .children(rows)
                 .vertical_scrollbar(&p.scroll)
                 .into_any_element()
         };
-        let panel = popup_surface("commands", cx)
-            .w(px(540.))
-            .max_w(relative(0.9))
-            .p_3()
-            .key_context("CommandPalette")
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(|a, _: &PreviousCommand, _, cx| a.move_command(false, cx)))
-            .on_action(cx.listener(|a, _: &NextCommand, _, cx| a.move_command(true, cx)))
-            .on_action(cx.listener(|a, _: &CancelWorkspace, w, cx| a.close_palette(w, cx)))
-            .on_action(cx.listener(|a, _: &PaletteAction, w, cx| a.close_palette(w, cx)))
-            .child(v_flex().gap_2().child(Input::new(&p.input)).child(content));
+        let panel =
+            popup_surface("commands", cx)
+                .w(px(540.))
+                .max_w(relative(0.9))
+                .rounded(px(12.))
+                .overflow_hidden()
+                .key_context("CommandPalette")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_action(cx.listener(|a, _: &PreviousCommand, _, cx| a.move_command(false, cx)))
+                .on_action(cx.listener(|a, _: &NextCommand, _, cx| a.move_command(true, cx)))
+                .on_action(cx.listener(|a, _: &CancelWorkspace, w, cx| a.close_palette(w, cx)))
+                .on_action(cx.listener(|a, _: &PaletteAction, w, cx| a.close_palette(w, cx)))
+                .child(
+                    v_flex()
+                        .child(div().px_3().py_2().border_b_1().border_color(border).child(
+                            Input::new(&p.input).appearance(false).prefix(
+                                Icon::new(IconName::Search).size(px(16.)).text_color(muted),
+                            ),
+                        ))
+                        .child(div().p_1p5().child(content))
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .px_3()
+                                .py_1p5()
+                                .border_t_1()
+                                .border_color(border)
+                                .text_xs()
+                                .text_color(muted)
+                                .bg(theme.status_bar)
+                                .child(key_hint(
+                                    "↑ ↓",
+                                    tr!("palette.navigate_rows"),
+                                    border,
+                                    surface,
+                                ))
+                                .child(key_hint("Enter", tr!("palette.confirm"), border, surface))
+                                .child(key_hint("Esc", tr!("palette.dismiss"), border, surface)),
+                        ),
+                );
         Some(
             div()
                 .id("palette-backdrop")
@@ -514,6 +601,35 @@ impl App {
                 .on_click(cx.listener(|a, _, w, cx| a.close_palette(w, cx)))
                 .child(panel),
         )
+    }
+}
+
+fn action_icon(entry: &super::keymap::ShortcutEntry) -> IconName {
+    match entry.id {
+        "split_left" | "pane_left" | "previous_tab" | "navigate_back" => IconName::ArrowLeft,
+        "split_pane" | "pane_right" | "next_tab" | "navigate_forward" => IconName::ArrowRight,
+        "split_up" | "pane_up" => IconName::ArrowUp,
+        "split_down" | "pane_down" => IconName::ArrowDown,
+        "new_tab" | "zoom_in" => IconName::Plus,
+        "zoom_out" => IconName::Minus,
+        "close_tab" | "close_current_pane" => IconName::X,
+        "reopen_tab" | "undo" => IconName::RotateCcw,
+        "focus_search" | "filter_directory" => IconName::Search,
+        "copy" | "copy_path" | "duplicate" | "copy_across" => IconName::Copy,
+        "cut" => IconName::Scissors,
+        "trash" | "permanent_delete" => IconName::Trash,
+        "properties" => IconName::Info,
+        "new_folder" => IconName::Folder,
+        "view_list" => IconName::Rows3,
+        "quick_preview" | "toggle_hidden" => IconName::Eye,
+        _ => match entry.group {
+            ShortcutGroup::Tabs => IconName::Columns3,
+            ShortcutGroup::Navigation => IconName::ArrowRight,
+            ShortcutGroup::Files => IconName::File,
+            ShortcutGroup::View => IconName::LayoutGrid,
+            ShortcutGroup::Terminal => IconName::SquareTerminal,
+            ShortcutGroup::App => IconName::Settings,
+        },
     }
 }
 

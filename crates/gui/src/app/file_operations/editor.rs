@@ -276,6 +276,7 @@ impl App {
 
     pub(in crate::app) fn file_name_dialog(
         &self,
+        height: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let editor = self.file_name_editor.as_ref()?;
@@ -294,6 +295,7 @@ impl App {
             NameTarget::Compress { .. } => tr!("archive.compress"),
             NameTarget::Extract { .. } => tr!("archive.extract"),
         };
+        let compact_batch = height < px(520.) && matches!(editor.target, NameTarget::Batch(_));
         let renaming = matches!(&editor.target, NameTarget::Rename(_));
         let running = self.editor_job_running();
         let can_submit =
@@ -327,6 +329,7 @@ impl App {
             .child(
                 v_flex()
                     .gap_3()
+                    .when(compact_batch, Styled::gap_2)
                     .when(!renaming, |panel| {
                         panel.child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                     })
@@ -469,7 +472,7 @@ impl App {
                             .child(Input::new(password))
                             .into_any_element(),
                         NameTarget::Batch(batch) => {
-                            batch.panel(input, running, cx).into_any_element()
+                            batch.panel(input, running, height, cx).into_any_element()
                         }
                         _ => input.into_any_element(),
                     })
@@ -582,7 +585,7 @@ impl App {
                     .child(
                         panel
                             .w(px(if matches!(editor.target, NameTarget::Batch(_)) {
-                                560.
+                                620.
                             } else if matches!(
                                 &editor.target,
                                 NameTarget::Compress { .. } | NameTarget::Extract { .. }
@@ -592,7 +595,8 @@ impl App {
                                 360.
                             }))
                             .max_w(relative(0.9))
-                            .p_5(),
+                            .p_5()
+                            .when(compact_batch, Styled::py_3),
                     ),
             )
         }

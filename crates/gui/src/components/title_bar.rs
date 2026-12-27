@@ -64,7 +64,9 @@ pub fn title_bar(
                 .h_full()
                 .flex_1()
                 .when(!has_tabs, Styled::min_w_0)
-                .bg(theme.background)
+                .bg(theme.title_bar)
+                .border_b_1()
+                .border_color(theme.border)
                 .pl(NAVIGATION_LEFT_INSET)
                 .pr_2()
                 .gap_2()
@@ -85,7 +87,10 @@ pub fn title_bar(
                         .on_click(toggle_settings),
                     tr!("window.settings_ctrl_p"),
                 ))
-                .when(client, |bar| bar.child(window_controls(window, cx))),
+                .when(client, |bar| {
+                    bar.child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                        .child(window_controls(window, cx))
+                }),
         )
 }
 

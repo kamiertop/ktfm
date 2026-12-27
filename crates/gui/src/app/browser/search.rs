@@ -183,6 +183,26 @@ impl App {
         cx.notify();
     }
 
+    /// 点击文件区空白处或切往其他分栏时，收起未输入搜索词的路径编辑框。
+    pub(in crate::app) fn dismiss_inactive_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane().search_open || !self.pane().browser.query.is_empty() {
+            return;
+        }
+        self.pane_mut().search_open = false;
+        self.reset_path_suggestions();
+        self.pane()
+            .search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let mut options = self.pane().browser.search_options.clone();
+        options.reset_mode();
+        self.update_search("", options, cx);
+        cx.notify();
+    }
+
     pub(in crate::app) fn change_search_options(
         &mut self,
         options: SearchOptions,

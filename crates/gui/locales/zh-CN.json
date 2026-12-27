@@ -19,6 +19,9 @@
     "wrong_password": "密码错误或压缩包已损坏"
   },
   "browser": {
+    "empty_folder_hint": "将文件拖到这里，或通过右键菜单新建文件夹。",
+    "empty_search_hint": "试试其他关键词，或调整筛选条件。",
+    "empty_trash_hint": "删除的项目会显示在这里。",
     "could_not_find_home_folder": "无法定位主文件夹",
     "could_not_read_folder": "无法读取目录",
     "could_not_read_trash": "无法读取回收站",
@@ -304,6 +307,9 @@
     "undo_item_changed": "项目已变化，无法撤销"
   },
   "palette": {
+    "navigate_rows": "选择",
+    "confirm": "确认",
+    "dismiss": "关闭",
     "add_to_favorites": "收藏",
     "cancelled": "已取消",
     "could_not_save": "保存失败：%{e}",
@@ -488,6 +494,8 @@
     "unreadable_items_totals_may_be_incomplete": "%{value} 项无法读取，统计可能不完整"
   },
   "rename": {
+    "original_name": "原文件名",
+    "new_name": "新文件名",
     "enter_non_negative_integers_for_start": "起始编号和步长请输入非负整数",
     "find": "查找",
     "keep": "保持",

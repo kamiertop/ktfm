@@ -55,7 +55,27 @@ pub(super) fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }
-    // KiB 以上只显示一位小数，允许浮点近似。
+    let (value, unit) = scaled_size(bytes);
+    format!("{value:.1} {unit}")
+}
+
+/// 侧栏给设备名留出空间，使用缩写单位并在小容量时保留一位小数。
+pub(super) fn compact_capacity(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes}B");
+    }
+    let (value, unit) = scaled_size(bytes);
+    let short_unit = &unit[..1];
+    // 避免 [9.95, 10) 四舍五入后显示为 "10.0G"。
+    if value < 9.95 {
+        format!("{value:.1}{short_unit}")
+    } else {
+        format!("{value:.0}{short_unit}")
+    }
+}
+
+fn scaled_size(bytes: u64) -> (f64, &'static str) {
+    // 容量最多显示一位小数，允许浮点近似。
     #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64 / 1024.;
     let mut unit = "KiB";
@@ -66,7 +86,7 @@ pub(super) fn format_size(bytes: u64) -> String {
         value /= 1024.;
         unit = next_unit;
     }
-    format!("{value:.1} {unit}")
+    (value, unit)
 }
 
 pub(super) fn entry_source(entry: &Entry) -> Option<String> {
@@ -187,6 +207,66 @@ impl FileLayout {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct EmptyState {
+    icon: IconName,
+    title: String,
+    hint: Option<&'static str>,
+}
+
+impl EmptyState {
+    fn new(icon: IconName, title: impl Into<String>) -> Self {
+        Self {
+            icon,
+            title: title.into(),
+            hint: None,
+        }
+    }
+
+    fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    pub(super) fn view(&self, cx: &gpui_kit::App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .text_center()
+            .child(
+                h_flex()
+                    .size(px(48.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.muted)
+                    .child(
+                        Icon::new(self.icon)
+                            .size(px(24.))
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(self.title.clone()),
+            )
+            .when_some(self.hint, |state, hint| {
+                state.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(hint),
+                )
+            })
+    }
+}
+
 impl App {
     pub(super) fn file_area(
         &mut self,
@@ -228,17 +308,22 @@ impl App {
         };
         let (message, status) = match &self.pane().browser.state {
             DirectoryState::Unavailable => (
-                Some(tr!("browser.could_not_find_home_folder").to_owned()),
+                Some(EmptyState::new(
+                    IconName::House,
+                    tr!("browser.could_not_find_home_folder"),
+                )),
                 String::new(),
             ),
             DirectoryState::Loading { show_message } => (
                 show_message.then(|| {
-                    if self.in_trash() {
-                        tr!("browser.reading_trash")
-                    } else {
-                        tr!("browser.reading_folder")
-                    }
-                    .to_owned()
+                    EmptyState::new(
+                        IconName::RefreshCw,
+                        if self.in_trash() {
+                            tr!("browser.reading_trash")
+                        } else {
+                            tr!("browser.reading_folder")
+                        },
+                    )
                 }),
                 String::new(),
             ),
@@ -251,27 +336,50 @@ impl App {
                     tr!("browser.could_not_read_folder")
                 };
                 (
-                    Some(tr!("browser.read_error", message = message, error = error)),
+                    Some(EmptyState::new(
+                        IconName::TriangleAlert,
+                        tr!("browser.read_error", message = message, error = error),
+                    )),
                     String::new(),
                 )
             }
             DirectoryState::Ready(snapshot) => {
                 let directory = &snapshot.directory;
                 let message = if browser.search_error().is_some() {
-                    Some(tr!("search.invalid_regular_expression"))
+                    Some(EmptyState::new(
+                        IconName::TriangleAlert,
+                        tr!("search.invalid_regular_expression"),
+                    ))
                 } else if filtering_search && count == 0 {
-                    Some(search_label)
+                    Some(EmptyState::new(IconName::Search, search_label))
                 } else if recent && directory.entries.is_empty() {
-                    Some(tr!("browser.no_history"))
+                    Some(EmptyState::new(IconName::Clock, tr!("browser.no_history")))
                 } else if self.at_trash_root()
                     && directory.entries.is_empty()
                     && directory.read_errors == 0
                 {
-                    Some(tr!("browser.trash_is_empty"))
+                    Some(
+                        EmptyState::new(IconName::Trash, tr!("browser.trash_is_empty"))
+                            .hint(tr!("browser.empty_trash_hint")),
+                    )
                 } else if count == 0 && self.pane().browser.query.is_empty() {
-                    Some(tr!("browser.no_items_to_display"))
+                    let empty =
+                        EmptyState::new(IconName::Folder, tr!("browser.no_items_to_display"));
+                    Some(
+                        if self.location().is_some()
+                            && directory.entries.is_empty()
+                            && directory.read_errors == 0
+                        {
+                            empty.hint(tr!("browser.empty_folder_hint"))
+                        } else {
+                            empty
+                        },
+                    )
                 } else if count == 0 {
-                    Some(tr!("browser.no_matches"))
+                    Some(
+                        EmptyState::new(IconName::Search, tr!("browser.no_matches"))
+                            .hint(tr!("browser.empty_search_hint")),
+                    )
                 } else {
                     None
                 };
@@ -290,7 +398,7 @@ impl App {
                 if directory.read_errors > 0 {
                     status.push_str(&tr!("browser.unreadable", value = directory.read_errors));
                 }
-                (message.map(str::to_owned), status)
+                (message, status)
             }
         };
 
@@ -348,6 +456,8 @@ impl App {
         let status_has_error = status_error.is_some();
         let status_foreground = cx.theme().foreground;
         let status_hover = cx.theme().list_hover;
+        let status_background = cx.theme().status_bar;
+        let danger = cx.theme().danger;
         let selection_color = cx.theme().primary;
         let selection_bounds = self.pane().browser.selection_drag_bounds();
         let drop_target = FileDropTarget::new(
@@ -396,6 +506,7 @@ impl App {
                             && !event.modifiers().control
                             && !event.modifiers().shift
                         {
+                            this.dismiss_inactive_search(window, cx);
                             window.focus(&this.focus, cx);
                             this.click_file_area_background(event.click_count(), window, cx);
                         }
@@ -437,9 +548,7 @@ impl App {
                                 .size_full()
                                 .items_center()
                                 .justify_center()
-                                .px_4()
-                                .text_color(muted)
-                                .child(message),
+                                .child(message.view(cx)),
                         )
                     })
                     .when(count > 0 && layout.grid, |content| {
@@ -540,20 +649,35 @@ impl App {
                     .min_w_0()
                     .gap_2()
                     .pl_2()
-                    .pr_5()
+                    .pr_3()
                     .py_1()
+                    .bg(status_background)
                     .when(width < STATUS_COMPACT_WIDTH, Styled::pr_2)
                     .when(width < STATUS_TIGHT_WIDTH, |bar| bar.px(px(1.)).gap_0p5())
                     .border_t_1()
                     .border_color(border)
-                    .text_sm()
-                    .text_color(muted)
+                    .text_xs()
+                    .text_color(if status_has_error { danger } else { muted })
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .gap_2()
+                            .gap_1p5()
+                            .when(width >= STATUS_COMPACT_WIDTH, |bar| {
+                                let icon = if status_has_error {
+                                    IconName::TriangleAlert
+                                } else if selected > 0 {
+                                    IconName::Check
+                                } else if recursive_search {
+                                    IconName::Search
+                                } else if layout.grid {
+                                    IconName::LayoutGrid
+                                } else {
+                                    IconName::Rows3
+                                };
+                                bar.child(Icon::new(icon).size(px(13.)).flex_shrink_0())
+                            })
                             .child(
                                 div()
                                     .min_w_0()
@@ -599,9 +723,10 @@ impl App {
                                     bar.child(
                                         div()
                                             .flex_shrink_0()
-                                            .border_l_1()
-                                            .border_color(border)
-                                            .pl_2()
+                                            .rounded_sm()
+                                            .bg(status_hover)
+                                            .text_color(status_foreground)
+                                            .px_1p5()
                                             .child(size),
                                     )
                                     .child(
@@ -776,6 +901,7 @@ impl App {
                         let browser = &mut app.pane_mut().browser;
                         browser.update_selection_drag(event.position, viewport);
                         if browser.finish_selection_drag() {
+                            app.dismiss_inactive_search(window, cx);
                             window.focus(&app.focus, cx);
                             window.prevent_default();
                             cx.stop_propagation();
@@ -807,6 +933,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{FileLayout, GRID_GAP, GRID_MARGIN, ViewMode, zoom_icon_size};
+
+    #[test]
+    fn device_capacity_keeps_small_units_and_rounds_large_values() {
+        assert_eq!(super::compact_capacity(500_107_862_016), "466G");
+        assert_eq!(super::format_size(500_107_862_016), "465.8 GiB");
+        assert_eq!(super::compact_capacity(2_000_000_000_000), "1.8T");
+        assert_eq!(super::compact_capacity(10_700_000_000), "10G");
+    }
     use gpui_kit::px;
 
     #[test]

@@ -45,6 +45,7 @@ mod render;
 use render::{preference_choice, preference_row, preference_segments};
 mod scripts;
 mod shortcuts;
+pub(super) use shortcuts::{binding_caps, key_hint};
 mod startup;
 mod terminal;
 
