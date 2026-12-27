@@ -53,6 +53,14 @@ use crate::style::{
 use settings::config::general::{StartupBehavior, ThemePreference};
 use settings::config::view::ViewMode;
 
+/// 侧栏标签分组的展开状态。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TagsSection {
+    #[default]
+    Expanded,
+    Collapsed,
+}
+
 /// 文件管理器主视图，持有导航历史、搜索输入和显示设置。
 pub struct App {
     pub(super) tab_scroll: ScrollHandle,
@@ -67,6 +75,7 @@ pub struct App {
 
     pub(super) sidebar_width: gpui_kit::Pixels,
     pub(super) sidebar_resizable_state: Entity<ResizableState>,
+    pub(super) tags_section: TagsSection,
     pub(super) focus: FocusHandle,
     pub(super) file_jobs: Vec<RunningFileJob>,
     pub(super) file_operation_notice: Option<FileOperationNotice>,
@@ -366,6 +375,7 @@ impl App {
 
             sidebar_width,
             sidebar_resizable_state: cx.new(|_| ResizableState::default()),
+            tags_section: TagsSection::default(),
             bookmarks,
             bookmark_rename: None,
             bookmark_properties: None,
@@ -749,7 +759,7 @@ impl Render for App {
             .children(self.bookmark_properties_dialog(cx))
             .children(self.palette_view(cx))
             .children(self.workspace_dialog(cx))
-            .children(self.file_name_dialog(cx))
+            .children(self.file_name_dialog(window.viewport_size().height, cx))
             .children(self.file_properties_dialog(cx))
             .children(self.trash_confirmation_dialog(window, cx))
             .children(open_with)

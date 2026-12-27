@@ -2,16 +2,16 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::{ElementExt as _, ResizeHandleRenderer};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{
-    ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
+    ResizablePanelGroup, h_resizable, resizable_panel, resize_handle_appearance, v_resizable,
 };
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AppContext, Div, Entity, MouseButton, MouseDownEvent, Pixels, SharedString, Size,
-    Stateful, Window, div, px, size,
+    AnyElement, AppContext, Axis, Bounds, Div, Entity, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Size, Stateful, Window, canvas, div, fill, point, px, size,
 };
 use settings::config::tab::{Location, PaneColumn, SplitLayout};
 use settings::config::view::ViewMode;
@@ -26,7 +26,7 @@ use super::path_editor::PathEditor;
 use super::preferences::ActivePreferences;
 use super::tabs::PaneNavigation;
 use super::tags::TagChange;
-use crate::style::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TITLE_BAR_HEIGHT};
+use crate::style::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TITLE_BAR_HEIGHT, pane_focus_color};
 
 const MAX_COLUMNS: usize = 3;
 const MAX_PANES: usize = 6;
@@ -193,7 +193,6 @@ impl BrowserPane {
 enum SplitGroup {
     Columns,
     Rows(usize),
-    RowPanes(usize, usize),
 }
 
 impl App {
@@ -314,10 +313,7 @@ impl App {
     }
 
     pub(super) fn can_merge_horizontal(&self) -> bool {
-        let tab = self.tab();
-        let (column, row, _) = tab.pane_layout.pane_row(tab.active_pane);
-        let columns = &tab.pane_layout.columns;
-        columns[column].row_panes[row] > 1 || columns.len() > 1
+        self.tab().pane_layout.columns.len() > 1
     }
 
     pub(super) fn open_split(
@@ -344,7 +340,20 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let pane = BrowserPane::new(PaneNavigation::new(location), window, cx);
-        self.tabs[self.active_tab].panes.insert(index, pane);
+        let tab = &mut self.tabs[self.active_tab];
+        let (column, col_start) = tab.pane_layout.pane_column(index);
+        // 仅清除尺寸确实发生变化的窗格缓存：上下分栏不影响其它列的宽度。
+        if tab.pane_layout.columns[column].rows == 2 {
+            let col_count = tab.pane_layout.columns[column].pane_count();
+            for existing in &mut tab.panes[col_start..col_start + col_count - 1] {
+                existing.measured_size = None;
+            }
+        } else {
+            for existing in &mut tab.panes {
+                existing.measured_size = None;
+            }
+        }
+        tab.panes.insert(index, pane);
         self.select_pane(index);
         self.load_directory(window, cx);
         let browser = &mut self.pane_mut().browser;
@@ -364,6 +373,7 @@ impl App {
 
     pub(super) fn focus_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.tab().active_pane && self.pane_changes_allowed() {
+            self.dismiss_inactive_search(window, cx);
             self.select_pane(index);
             window.focus(&self.focus, cx);
             self.save_workspace(cx);
@@ -405,10 +415,26 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let tab = &mut self.tabs[self.active_tab];
+        let previous_columns = tab.pane_layout.columns.len();
+        let (column, _) = tab.pane_layout.pane_column(index);
         let Some(active) = tab.pane_layout.close_pane(index, tab.active_pane) else {
             return;
         };
         let pane = tab.panes.remove(index);
+        if tab.pane_layout.columns.len() == previous_columns {
+            let start: usize = tab.pane_layout.columns[..column]
+                .iter()
+                .map(PaneColumn::pane_count)
+                .sum();
+            let count = tab.pane_layout.columns[column].pane_count();
+            for existing in &mut tab.panes[start..start + count] {
+                existing.measured_size = None;
+            }
+        } else {
+            for existing in &mut tab.panes {
+                existing.measured_size = None;
+            }
+        }
         self.select_pane(active);
         self.thumbnails.release_pane(pane.id);
         window.focus(&self.focus, cx);
@@ -425,20 +451,10 @@ impl App {
     }
 
     pub(super) fn merge_horizontal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (column, row, start) = self.tab().pane_layout.pane_row(self.tab().active_pane);
-        let count = self.tab().pane_layout.columns[column].row_panes[row];
-        let index = if count > 1 {
-            // 行内有分栏时，先合并同行窗格。
-            if self.tab().active_pane + 1 < start + count {
-                Some(self.tab().active_pane + 1)
-            } else {
-                Some(self.tab().active_pane - 1)
-            }
-        } else {
-            self.neighbor(SplitLayout::SideBySide, true)
-                .or_else(|| self.neighbor(SplitLayout::SideBySide, false))
-        };
-        if let Some(index) = index {
+        if let Some(index) = self
+            .neighbor(SplitLayout::SideBySide, true)
+            .or_else(|| self.neighbor(SplitLayout::SideBySide, false))
+        {
             self.request_close_pane(index, window, cx);
         }
     }
@@ -502,55 +518,45 @@ impl App {
         let columns = self.tab().pane_layout.columns.clone();
         let widths = column_extents(width, &columns);
         let column_minimum = MIN_COLUMN_WIDTH.min(width / columns.len() as f32);
-        let structure: Vec<_> = columns
-            .iter()
-            .map(|column| (column.rows, column.row_panes))
-            .collect();
-        // 分屏结构变化时，组件按新布局的比例重新初始化尺寸。
-        let group_id = SharedString::from(format!("browser-split-{ids:?}-{structure:?}"));
-        let mut area = self.resizable_group(h_resizable(group_id), SplitGroup::Columns, cx);
+        // 外层列分组仅在列数变化时重建，避免单列上下分栏重置并抖动相邻列。
+        let group_id =
+            SharedString::from(format!("browser-split-{}-{}", self.tab().id, columns.len()));
+        let focused = Rc::new(Cell::new(None));
+        let divider = split_divider(focused.clone());
+        let mut area = self
+            .resizable_group(h_resizable(group_id), SplitGroup::Columns, cx)
+            .with_handle_appearance(divider.clone());
         let mut start = 0;
         for (index, column) in columns.into_iter().enumerate() {
             let width = widths[index];
             let minimum = MIN_ROW_HEIGHT.min(height / column.rows as f32);
             let top = (height * column.top_ratio).clamp(minimum, (height - minimum).max(minimum));
-            let mut rows =
-                self.resizable_group(v_resizable("browser-column"), SplitGroup::Rows(index), cx);
+            let mut rows = self
+                .resizable_group(v_resizable("browser-column"), SplitGroup::Rows(index), cx)
+                .with_handle_appearance(divider.clone());
             for row in 0..column.rows {
                 let height = match (column.rows, row) {
                     (1, _) => height,
                     (_, 0) => top,
                     _ => height - top,
                 };
-                let count = column.row_panes[row];
-                let row_ids = &ids[start..start + count];
-                // 内层最小宽度总和须能放进外层列的最小宽度。
-                let row_minimum = px(100.).min(column_minimum / count as f32);
-                let widths = row_extents(width, row_minimum, count, column.row_ratios[row]);
-                let mut line = self.resizable_group(
-                    h_resizable(("browser-row", row)),
-                    SplitGroup::RowPanes(index, row),
-                    cx,
-                );
-                for (position, &id) in row_ids.iter().enumerate() {
-                    let pane = self
-                        .with_pane(id, |app| {
-                            app.browser_pane(size(widths[position], height), true, window, cx)
-                        })
-                        .expect("窗格存在");
-                    line = line.child(
-                        resizable_panel()
-                            .size(widths[position])
-                            .size_range(row_minimum..Pixels::MAX)
-                            .child(pane),
-                    );
-                }
-                start += count;
+                let id = ids[start];
+                let pane = self
+                    .with_pane(id, |app| {
+                        let active = app.is_active_split_pane();
+                        app.browser_pane(size(width, height), true, window, cx)
+                            .when(active, |pane| {
+                                let focused = focused.clone();
+                                pane.on_prepaint(move |bounds, _, _| focused.set(Some(bounds)))
+                            })
+                    })
+                    .expect("窗格存在");
+                start += 1;
                 rows = rows.child(
                     resizable_panel()
                         .size(height)
                         .size_range(minimum..Pixels::MAX)
-                        .child(line),
+                        .child(pane),
                 );
             }
             area = area.child(
@@ -560,12 +566,40 @@ impl App {
                     .child(rows),
             );
         }
+        let accent = pane_focus_color(cx.theme().mode);
+        let top_highlight = focused.clone();
         // 分屏组填满侧栏之后剩余的空间，避免按整窗宽度重新分配窗格。
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .child(area)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |area, (), window, _| {
+                        let Some(pane) = top_highlight.get() else {
+                            return;
+                        };
+                        // 顶行窗格的上边框复用标题栏底边框位置，与左右高亮分隔线连成一体。
+                        // 左侧分隔线落在当前窗格首像素，因此左边不再外扩。
+                        if pane.top() <= area.top() + px(1.) {
+                            let left = pane.left().max(area.left());
+                            let right = (pane.right() + px(1.)).min(area.right());
+                            let segment = Bounds::from_corners(
+                                point(left, area.top() - px(1.)),
+                                point(right, area.top()),
+                            );
+                            if !segment.is_empty() {
+                                window.paint_quad(fill(segment, accent));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .into_any_element()
     }
 
@@ -657,12 +691,6 @@ impl App {
                     SplitGroup::Rows(column) => {
                         tab.pane_layout.columns[column].top_ratio = sizes[0] / total;
                     }
-                    SplitGroup::RowPanes(column, row) => {
-                        let ratios = &mut tab.pane_layout.columns[column].row_ratios[row];
-                        for (ratio, size) in ratios.iter_mut().zip(&sizes) {
-                            *ratio = *size / total;
-                        }
-                    }
                 }
                 app.save_workspace(cx);
                 cx.notify();
@@ -739,16 +767,51 @@ impl App {
     }
 }
 
-// 单行最多有三个窗格，数量可精确转换为 f32。
-#[allow(clippy::cast_precision_loss)]
-fn row_extents(width: Pixels, minimum: Pixels, count: usize, ratios: [f32; 3]) -> [Pixels; 3] {
-    let sum: f32 = ratios[..count].iter().sum();
-    let ratios = if sum.is_finite() && sum > 0. && ratios.iter().all(|ratio| *ratio >= 0.) {
-        ratios.map(|ratio| ratio / sum)
-    } else {
-        [1. / count as f32; 3]
-    };
-    pane_extents(width, minimum, count, ratios)
+// 只改分隔线的绘制，保留组件原有的拖动热区。所有窗格预绘制完成后再读取焦点范围。
+fn split_divider(focused: Rc<Cell<Option<Bounds<Pixels>>>>) -> ResizeHandleRenderer {
+    let standard = resize_handle_appearance();
+    Rc::new(move |handle, window, cx| {
+        let vertical = handle.axis() == Axis::Horizontal;
+        let focused = focused.clone();
+        let accent = pane_focus_color(cx.theme().mode);
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .when(vertical, |line| line.w(px(1.)).h_full())
+                .when(!vertical, |line| line.h(px(1.)).w_full())
+                .children(standard(handle, window, cx))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |line, (), window, _| {
+                            if let Some(pane) = focused.get() {
+                                // 分隔线位于右侧或下侧窗格的首像素，仅沿分隔线法线方向扩展 1px，
+                                // 避免在十字/T 字交界处向相邻窗格突出。
+                                let region = if vertical {
+                                    Bounds::from_corners(
+                                        point(pane.left(), pane.top()),
+                                        point(pane.right() + px(1.), pane.bottom()),
+                                    )
+                                } else {
+                                    Bounds::from_corners(
+                                        point(pane.left(), pane.top()),
+                                        point(pane.right(), pane.bottom() + px(1.)),
+                                    )
+                                };
+                                let segment = line.intersect(&region);
+                                if !segment.is_empty() {
+                                    window.paint_quad(fill(segment, accent));
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element(),
+        )
+    })
 }
 
 fn column_extents(width: Pixels, columns: &[PaneColumn]) -> [Pixels; MAX_COLUMNS] {

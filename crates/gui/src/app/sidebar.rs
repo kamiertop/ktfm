@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -16,13 +17,12 @@ use sys::mount::{Volume, VolumeSource};
 use super::App;
 use super::bookmarks::BrowserDrag;
 use super::context_menus::{MenuEntries, MenuItem, MenuScope};
+use super::file_area::{compact_capacity, format_size};
 use super::preferences::ActivePreferences;
 use super::tags::tag_color;
 use super::volumes::VolumeOperation;
 use crate::components::icon_button;
-use crate::style::{
-    SIDEBAR_ICON_SIZE, file_selection_color, icon_color, sidebar_divider_color, volume_usage_fill,
-};
+use crate::style::{SIDEBAR_ICON_SIZE, icon_color, sidebar_divider_color, volume_usage_fill};
 
 impl App {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -279,7 +279,7 @@ impl App {
                             div()
                                 .id("bookmarks-empty")
                                 .relative()
-                                .h_8()
+                                .h(px(30.))
                                 .child(bookmark_drop_half(None, false, cx)),
                         )
                     }),
@@ -289,12 +289,49 @@ impl App {
                     .child(
                         h_flex()
                             .justify_between()
-                            .px_1()
+                            .gap_1()
                             .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(tr!("file.tags")),
+                                h_flex()
+                                    .id("toggle-tags-section")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(26.))
+                                    .px_1()
+                                    .gap_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(cx.theme().list_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.tags_section = match this.tags_section {
+                                            super::view::TagsSection::Expanded => {
+                                                super::view::TagsSection::Collapsed
+                                            }
+                                            super::view::TagsSection::Collapsed => {
+                                                super::view::TagsSection::Expanded
+                                            }
+                                        };
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Icon::new(
+                                            if self.tags_section
+                                                == super::view::TagsSection::Collapsed
+                                            {
+                                                IconName::ChevronRight
+                                            } else {
+                                                IconName::ChevronDown
+                                            },
+                                        )
+                                        .size(px(14.))
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(tr!("file.tags")),
+                                    ),
                             )
                             .child(
                                 icon_button("new-tag", IconName::Plus, tr!("sidebar.new_tag"))
@@ -303,7 +340,10 @@ impl App {
                                     })),
                             ),
                     )
-                    .children(tags),
+                    .when(
+                        self.tags_section == super::view::TagsSection::Expanded,
+                        |group| group.children(tags),
+                    ),
             )
             .when(
                 !storage.volumes.is_empty()
@@ -395,7 +435,7 @@ fn sidebar_row_base(
     let theme = cx.theme();
     h_flex()
         .id(id)
-        .h_8()
+        .h(px(30.))
         .flex_shrink_0()
         .px_1p5()
         .gap_2()
@@ -446,25 +486,38 @@ fn volume_row(
         .usage
         .filter(|usage| operation.is_none() && usage.total > 0)
         .map(|usage| usage.used.min(usage.total) as f64 / usage.total as f64);
-    let ratio = used.unwrap_or_default();
-    let track = theme.sidebar.blend(theme.sidebar_foreground.opacity(0.045));
-    let (filled, emphasis) = if active {
+    let capacity = volume
+        .usage
+        .map(|usage| usage.total)
+        .filter(|total| *total > 0)
+        .or(volume.capacity.filter(|total| *total > 0));
+    let hover = theme.list_hover;
+    let fill = volume_usage_fill(theme.mode);
+    let danger = theme.danger;
+    let tint_opacity = if theme.mode.is_dark() { 0.16 } else { 0.14 };
+    let track_bg = theme.sidebar.blend(theme.sidebar_foreground.opacity(0.04));
+    let base_bg = if active {
+        theme.sidebar_accent
+    } else if used.is_some() {
+        track_bg
+    } else {
+        theme.sidebar
+    };
+    let hover_bg = if active { base_bg } else { hover };
+    let border_color = if active {
+        fill.opacity(0.45)
+    } else {
+        theme.border.opacity(0.75)
+    };
+    let (row_bg, row_hover_bg) = if let Some(ratio) = used {
+        let tint = if ratio >= 0.9 { danger } else { fill }.opacity(tint_opacity);
         (
-            volume_usage_fill(theme.mode),
-            sidebar_divider_color(theme.mode),
+            volume_background(base_bg, base_bg.blend(tint), ratio),
+            volume_background(hover_bg, hover_bg.blend(tint), ratio),
         )
     } else {
-        (file_selection_color(theme.mode), theme.sidebar_foreground)
+        (base_bg.into(), hover_bg.into())
     };
-    let selected_tint = emphasis.opacity(if active { 0.24 } else { 0. });
-    let hover_tint = emphasis.opacity(if active { 0.30 } else { 0.09 });
-    let background = volume_background(
-        track.blend(selected_tint),
-        filled.blend(selected_tint),
-        ratio,
-    );
-    let hover_background =
-        volume_background(track.blend(hover_tint), filled.blend(hover_tint), ratio);
     let label = if let Some(used) = used {
         tr!(
             "sidebar.usage",
@@ -490,10 +543,31 @@ fn volume_row(
         None,
         cx,
     )
-    .bg(background)
-    .hover(move |style| style.bg(hover_background))
+    .bg(row_bg)
+    .when(used.is_some(), |row| {
+        // 1px 边框占用左右各 1px，内边距减 1px 以与其余侧栏行对齐。
+        row.px(px(5.)).border_1().border_color(border_color)
+    })
+    .when(!active, |row| {
+        row.hover(move |style| style.bg(row_hover_bg))
+    })
     .role(Role::Button)
-    .aria_label(label)
+    .aria_label(label.clone())
+    .tooltip({
+        let usage = volume.usage;
+        move |window, cx| {
+            let mut text = label.clone();
+            if let Some(total) = capacity {
+                text.push('\n');
+                text.push_str(&tr!("device.capacity", value = format_size(total)));
+            }
+            if let Some(usage) = usage {
+                text.push('\n');
+                text.push_str(&tr!("device.used", value = format_size(usage.used)));
+            }
+            Tooltip::new(text).build(window, cx)
+        }
+    })
     .child(
         div()
             .flex_1()
@@ -502,6 +576,15 @@ fn volume_row(
             .when(active, StyledExt::font_semibold)
             .child(volume.label.clone()),
     )
+    .when_some(capacity.filter(|_| operation.is_none()), |row, total| {
+        row.child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(compact_capacity(total)),
+        )
+    })
     .when(operation.is_some(), |row| {
         row.child(
             div()

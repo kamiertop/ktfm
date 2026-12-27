@@ -19,13 +19,7 @@ impl PaneLayout {
         if columns.is_empty()
             || columns.len() > MAX_COLUMNS
             || count > MAX_PANES
-            || columns.iter().any(|column| {
-                !(1..=2).contains(&column.rows)
-                    || column
-                        .row_panes
-                        .iter()
-                        .any(|count| !(1..=MAX_COLUMNS).contains(count))
-            })
+            || columns.iter().any(|column| !(1..=2).contains(&column.rows))
         {
             return None;
         }
@@ -69,29 +63,20 @@ impl PaneLayout {
         unreachable!("窗格属于某一列")
     }
 
-    // 返回列、行以及该行在窗格列表中的起始位置。
-    pub(super) fn pane_row(&self, pane: usize) -> (usize, usize, usize) {
+    // 返回列、行（0 或 1）。
+    pub(super) fn pane_row(&self, pane: usize) -> (usize, usize) {
         let (column, start) = self.pane_column(pane);
-        let top_count = self.columns[column].row_panes[0];
-        if pane < start + top_count {
-            (column, 0, start)
-        } else {
-            (column, 1, start + top_count)
-        }
+        (column, pane - start)
     }
 
     pub(super) fn can_split(&self, active: usize, layout: SplitLayout) -> bool {
         if self.pane_count() >= MAX_PANES {
             return false;
         }
-        let (column, row, _) = self.pane_row(active);
-        let column = &self.columns[column];
+        let (column, _) = self.pane_column(active);
         match layout {
-            SplitLayout::SideBySide if column.rows == 2 || column.row_panes[row] > 1 => {
-                column.row_panes[row] < MAX_COLUMNS
-            }
             SplitLayout::SideBySide => self.columns.len() < MAX_COLUMNS,
-            SplitLayout::Stacked => column.rows == 1,
+            SplitLayout::Stacked => self.columns[column].rows == 1,
         }
     }
 
@@ -111,22 +96,15 @@ impl PaneLayout {
         }
     }
 
-    // 关闭活动窗格时先选同行的相邻窗格，再选同列另一行，最后才跨列。
+    // 关闭活动窗格时先选同列另一行，再跨列。
     pub(super) fn close_pane(&mut self, index: usize, active: usize) -> Option<usize> {
         if self.pane_count() <= 1 {
             return None;
         }
-        let (column, row, start) = self.pane_row(index);
+        let (column, row) = self.pane_row(index);
         let layout = &self.columns[column];
-        let count = layout.row_panes[row];
         let next = if index != active {
             active
-        } else if count > 1 {
-            if index + 1 < start + count {
-                index + 1
-            } else {
-                index - 1
-            }
         } else if layout.rows == 2 {
             self.neighbor(index, SplitLayout::Stacked, row == 0)?
         } else {
@@ -136,17 +114,15 @@ impl PaneLayout {
                 column + 1 < self.columns.len(),
             )?
         };
-        self.remove_pane(column, row);
+        self.remove_pane(column);
         Some(next - usize::from(next > index))
     }
 
-    fn remove_pane(&mut self, column: usize, row: usize) {
+    fn remove_pane(&mut self, column: usize) {
         let layout = &mut self.columns[column];
-        if layout.row_panes[row] > 1 {
-            layout.row_panes[row] -= 1;
-            layout.row_ratios[row] = [0.; 3];
-        } else if layout.rows == 2 {
-            collapse_rows(layout, 1 - row);
+        if layout.rows == 2 {
+            layout.rows = 1;
+            layout.top_ratio = 0.5;
         } else {
             self.columns.remove(column);
             self.equalize_columns();
@@ -159,8 +135,7 @@ impl PaneLayout {
         layout: SplitLayout,
         forward: bool,
     ) -> Option<usize> {
-        let (column, row, start) = self.pane_row(active);
-        let position = active - start;
+        let (column, row) = self.pane_row(active);
         let current = &self.columns[column];
         let offset = if forward { 1 } else { -1 };
         Some(match layout {
@@ -168,19 +143,9 @@ impl PaneLayout {
                 if current.rows != 2 || row == usize::from(forward) {
                     return None;
                 }
-                let other_start = if forward {
-                    start + current.row_panes[0]
-                } else {
-                    start - current.row_panes[0]
-                };
-                other_start + position.min(current.row_panes[1 - row] - 1)
+                if forward { active + 1 } else { active - 1 }
             }
             SplitLayout::SideBySide => {
-                if let Some(next) = position.checked_add_signed(offset)
-                    && next < current.row_panes[row]
-                {
-                    return Some(start + next);
-                }
                 let next = column
                     .checked_add_signed(offset)
                     .filter(|&next| next < self.columns.len())?;
@@ -189,18 +154,7 @@ impl PaneLayout {
                     .iter()
                     .map(PaneColumn::pane_count)
                     .sum();
-                let target_row = row.min(target.rows - 1);
-                let row_start = if target_row == 0 {
-                    next_start
-                } else {
-                    next_start + target.row_panes[0]
-                };
-                row_start
-                    + if forward {
-                        0
-                    } else {
-                        target.row_panes[target_row] - 1
-                    }
+                next_start + row.min(target.rows - 1)
             }
         })
     }
@@ -225,17 +179,8 @@ impl PaneLayout {
         forward: bool,
         adjacent: bool,
     ) -> usize {
-        let (column, row, start) = self.pane_row(active);
+        let (column, start) = self.pane_column(active);
         match layout {
-            SplitLayout::SideBySide
-                if self.columns[column].rows == 2 || self.columns[column].row_panes[row] > 1 =>
-            {
-                let count = &mut self.columns[column].row_panes[row];
-                let index = active + usize::from(forward);
-                *count += 1;
-                self.columns[column].row_ratios[row] = [0.; 3];
-                index
-            }
             SplitLayout::SideBySide => {
                 let (column, index) = match (forward, adjacent) {
                     (true, true) => (column + 1, start + self.columns[column].pane_count()),
@@ -250,22 +195,10 @@ impl PaneLayout {
                 let column = &mut self.columns[column];
                 column.rows = 2;
                 column.top_ratio = 0.5;
-                if forward {
-                    start + column.row_panes[0]
-                } else {
-                    column.row_panes.swap(0, 1);
-                    column.row_ratios.swap(0, 1);
-                    start
-                }
+                if forward { start + 1 } else { start }
             }
         }
     }
-}
-
-fn collapse_rows(column: &mut PaneColumn, row: usize) {
-    column.rows = 1;
-    column.row_panes = [column.row_panes[row], 1];
-    column.row_ratios = [column.row_ratios[row], [0.; 3]];
 }
 
 #[cfg(test)]
@@ -304,27 +237,35 @@ mod tests {
         }
         assert_eq!(layout.open_split_layout(0), Some(Stacked));
         layout.split_adjacent(0, Stacked, true);
-        for _ in 1..super::MAX_COLUMNS {
-            layout.split_adjacent(0, SideBySide, true);
-        }
         assert_eq!(layout.open_split_layout(0), None);
+        assert_eq!(layout.open_split_layout(2), Some(Stacked));
+        layout.split_adjacent(2, Stacked, true);
+        assert_eq!(layout.open_split_layout(4), Some(Stacked));
+        layout.split_adjacent(4, Stacked, true);
+        assert_eq!(layout.pane_count(), super::MAX_PANES);
+        for index in 0..super::MAX_PANES {
+            assert_eq!(layout.open_split_layout(index), None);
+        }
     }
 
     #[test]
-    fn horizontal_split_only_changes_the_target_row() {
+    fn side_by_side_always_adds_a_column_even_when_split_vertically() {
         use SplitLayout::{SideBySide, Stacked};
 
-        for (active, counts) in [(0, [2, 1]), (1, [1, 2])] {
+        for active in [0, 1] {
             let mut layout = PaneLayout::default();
             assert_eq!(layout.split(0, Stacked, true), 1);
-            assert_eq!(layout.split(active, SideBySide, true), active + 1);
-            assert_eq!(layout.columns.len(), 1);
-            assert_eq!(layout.columns[0].row_panes, counts);
-            assert_eq!(layout.neighbor(active, SideBySide, true), Some(active + 1));
-            let (column, row, _) = layout.pane_row(active + 1);
-            layout.remove_pane(column, row);
-            assert_eq!(layout.columns[0].row_panes, [1, 1]);
+            assert_eq!(layout.split_adjacent(active, SideBySide, true), 2);
+            assert_eq!(layout.columns.len(), 2);
             assert_eq!(layout.columns[0].rows, 2);
+            assert_eq!(layout.columns[1].rows, 1);
+
+            assert_eq!(layout.split_adjacent(active, SideBySide, false), 0);
+            assert_eq!(layout.columns.len(), 3);
+            assert_eq!(layout.columns[0].rows, 1);
+            assert_eq!(layout.columns[1].rows, 2);
+            assert_eq!(layout.columns[2].rows, 1);
+            assert!(!layout.can_split(0, SideBySide));
         }
     }
 
@@ -333,8 +274,8 @@ mod tests {
         let mut layout = PaneLayout::default();
         assert_eq!(layout.split(0, SplitLayout::SideBySide, true), 1);
         assert_eq!(layout.split(0, SplitLayout::SideBySide, true), 2);
-        let (column, row, _) = layout.pane_row(1);
-        layout.remove_pane(column, row);
+        let (column, _) = layout.pane_row(1);
+        layout.remove_pane(column);
         assert_eq!(layout.columns.len(), 2);
         assert_eq!(layout.neighbor(0, SplitLayout::SideBySide, true), Some(1));
     }

@@ -21,8 +21,8 @@ pub const SIDEBAR_WIDTH: Pixels = px(160.);
 pub const SIDEBAR_MIN_WIDTH: Pixels = SIDEBAR_WIDTH;
 pub const SIDEBAR_MAX_WIDTH: Pixels = px(420.);
 pub const SIDEBAR_ICON_SIZE: Pixels = px(18.);
-const SIDEBAR_DIVIDER_LIGHT: u32 = 0x43816d;
-const SIDEBAR_DIVIDER_DARK: u32 = 0x66b59b;
+const SIDEBAR_DIVIDER_LIGHT: u32 = 0xcbd6e3;
+const SIDEBAR_DIVIDER_DARK: u32 = 0x38404c;
 
 pub const WINDOW_RADIUS: Pixels = px(18.);
 pub const WINDOW_RESIZE_EDGE: Pixels = px(5.);
@@ -47,12 +47,12 @@ const LIGHT: Palette = Palette {
 };
 
 const DARK: Palette = Palette {
-    sidebar: "#1b2534",
-    selection: "#2b4567",
-    hover: "#30435d",
-    accent: "#3a5271",
-    table_header: "#202936",
-    table_column_divider: "#3c4a5c",
+    sidebar: "#1e2229",
+    selection: "#29476c",
+    hover: "#2b333f",
+    accent: "#334b69",
+    table_header: "#20242b",
+    table_column_divider: "#353c47",
 };
 
 #[derive(Clone)]
@@ -120,6 +120,21 @@ pub fn install_themes(cx: &mut App) {
     // 保留组件初始化时解析出的真实字体，切换主题时沿用它。
     let resolved_font = cx.theme().font_family.clone();
     Theme::update(cx, |theme| {
+        let dark = &mut Rc::make_mut(&mut theme.dark_theme).colors;
+        dark.background = Some("#17191d".into());
+        dark.foreground = Some("#e6e9ef".into());
+        dark.muted = Some("#252a32".into());
+        dark.muted_foreground = Some("#aab4c3".into());
+        dark.border = Some("#323944".into());
+        dark.input = Some("#424b59".into());
+        dark.popover = Some("#20242b".into());
+        dark.table = dark.background.clone();
+        dark.title_bar = Some("#1c2026".into());
+        dark.status_bar = dark.title_bar.clone();
+        dark.sidebar_border = dark.border.clone();
+        let light = &mut Rc::make_mut(&mut theme.light_theme).colors;
+        light.title_bar = Some("#f8fafc".into());
+        light.status_bar = light.title_bar.clone();
         for (config, palette) in [
             (&mut theme.light_theme, LIGHT),
             (&mut theme.dark_theme, DARK),
@@ -174,20 +189,27 @@ pub fn pane_focus_color(mode: ThemeMode) -> Hsla {
     rgb(if mode.is_dark() { 0x75aff5 } else { 0x367ac9 }).into()
 }
 
+pub fn focus_tint_background(theme: &Theme) -> Hsla {
+    let accent = pane_focus_color(theme.mode);
+    theme
+        .background
+        .blend(accent.opacity(if theme.mode.is_dark() { 0.24 } else { 0.16 }))
+}
+
 pub fn toolbar_border_color(theme: &Theme) -> Hsla {
     if theme.mode.is_dark() {
-        theme.border.blend(theme.foreground.opacity(0.32))
+        theme.border.blend(theme.foreground.opacity(0.08))
     } else {
         theme.border
     }
 }
 
 pub fn volume_usage_fill(mode: ThemeMode) -> Hsla {
-    rgb(if mode.is_dark() { 0x335b52 } else { 0xa9cdbf }).into()
+    rgb(if mode.is_dark() { 0x78aef5 } else { 0x5088cd }).into()
 }
 
 pub fn file_selection_color(mode: ThemeMode) -> Hsla {
-    rgb(if mode.is_dark() { 0x36577d } else { 0xb4d3f7 }).into()
+    rgb(if mode.is_dark() { 0x29476c } else { 0xc8e0fc }).into()
 }
 
 pub struct PreferencesPalette {

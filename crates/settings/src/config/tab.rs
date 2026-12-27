@@ -78,19 +78,11 @@ pub struct PaneColumn {
     pub rows: usize,
     pub width_ratio: f32,
     pub top_ratio: f32,
-    #[serde(default = "single_pane_rows")]
-    pub row_panes: [usize; 2],
-    #[serde(default)]
-    pub row_ratios: [[f32; 3]; 2],
-}
-
-fn single_pane_rows() -> [usize; 2] {
-    [1; 2]
 }
 
 impl PaneColumn {
     pub fn pane_count(&self) -> usize {
-        self.row_panes[..self.rows].iter().sum()
+        self.rows
     }
 }
 
@@ -100,8 +92,6 @@ impl Default for PaneColumn {
             rows: 1,
             width_ratio: 1.,
             top_ratio: 0.5,
-            row_panes: single_pane_rows(),
-            row_ratios: [[0.; 3]; 2],
         }
     }
 }

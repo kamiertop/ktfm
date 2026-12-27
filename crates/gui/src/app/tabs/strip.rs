@@ -1,11 +1,12 @@
 use super::{ActivePreferences, App, BrowserTab, PageDrag};
 use crate::app::bookmarks::BrowserDrag;
 use crate::components::{title_icon_button, truncated_text, with_tooltip};
+use crate::style::{focus_tint_background, pane_focus_color};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClickEvent, Div, DragMoveEvent, MouseButton, SharedString, Stateful, div, px, rgb};
+use gpui_kit::{ClickEvent, Div, DragMoveEvent, MouseButton, SharedString, Stateful, div, px};
 use settings::command::AppCommand;
 use settings::config::tab::Location;
 
@@ -35,13 +36,12 @@ impl App {
     pub(in crate::app) fn tab_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (foreground, muted) = (theme.foreground, theme.muted_foreground);
-        let divider = muted.opacity(0.45);
-        let active_text = rgb(if theme.mode.is_dark() {
-            0xe0c5f5
-        } else {
-            0x65417c
-        });
-        let active_background = active_text.opacity(if theme.mode.is_dark() { 0.32 } else { 0.23 });
+        let divider = muted.opacity(0.24);
+        let accent = pane_focus_color(theme.mode);
+        let active_text = accent.blend(foreground.opacity(0.22));
+        let active_background = focus_tint_background(theme);
+        let active_border = accent.opacity(0.35);
+        let hover = theme.list_hover;
         h_flex()
             .id("browser-tabs")
             .overflow_hidden()
@@ -76,16 +76,20 @@ impl App {
                 h_flex()
                     .id(SharedString::from(id.to_string()))
                     .relative()
+                    .group("tab")
                     .h_7()
+                    .rounded_md()
                     .flex_1()
                     .min_w(px(112.))
                     .overflow_hidden()
                     .when(!selected, |tab| {
                         tab.text_color(muted)
-                            .hover(|style| style.text_color(foreground))
+                            .hover(move |style| style.bg(hover).text_color(foreground))
                     })
                     .when(selected, |tab| {
                         tab.bg(active_background)
+                            .border_1()
+                            .border_color(active_border)
                             .text_color(active_text)
                             .font_semibold()
                     })
@@ -177,7 +181,10 @@ impl App {
                             .top(px(3.))
                             .size(px(22.))
                             .justify_center()
-                            .rounded_full()
+                            .rounded_md()
+                            .when(!selected, |button| {
+                                button.invisible().group_hover("tab", Styled::visible)
+                            })
                             .cursor_pointer()
                             .hover(move |style| {
                                 style.bg(active_text.opacity(0.13)).text_color(active_text)

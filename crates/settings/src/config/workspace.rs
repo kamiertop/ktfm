@@ -377,14 +377,12 @@ mod tests {
         workspace.session.tabs.push(TabSession {
             pinned: false,
             id,
-            columns: [(2, [2, 1], 0.35), (2, [1, 1], 0.5), (1, [1, 1], 0.75)]
+            columns: [(2, 0.35), (2, 0.5), (2, 0.75)]
                 .into_iter()
-                .map(|(rows, row_panes, top_ratio)| PaneColumn {
+                .map(|(rows, top_ratio)| PaneColumn {
                     rows,
-                    row_panes,
                     width_ratio: 1. / 3.,
                     top_ratio,
-                    ..PaneColumn::default()
                 })
                 .collect(),
             panes: (0..6).map(pane).collect(),
@@ -404,8 +402,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0.35, 0.5, 0.75]
         );
-        assert_eq!(grid.columns[0].row_panes, [2, 1]);
-        assert_eq!(grid.columns[0].pane_count(), 3);
+        assert_eq!(grid.columns[0].pane_count(), 2);
         assert_eq!(grid.panes.len(), 6);
         assert_eq!(grid.panes[5].view_mode, Some(ViewMode::List));
         assert_eq!(grid.panes[5].zoom_step, 1);

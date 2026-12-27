@@ -17,7 +17,7 @@ use super::file_icon::{entry_icon_fallback, file_icon};
 use super::tabs::PageDrag;
 use crate::app::App;
 use crate::components::{icon_button, with_anchored_tooltip};
-use crate::style::{NAVIGATION_LEFT_INSET, pane_focus_color, toolbar_border_color};
+use crate::style::{NAVIGATION_LEFT_INSET, focus_tint_background, pane_focus_color};
 
 const SCROLLBAR_HEIGHT: Pixels = px(6.);
 
@@ -55,15 +55,25 @@ impl App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let searching = self.pane().search_visible();
+        let split = self.tab().panes.len() > 1;
+        let active_split = self.is_active_split_pane();
         let compact = width < px(190.);
         let tight = width < px(150.);
         let theme = cx.theme();
-        let foreground = theme.muted_foreground;
-        let (field_background, field_border) = if self.is_active_split_pane() {
-            (theme.sidebar_accent, pane_focus_color(theme.mode))
+        let accent = pane_focus_color(theme.mode);
+        let bar_background = if active_split {
+            focus_tint_background(theme)
+        } else if split {
+            theme.title_bar
         } else {
-            (theme.muted.opacity(0.35), toolbar_border_color(theme))
+            theme.background
         };
+        let bar_border = if active_split {
+            accent.opacity(0.75)
+        } else {
+            theme.border
+        };
+        let field_background = theme.background;
         let field = if searching {
             let options = &self.pane().browser.search_options;
             let local = options.local_filter();
@@ -82,12 +92,16 @@ impl App {
                     |field| {
                         field.child(
                             div()
-                                .ml_2()
-                                .pr_2()
+                                .ml_1()
+                                .mr_1()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(theme.sidebar_accent)
                                 .max_w(px(112.))
                                 .truncate()
                                 .text_xs()
-                                .text_color(foreground)
+                                .text_color(theme.foreground)
                                 .child(scope),
                         )
                     },
@@ -138,6 +152,9 @@ impl App {
             .w_full()
             .flex_shrink_0()
             .min_w_0()
+            .bg(bar_background)
+            .border_b_1()
+            .border_color(bar_border)
             .pl(NAVIGATION_LEFT_INSET)
             .pr_2()
             .when(compact, Styled::pr_1)
@@ -151,12 +168,10 @@ impl App {
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .min_h(px(32.))
-                            .px_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(field_border)
-                            .bg(field_background)
+                            .h(px(30.))
+                            .when(searching, |field| {
+                                field.px_1().rounded_md().bg(field_background)
+                            })
                             .child(field)
                             .children(inline_actions)
                             .child(with_anchored_tooltip(
@@ -181,17 +196,18 @@ impl App {
                     let enabled = pane.browser.search_options.git_ignore;
                     bar.child(
                         h_flex()
-                            .gap_1()
+                            .gap_1p5()
+                            .when(width < px(380.), |row| row.flex_col().items_stretch())
                             .child(
                                 div()
                                     .min_w_0()
-                                    .flex_1()
+                                    .when(width >= px(380.), Styled::flex_1)
                                     .child(Input::new(&pane.filters[0]).small()),
                             )
                             .child(
                                 div()
                                     .min_w_0()
-                                    .flex_1()
+                                    .when(width >= px(380.), Styled::flex_1)
                                     .child(Input::new(&pane.filters[1]).small()),
                             )
                             .child(
@@ -297,9 +313,26 @@ impl App {
         });
         let active_index = path.len().checked_sub(1);
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let foreground = theme.foreground;
-        let hover = theme.list_hover;
+        let active_split = self.is_active_split_pane();
+        let muted = if active_split {
+            theme.foreground.opacity(0.72)
+        } else {
+            theme.muted_foreground
+        };
+        // 分栏时未选中侧当前路径文字略微弱化，选中侧保持清晰前景色以防底色同频降低对比度。
+        let foreground = if active_split || !split {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        // 选中分栏导航栏带强调底色，普通 list_hover 对比度不足，改为基于前景色的半透明悬停底。
+        let hover = if active_split {
+            theme
+                .foreground
+                .opacity(if theme.mode.is_dark() { 0.14 } else { 0.09 })
+        } else {
+            theme.list_hover
+        };
 
         let segments = path
             .into_iter()
@@ -312,7 +345,7 @@ impl App {
                     .flex_shrink_0()
                     .h_7()
                     .gap_1()
-                    .px_2()
+                    .px_1()
                     .rounded_md()
                     .text_color(if active { foreground } else { muted })
                     .text_sm()
@@ -415,11 +448,11 @@ impl App {
     fn search_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let browser = &self.pane().browser;
         let options = browser.search_options.clone();
-        let dark = cx.theme().mode.is_dark();
+
         let button = |id, label, title, enabled, next: SearchOptions| {
             Button::new(id)
                 .ghost()
-                .when(dark && enabled, ButtonVariants::primary)
+                .when(enabled, Button::outline)
                 .compact()
                 .xsmall()
                 .label(label)
@@ -444,6 +477,9 @@ impl App {
         h_flex()
             .flex_shrink_0()
             .gap_0p5()
+            .pl_1()
+            .border_l_1()
+            .border_color(cx.theme().border)
             .when_some(error, |suffix, error| {
                 suffix.child(
                     div()
