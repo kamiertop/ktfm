@@ -16,7 +16,7 @@ use settings::config::tab::Location;
 use uuid::Uuid;
 
 use super::{App, FileClipboard, worker};
-use crate::app::browser::PendingSelection;
+use crate::app::browser::{PendingSelection, job_affects_directory};
 use crate::app::trash::TrashSummary;
 use crate::app::volumes::SharedStorage;
 
@@ -361,7 +361,7 @@ impl App {
         let failure = failures.next();
         let changed = outcome.changed_items().next().is_some();
         if changed || failure.is_some() {
-            self.refresh_other_job_panes(&origin, outcome, cx);
+            self.refresh_job_views(&origin, outcome, cx);
         }
         let pane = if self.pane_index(origin.pane).is_some() {
             origin.pane
@@ -451,16 +451,14 @@ impl App {
         });
     }
 
-    fn refresh_other_job_panes(
+    fn refresh_job_views(
         &mut self,
         origin: &JobOrigin,
         outcome: &JobResult,
         cx: &mut Context<Self>,
     ) {
-        let paths = outcome
-            .items
-            .iter()
-            .flat_map(|item| item.source.iter().chain(&item.target));
+        // 离开的源目录也可能仍在缓存中，返回时不能先显示移动前的快照。
+        self.recent_directories.invalidate_job(outcome);
         for index in 0..self.tab().panes.len() {
             let pane = &self.tab().panes[index];
             self.with_pane(pane.id, |this| {
@@ -469,11 +467,9 @@ impl App {
                 }
 
                 let affected = match this.current_location() {
-                    Some(Location::Directory { path }) => paths.clone().any(|changed| {
-                        changed.parent() == Some(path.0.as_path())
-                            || path.0.starts_with(changed)
-                            || (this.recursive_search() && changed.starts_with(&path.0))
-                    }),
+                    Some(Location::Directory { path }) => {
+                        job_affects_directory(outcome, &path.0, this.recursive_search())
+                    }
                     Some(Location::Recent | Location::Tag { .. }) => true,
                     Some(Location::Trash | Location::TrashFolder { .. }) => matches!(
                         outcome.kind,

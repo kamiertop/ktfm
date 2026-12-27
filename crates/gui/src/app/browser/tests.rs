@@ -196,6 +196,53 @@ fn reuses_recent_directory_only_with_matching_view_and_fresh_snapshot() {
 }
 
 #[test]
+fn moving_files_invalidates_cached_source_and_destination_before_returning() {
+    use daemon::files::TransferMode;
+    use daemon::job::{ItemResult, JobKind, JobResult};
+
+    let browser = browser_with_entries();
+    let DirectoryState::Ready(snapshot) = &browser.state else {
+        panic!("测试目录应已加载");
+    };
+    let mut cache = RecentDirectories::default();
+    for path in ["/src", "/dest", "/other"] {
+        cache.insert(RecentDirectory {
+            path: path.into(),
+            view: CachedDirectoryView {
+                snapshot: snapshot.clone(),
+                visible: browser.visible.clone(),
+                counts: browser.child_counts.clone(),
+                watch: None,
+            },
+            query: browser.query.clone(),
+            options: browser.search_options.clone(),
+            show_hidden: browser.show_hidden,
+            sort: browser.sort,
+        });
+    }
+    assert!(cache.get(Path::new("/src"), &browser).is_some());
+    cache.invalidate_job(&JobResult {
+        kind: JobKind::Transfer {
+            mode: TransferMode::Move,
+        },
+        items: snapshot
+            .directory
+            .entries
+            .iter()
+            .map(|entry| ItemResult {
+                source: Some(Path::new("/src").join(&entry.name)),
+                target: Some(Path::new("/dest").join(&entry.name)),
+                result: Ok(()),
+            })
+            .collect(),
+        undo: Vec::new(),
+    });
+    assert!(cache.get(Path::new("/src"), &browser).is_none());
+    assert!(cache.get(Path::new("/dest"), &browser).is_none());
+    assert!(cache.get(Path::new("/other"), &browser).is_some());
+}
+
+#[test]
 fn filling_a_partial_directory_keeps_an_untouched_viewport_at_the_top() {
     let mut browser = browser_with_entries();
     browser.coverage = super::SnapshotCoverage::Partial;

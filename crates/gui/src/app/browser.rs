@@ -26,7 +26,7 @@ use cache::{
     CachedDirectoryView, CachedWatch, DirectoryWatchTask, RECENT_ENTRY_LIMIT, ReadTask,
     RecentDirectory, WatchStatus,
 };
-pub(super) use cache::{DirectoryState, RecentDirectories};
+pub(super) use cache::{DirectoryState, RecentDirectories, job_affects_directory};
 mod directory;
 mod search;
 pub(super) use search::is_navigation_path;

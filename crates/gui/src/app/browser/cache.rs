@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use daemon::browse::{ChildCount, DirectorySnapshot, FileSort};
+use daemon::job::JobResult;
 use gpui_kit::Task;
 use uuid::Uuid;
 use vfs::DirectoryChanges;
@@ -68,6 +69,23 @@ impl RecentDirectory {
     }
 }
 
+pub(in crate::app) fn job_affects_directory(
+    outcome: &JobResult,
+    path: &Path,
+    recursive: bool,
+) -> bool {
+    // 失败的任务也可能已写入部分文件。
+    outcome
+        .items
+        .iter()
+        .flat_map(|item| item.source.iter().chain(&item.target))
+        .any(|changed| {
+            changed.parent() == Some(path)
+                || path.starts_with(changed)
+                || (recursive && changed.starts_with(path))
+        })
+}
+
 impl RecentDirectories {
     pub(super) fn get(&mut self, path: &Path, browser: &Browser) -> Option<CachedDirectoryView> {
         let index = self.0.iter().position(|entry| {
@@ -108,6 +126,12 @@ impl RecentDirectories {
         {
             self.0.pop_front();
         }
+    }
+
+    pub(in super::super) fn invalidate_job(&mut self, outcome: &JobResult) {
+        self.0.retain(|entry| {
+            !job_affects_directory(outcome, &entry.path, entry.options.recursive(&entry.query))
+        });
     }
 
     pub(in super::super) fn remove_under(&mut self, root: &Path) {

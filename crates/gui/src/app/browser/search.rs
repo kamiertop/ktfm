@@ -85,7 +85,7 @@ impl SearchOptions {
         self.mode == SearchKind::FileName
     }
 
-    fn recursive(&self, query: &str) -> bool {
+    pub(super) fn recursive(&self, query: &str) -> bool {
         !self.local_filter() && !query.is_empty()
     }
 
