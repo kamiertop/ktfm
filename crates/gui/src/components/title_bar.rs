@@ -45,8 +45,8 @@ pub fn title_bar(
             h_flex()
                 .w(sidebar_width)
                 .h_full()
-                // 窗口较窄时允许左侧标题区收缩，为标签和按钮留出空间。
-                .when(!has_tabs, Styled::flex_shrink_0)
+                // 保持左侧标题区与下方侧栏右边框始终垂直对齐。
+                .flex_shrink_0()
                 .px(WINDOW_RADIUS)
                 .gap_2()
                 .border_r_1()
@@ -63,13 +63,14 @@ pub fn title_bar(
             h_flex()
                 .h_full()
                 .flex_1()
-                .when(!has_tabs, Styled::min_w_0)
+                .min_w_0()
+                .overflow_hidden()
                 .bg(theme.title_bar)
                 .border_b_1()
                 .border_color(theme.border)
                 .pl(NAVIGATION_LEFT_INSET)
                 .pr_2()
-                .gap_2()
+                .gap_1()
                 .child(navigation)
                 .children(tabs)
                 .child(drag_region(

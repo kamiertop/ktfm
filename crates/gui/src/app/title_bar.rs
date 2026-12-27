@@ -33,7 +33,6 @@ impl App {
         };
         let navigation = h_flex()
             .flex_shrink_0()
-            .gap_1()
             .child(
                 button_group(toolbar_border_color(cx.theme()))
                     .bg(cx.theme().background)
@@ -218,7 +217,6 @@ impl App {
             tabs,
             h_flex()
                 .flex_shrink_0()
-                .gap_1()
                 .child(hidden_files)
                 .child(split_controls)
                 .child(with_tooltip(
