@@ -166,6 +166,7 @@ impl Browser {
             }
         }
         if let Some(position) = first {
+            tracing::debug!(target: "ktfm_perf", selected = selection.paths.len(), row = position, "定位并选中文件");
             self.selection = selection;
             self.restore_row = None;
             self.reveal_row = Some(position);

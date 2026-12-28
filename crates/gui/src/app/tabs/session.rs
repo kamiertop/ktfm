@@ -32,9 +32,14 @@ pub(in crate::app) struct TabSeed {
 }
 
 impl TabSeed {
-    pub(in crate::app) fn revealing(path: PathBuf, hidden: bool) -> Self {
+    pub(in crate::app) fn revealing(path: PathBuf, files: Vec<PathBuf>) -> Self {
         let mut seed = Self::single(Some(Location::directory(path)));
-        seed.panes[0].navigation.show_hidden = hidden;
+        let navigation = &mut seed.panes[0].navigation;
+        navigation.show_hidden = files.iter().any(|file| {
+            file.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+        });
+        navigation.initial_selection = files;
         seed
     }
 
@@ -305,6 +310,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{Location, PaneSession, TabSession, Tag, Uuid, Workspace, restore_tabs};
+    #[test]
+    fn reveal_keeps_selection_until_activation_and_shows_hidden_targets() {
+        use std::path::PathBuf;
+
+        let paths = vec![
+            PathBuf::from("/shots/.hidden.png"),
+            "/shots/image.png".into(),
+        ];
+        let tab = super::TabSeed::revealing("/shots".into(), paths.clone());
+        let navigation = &tab.panes[0].navigation;
+        assert_eq!(
+            navigation.location(),
+            Some(&Location::directory("/shots".into()))
+        );
+        assert!(navigation.show_hidden);
+        assert_eq!(navigation.initial_selection, paths);
+    }
+
     #[test]
     fn named_workspace_does_not_replace_invalid_layout_with_home() {
         let mut workspace = Workspace::default();

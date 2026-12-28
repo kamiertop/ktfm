@@ -3,10 +3,10 @@ use super::{
     App, WindowTarget,
     updates::{self, ReleaseInfo},
 };
-use crate::app::{browser::PendingSelection, preferences::ActivePreferences, tabs::TabSeed};
+use crate::app::{preferences::ActivePreferences, tabs::TabSeed};
 use gpui_kit::{App as Gui, Entity, Global, Task, prelude::*};
 use settings::config::bookmark::Bookmarks;
-use std::{collections::HashSet, path::PathBuf};
+use std::path::PathBuf;
 use sys::file_manager::{self, Action, Request};
 
 pub(in crate::app) struct Desktop {
@@ -98,14 +98,10 @@ pub(in crate::app) fn listen(enabled: bool, cx: &mut Gui) {
         while let Ok(request) = rx.recv().await {
             let properties = request.action == Action::Properties;
             for (directory, paths) in group(request) {
-                let hidden = paths.iter().any(|path| {
-                    path.file_name()
-                        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
-                });
                 let item = properties.then(|| paths.first().unwrap_or(&directory).clone());
                 let open = cx.update(|cx| {
                     let target = WindowTarget {
-                        tab: TabSeed::revealing(directory, hidden),
+                        tab: TabSeed::revealing(directory, paths),
                         bookmarks: cx.global::<Desktop>().bookmarks.clone(),
                     };
                     App::open_window_at(cx, Some(target))
@@ -113,16 +109,8 @@ pub(in crate::app) fn listen(enabled: bool, cx: &mut Gui) {
                 let Ok(handle) = open.await else {
                     continue;
                 };
-                let _ = handle.update(cx, |app, window, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
                     window.activate_window();
-                    if !paths.is_empty() {
-                        let browser = &mut app.pane_mut().browser;
-                        browser.pending_selection = Some(PendingSelection::reveal(
-                            browser.selection_revision,
-                            paths.into_iter().collect::<HashSet<_>>(),
-                        ));
-                        browser.restore_snapshot_position();
-                    }
                     if let Some(path) = item {
                         let read = cx.background_spawn(async move {
                             vfs::PathEntryReader::default().try_read(path)

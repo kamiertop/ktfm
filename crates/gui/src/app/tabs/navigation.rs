@@ -1,5 +1,5 @@
 use super::App;
-use crate::app::browser::{BrowsePosition, PaneBrowseState};
+use crate::app::browser::{BrowsePosition, PaneBrowseState, PendingSelection};
 use gpui_kit::Window;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
@@ -26,6 +26,7 @@ impl HistoryEntry {
 pub(in crate::app) struct PaneNavigation {
     pub(in crate::app) show_hidden: bool,
     pub(super) browse_state: Option<PaneBrowseState>,
+    pub(super) initial_selection: Vec<PathBuf>,
     pub(in crate::app) suspended: bool,
     history: Vec<HistoryEntry>,
     index: usize,
@@ -36,6 +37,7 @@ impl PaneNavigation {
         Self {
             show_hidden: false,
             browse_state: None,
+            initial_selection: Vec::new(),
             suspended: false,
             history: location.into_iter().map(HistoryEntry::new).collect(),
             index: 0,
@@ -46,6 +48,7 @@ impl PaneNavigation {
         Self {
             history: self.history.clone(),
             browse_state: self.browse_state.clone(),
+            initial_selection: self.initial_selection.clone(),
             index: self.index,
             show_hidden: self.show_hidden,
             suspended: false,
@@ -79,6 +82,7 @@ impl PaneNavigation {
                 HistoryEntry::new(Location::directory(destination.to_owned())),
             );
             self.browse_state = None;
+            self.initial_selection.clear();
             self.suspended = false;
         }
         current_removed
@@ -431,6 +435,16 @@ impl App {
         });
         browser.pane_restore = saved;
         self.load_directory(window, cx);
+        // 打开目录会清空旧选区，在此之后登记定位请求，后台标签页首次激活时也能生效。
+        let pane = self.pane_mut();
+        let paths = std::mem::take(&mut pane.navigation.initial_selection);
+        if !paths.is_empty() {
+            pane.browser.pending_selection = Some(PendingSelection::reveal(
+                pane.browser.selection_revision,
+                paths.into_iter().collect(),
+            ));
+            pane.browser.restore_snapshot_position();
+        }
     }
 }
 

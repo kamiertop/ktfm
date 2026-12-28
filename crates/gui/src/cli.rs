@@ -5,10 +5,10 @@ use std::path::PathBuf;
 pub const HELP_TEXT: &str = "\
 ktfm - A Linux file manager with split panes, content search and a built-in terminal
 
-Usage: ktfm [OPTIONS] [DIR...]
+Usage: ktfm [OPTIONS] [PATH...]
 
 Arguments:
-  [DIR...]  Open one or more directories in separate tabs
+  [PATH...]  Open directories in tabs or select files in their parent directories
 
 Options:
   -h, --help     Print help

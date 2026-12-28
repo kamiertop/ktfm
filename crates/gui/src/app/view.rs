@@ -2,7 +2,7 @@
 pub(super) mod desktop;
 #[cfg(target_os = "linux")]
 pub(super) mod updates;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use daemon::files::TransferMode;
@@ -221,13 +221,12 @@ impl App {
     ) -> Self {
         let home = home_directory();
         let main_window = target.is_none();
-        let directories = if main_window {
-            launch_directories(
-                crate::cli::positional_paths(std::env::args_os().skip(1)).into_iter(),
-            )
+        let targets = if main_window {
+            launch_targets(crate::cli::positional_paths(std::env::args_os().skip(1)).into_iter())
         } else {
             Vec::new()
         };
+        let restore_session = main_window && targets.is_empty();
         if main_window {
             let mut config = AppConfig::load_from_file().unwrap_or_else(|error| {
                 tracing::warn!(%error, "无法加载配置");
@@ -309,10 +308,10 @@ impl App {
         } else {
             let (tabs, active_tab) =
                 match &cx.global::<ActivePreferences>().0.general.startup_behavior {
-                    _ if !directories.is_empty() => (
-                        directories
-                            .iter()
-                            .map(|path| TabSeed::single(Some(Location::directory(path.clone()))))
+                    _ if !targets.is_empty() => (
+                        targets
+                            .into_iter()
+                            .map(|(directory, files)| TabSeed::revealing(directory, files))
                             .collect(),
                         0,
                     ),
@@ -380,7 +379,7 @@ impl App {
             bookmark_rename: None,
             bookmark_properties: None,
             // 从桌面打开的目录不覆盖普通启动时恢复的会话。
-            persist_session: main_window && directories.is_empty(),
+            persist_session: restore_session,
             session_save: None,
             tag_state,
             tag_error: None,
@@ -471,7 +470,7 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             if main_window {
-                desktop::install(app.bookmarks.clone(), directories.is_empty(), cx);
+                desktop::install(app.bookmarks.clone(), restore_session, cx);
             }
             cx.observe_global::<desktop::Desktop>(|_, cx| cx.notify())
                 .detach();
@@ -773,11 +772,31 @@ impl Render for App {
     }
 }
 
-fn launch_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
-    paths
-        .filter_map(|path| std::path::absolute(path).ok())
-        .filter(|path| path.is_dir())
-        .collect()
+/// 桌面入口和命令行共用路径解析。目录直接打开，同一父目录的文件在一个标签页中选中。
+fn launch_targets(paths: impl Iterator<Item = PathBuf>) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut targets: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    let mut indices = HashMap::new();
+    for path in paths.filter_map(|path| std::path::absolute(path).ok()) {
+        let (directory, file) = match path.metadata() {
+            Ok(metadata) if metadata.is_dir() => (path, None),
+            Err(_) if !path.is_symlink() => continue,
+            _ => {
+                let Some(parent) = path.parent() else {
+                    continue;
+                };
+                (parent.to_owned(), Some(path))
+            }
+        };
+        // 文件和显式传入的父目录合并到首次出现的位置，避免参数顺序影响标签数量。
+        let index = *indices.entry(directory.clone()).or_insert_with(|| {
+            targets.push((directory, Vec::new()));
+            targets.len() - 1
+        });
+        if let Some(file) = file {
+            targets[index].1.push(file);
+        }
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -788,8 +807,70 @@ mod tests {
     fn launch_accepts_relative_and_absolute_directories_in_order() -> Result<()> {
         let cwd = std::env::current_dir()?;
         let parent = cwd.parent().unwrap().to_owned();
-        let paths = [PathBuf::from("."), std::env::current_exe()?, parent.clone()];
-        assert_eq!(launch_directories(paths.into_iter()), [cwd, parent]);
+        let paths = [PathBuf::from("."), parent.clone()];
+        assert_eq!(
+            launch_targets(paths.into_iter()),
+            [(cwd, vec![]), (parent, vec![])]
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_can_reveal_a_broken_symlink() -> Result<()> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("ktfm-test-launch-link-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        let link = root.join("link");
+        symlink(root.join("missing"), &link)?;
+        let targets = launch_targets([link.clone()].into_iter());
+        fs::remove_dir_all(&root)?;
+        assert_eq!(targets, [(root, vec![link])]);
+        Ok(())
+    }
+
+    #[test]
+    fn launch_groups_files_by_parent_and_preserves_directory_arguments() -> Result<()> {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("ktfm-test-launch-{}", std::process::id()));
+        let documents = root.join("项目资料");
+        let downloads = root.join("Downloads");
+        fs::create_dir_all(&documents)?;
+        fs::create_dir_all(&downloads)?;
+        let report = documents.join("季度 报告.pdf");
+        let readme = documents.join("README");
+        let image = downloads.join("截图 2026-12-28 10-30-00.png");
+        let archive = downloads.join("source.tar.gz");
+        for path in [&report, &readme, &image, &archive] {
+            fs::write(path, [])?;
+        }
+
+        let targets = launch_targets(
+            [
+                report.clone(),
+                root.clone(),
+                documents.clone(),
+                downloads.clone(),
+                image.clone(),
+                root.join("absent"),
+                readme.clone(),
+                archive.clone(),
+            ]
+            .into_iter(),
+        );
+        fs::remove_dir_all(&root)?;
+        assert_eq!(
+            targets,
+            [
+                (documents, vec![report, readme]),
+                (root, vec![]),
+                (downloads, vec![image, archive]),
+            ]
+        );
         Ok(())
     }
 }
