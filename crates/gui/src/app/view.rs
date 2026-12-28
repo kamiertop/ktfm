@@ -118,7 +118,7 @@ impl Global for SharedTags {}
 
 struct WindowTarget {
     tab: TabSeed,
-    bookmarks: Entity<Bookmarks>,
+    bookmarks: Option<Entity<Bookmarks>>,
 }
 
 impl App {
@@ -148,6 +148,22 @@ impl App {
         SharedStorage::install(cx);
         let tags = cx.new(|_| TagState::loading());
         cx.set_global(SharedTags(tags.clone()));
+        // 总线按需启动时，等首条请求决定目录，避免额外打开主页或恢复上次会话。
+        #[cfg(target_os = "linux")]
+        if std::env::args_os()
+            .skip(1)
+            .eq([sys::file_manager::ACTIVATION_ARG])
+        {
+            // 旧的总线缓存可能在用户关闭自动接管后仍尝试启动。
+            if AppConfig::load_from_file()
+                .is_ok_and(|config| config.general.file_manager_mode.activates_on_demand())
+            {
+                desktop::start_on_demand(cx);
+            } else {
+                cx.quit();
+            }
+            return;
+        }
         let open_window = Self::open_window_at(cx, None);
         cx.spawn(async move |cx| match open_window.await {
             Ok(_) => cx.update(|cx| {
@@ -208,7 +224,7 @@ impl App {
             cx,
             Some(WindowTarget {
                 tab,
-                bookmarks: self.bookmarks.clone(),
+                bookmarks: Some(self.bookmarks.clone()),
             }),
         )
     }
@@ -220,13 +236,16 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = home_directory();
-        let main_window = target.is_none();
-        let targets = if main_window {
+        let main_window = target
+            .as_ref()
+            .is_none_or(|target| target.bookmarks.is_none());
+        let normal_start = target.is_none();
+        let targets = if normal_start {
             launch_targets(crate::cli::positional_paths(std::env::args_os().skip(1)).into_iter())
         } else {
             Vec::new()
         };
-        let restore_session = main_window && targets.is_empty();
+        let restore_session = normal_start && targets.is_empty();
         if main_window {
             let mut config = AppConfig::load_from_file().unwrap_or_else(|error| {
                 tracing::warn!(%error, "无法加载配置");
@@ -304,7 +323,10 @@ impl App {
                 )
             });
         let (tabs, active_tab, bookmarks) = if let Some(target) = target {
-            (vec![target.tab], 0, target.bookmarks)
+            let bookmarks = target
+                .bookmarks
+                .unwrap_or_else(|| cx.new(|_| std::mem::take(&mut workspace.bookmarks)));
+            (vec![target.tab], 0, bookmarks)
         } else {
             let (tabs, active_tab) =
                 match &cx.global::<ActivePreferences>().0.general.startup_behavior {
@@ -469,8 +491,11 @@ impl App {
         GeometrySaver::observe(window, cx);
         #[cfg(target_os = "linux")]
         {
-            if main_window {
+            if normal_start {
                 desktop::install(app.bookmarks.clone(), restore_session, cx);
+            } else if main_window {
+                desktop::attach_first_window(app.bookmarks.clone(), cx);
+                TagState::load_in_background(&app.tag_state, cx);
             }
             cx.observe_global::<desktop::Desktop>(|_, cx| cx.notify())
                 .detach();

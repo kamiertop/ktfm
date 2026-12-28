@@ -96,7 +96,9 @@ Matching actions appear in the context menu and palette for a single selection. 
 ### Desktop integration
 
 - After installing the desktop entry, set the folder association with `xdg-mime default io.github.kamiertop.ktfm.desktop inode/directory`.
-- Enable **Show in Folder** separately under General. ktfm registers `org.freedesktop.FileManager1` while running. Check for another owner on the session bus if requests fail.
+- In **Preferences → General → Handle “Show in Folder” requests**, choose **Off**, **While running** or **Always**. The last option lets apps such as Chrome start ktfm on demand and select the requested files without restoring your previous session.
+- **Always** creates `$XDG_DATA_HOME/dbus-1/services/org.freedesktop.FileManager1.service` for the current user. The default data directory is `~/.local/share`. ktfm preserves existing service files. Switch away from **Always** before moving or uninstalling ktfm to remove its activation file.
+- If another file manager owns `org.freedesktop.FileManager1` and does not allow replacement, ktfm takes over when it releases the service.
 - Space previews files through GNOME Sushi. Thumbnails use the GNOME thumbnail factory with FFmpeg as a fallback.
 
 ## Packaging and checks

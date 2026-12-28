@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use sys::file_manager::{self, Action, Request};
 
 pub(in crate::app) struct Desktop {
-    bookmarks: Entity<Bookmarks>,
+    bookmarks: Option<Entity<Bookmarks>>,
     listener: Option<Task<()>>,
     service: Service,
     pub(super) update: Option<Result<Option<ReleaseInfo>, String>>,
@@ -18,7 +18,7 @@ pub(in crate::app) struct Desktop {
     pub(super) available: Option<ReleaseInfo>,
 }
 
-pub(super) fn install(bookmarks: Entity<Bookmarks>, normal: bool, cx: &mut Gui) {
+fn initialize(bookmarks: Option<Entity<Bookmarks>>, cx: &mut Gui) {
     cx.set_global(Desktop {
         bookmarks,
         listener: None,
@@ -27,9 +27,35 @@ pub(super) fn install(bookmarks: Entity<Bookmarks>, normal: bool, cx: &mut Gui) 
         checking: false,
         available: None,
     });
+}
+
+pub(super) fn start_on_demand(cx: &mut Gui) {
+    initialize(None, cx);
+    listen(true, cx);
+    // 若客户端取消请求或服务已被另一个实例接管，不留下无窗口的进程。
+    let timeout = cx
+        .background_executor()
+        .timer(std::time::Duration::from_secs(15));
+    cx.spawn(async move |cx| {
+        timeout.await;
+        cx.update(|cx| {
+            if cx.global::<Desktop>().bookmarks.is_none() {
+                cx.quit();
+            }
+        });
+    })
+    .detach();
+}
+
+pub(super) fn attach_first_window(bookmarks: Entity<Bookmarks>, cx: &mut Gui) {
+    cx.global_mut::<Desktop>().bookmarks = Some(bookmarks);
+}
+
+pub(super) fn install(bookmarks: Entity<Bookmarks>, normal: bool, cx: &mut Gui) {
+    initialize(Some(bookmarks), cx);
     let general = &cx.global::<ActivePreferences>().0.general;
     let check = normal && general.check_updates;
-    if general.file_manager_service {
+    if general.file_manager_mode.listens() {
         listen(true, cx);
     }
     if check {
@@ -41,6 +67,7 @@ impl Global for Desktop {}
 enum Service {
     Disabled,
     Connecting,
+    Waiting,
     Connected,
     Failed(String),
 }
@@ -59,9 +86,10 @@ impl Desktop {
 
     pub(in crate::app) fn service_label(&self) -> String {
         match &self.service {
-            Service::Disabled => tr!("preferences.uses_d_bus_filemanager1_while_ktfm").into(),
+            Service::Disabled => tr!("preferences.file_manager_disabled").into(),
             Service::Connecting => tr!("desktop.connecting_to_session_bus").into(),
-            Service::Connected => tr!("desktop.connected_while_ktfm_is_running").into(),
+            Service::Waiting => tr!("desktop.waiting_for_file_manager").into(),
+            Service::Connected => tr!("desktop.file_manager_connected").into(),
             Service::Failed(error) => tr!(
                 "desktop.disconnected_another_file_manager_may_own",
                 error = error
@@ -83,7 +111,16 @@ pub(in crate::app) fn listen(enabled: bool, cx: &mut Gui) {
         file_manager::register(move |request| tx.try_send(request).is_ok()).await
     });
     let task = cx.spawn(async move |cx| {
-        let _connection = match connect.await {
+        let result = match connect.await {
+            Ok(registration) => {
+                if registration.is_queued() {
+                    cx.update(|cx| cx.global_mut::<Desktop>().service = Service::Waiting);
+                }
+                registration.wait_for_ownership().await
+            }
+            Err(error) => Err(error),
+        };
+        let _connection = match result {
             Ok(connection) => {
                 cx.update(|cx| cx.global_mut::<Desktop>().service = Service::Connected);
                 connection

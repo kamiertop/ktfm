@@ -7,11 +7,30 @@ use std::path::PathBuf;
 pub struct GeneralConfig {
     pub check_updates: bool,
     pub ignored_update_version: Option<String>,
-    pub file_manager_service: bool,
+    pub file_manager_mode: FileManagerMode,
     pub activation_policy: ActivationPolicy,
     pub startup_behavior: StartupBehavior,
     pub theme: ThemePreference,
     pub language: LanguagePreference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FileManagerMode {
+    #[default]
+    Off,
+    WhileRunning,
+    Always,
+}
+
+impl FileManagerMode {
+    pub fn listens(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn activates_on_demand(self) -> bool {
+        self == Self::Always
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -1,4 +1,7 @@
 //! 当前用户的目录关联与会话总线文件管理器接口。
+mod activation;
+pub use activation::{ACTIVATION_ARG, reload_services, set_activation};
+use futures_lite::StreamExt as _;
 use gio::prelude::*;
 use std::{io, path::PathBuf};
 use url::Url;
@@ -86,17 +89,47 @@ impl Service {
     }
 }
 
+pub struct Registration {
+    connection: Connection,
+    acquired: Option<fdo::NameAcquiredStream>,
+}
+
+impl Registration {
+    pub fn is_queued(&self) -> bool {
+        self.acquired.is_some()
+    }
+
+    pub async fn wait_for_ownership(mut self) -> zbus::Result<Connection> {
+        if let Some(stream) = &mut self.acquired {
+            stream
+                .next()
+                .await
+                .ok_or_else(|| zbus::Error::Failure("等待文件管理器服务时会话总线已断开".into()))?;
+        }
+        Ok(self.connection)
+    }
+}
+
 pub async fn register(
     send: impl Fn(Request) -> bool + Send + Sync + 'static,
-) -> zbus::Result<Connection> {
+) -> zbus::Result<Registration> {
     let connection = Builder::session()
         .serve_at(PATH, Service(Box::new(send)))
         .build()
         .await?;
-    connection
-        .request_name_with_flags(NAME, fdo::RequestNameFlags::DO_NOT_QUEUE)
+    // 先订阅再申请，避免原持有者恰好退出时错过接管通知。
+    let acquired = fdo::DBusProxy::new(&connection)
+        .await?
+        .receive_name_acquired_with_args(&[(0, NAME)])
         .await?;
-    Ok(connection)
+    // 仅在对方允许替换时立即接管，否则由总线排队，关闭开关会一并释放连接。
+    let reply = connection
+        .request_name_with_flags(NAME, fdo::RequestNameFlags::REPLACE_EXISTING)
+        .await?;
+    Ok(Registration {
+        connection,
+        acquired: (reply == fdo::RequestNameReply::InQueue).then_some(acquired),
+    })
 }
 
 #[cfg(test)]
@@ -177,11 +210,18 @@ mod tests {
     #[ignore = "仅在 dbus-run-session 隔离会话中运行"]
     fn session_round_trip() {
         futures_lite::future::block_on(async {
+            let previous = Connection::session().await.unwrap();
+            previous
+                .request_name_with_flags(NAME, fdo::RequestNameFlags::DO_NOT_QUEUE)
+                .await
+                .unwrap();
             let (tx, rx) = mpsc::channel();
             let service = register(move |request| tx.send(request).is_ok())
                 .await
                 .unwrap();
-            assert!(register(|_| true).await.is_err());
+            assert!(service.is_queued());
+            previous.release_name(NAME).await.unwrap();
+            let service = service.wait_for_ownership().await.unwrap();
             let client = Connection::session().await.unwrap();
             for (method, action) in [
                 ("ShowFolders", Action::Folders),
@@ -200,7 +240,13 @@ mod tests {
                     .unwrap();
                 assert_eq!(rx.try_recv().unwrap().action, action);
             }
-            drop(service);
+            service.release_name(NAME).await.unwrap();
+            previous
+                .request_name_with_flags(NAME, fdo::RequestNameFlags::ALLOW_REPLACEMENT)
+                .await
+                .unwrap();
+            let replacement = register(|_| true).await.unwrap();
+            assert!(!replacement.is_queued());
         });
     }
 }

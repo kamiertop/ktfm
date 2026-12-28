@@ -367,6 +367,26 @@ mod tests {
     }
 
     #[test]
+    fn file_manager_modes_round_trip() {
+        use general::FileManagerMode::{Always, Off, WhileRunning};
+
+        for (value, mode, listens, activates) in [
+            ("off", Off, false, false),
+            ("while_running", WhileRunning, true, false),
+            ("always", Always, true, true),
+        ] {
+            let input = format!("[general]\nfile_manager_mode = '{value}'");
+            let config: AppConfig = toml::from_str(&input).unwrap();
+            assert_eq!(config.general.file_manager_mode, mode);
+            assert_eq!(mode.listens(), listens);
+            assert_eq!(mode.activates_on_demand(), activates);
+            let text = toml::to_string(&config).unwrap();
+            let saved: AppConfig = toml::from_str(&text).unwrap();
+            assert_eq!(saved.general.file_manager_mode, mode);
+        }
+    }
+
+    #[test]
     fn startup_behavior_round_trips_through_toml() {
         use general::StartupBehavior;
 

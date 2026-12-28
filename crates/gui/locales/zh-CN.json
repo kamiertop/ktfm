@@ -133,7 +133,8 @@
     "yesterday": "昨天 %{value}"
   },
   "desktop": {
-    "connected_while_ktfm_is_running": "已连接，仅在 ktfm 运行期间提供服务",
+    "file_manager_connected": "已连接到文件管理器服务。",
+    "waiting_for_file_manager": "其他文件管理器正在处理请求。服务释放后，ktfm 将自动接管。",
     "connecting_to_session_bus": "正在连接会话总线…",
     "disconnected_another_file_manager_may_own": "未连接，请检查其他文件管理器是否占用服务名：%{error}"
   },
@@ -157,6 +158,7 @@
     "used": "已用　%{value}"
   },
   "error": {
+    "file_manager_conflict": "已有服务文件，无法启用自动接管。ktfm 已保留原文件 %{path}。",
     "config_dir": "无法确定用户配置目录",
     "invalid_tag": "标签数据库数据无法解析：%{error}",
     "io": "读写错误：%{error}",
@@ -416,7 +418,10 @@
     "general": "通用",
     "go_up": "返回上一级",
     "grid": "网格",
-    "handle_file_manager_requests": "接收文件管理器请求",
+    "file_manager_off": "关闭",
+    "file_manager_running": "仅运行时",
+    "file_manager_always": "始终",
+    "file_manager_activation_hint": "选择「始终」后，即使已关闭所有窗口，其他应用也能按需启动 ktfm。仅对当前用户生效。",
     "handle_show_in_folder_requests": "接收「在文件夹中显示」请求",
     "install_desktop_entry": "请先安装 ktfm 桌面入口",
     "interface_font": "界面字体",
@@ -460,7 +465,7 @@
     "unset": "未设置",
     "use_gnome_thumbnail_factory": "使用 GNOME 缩略图工厂",
     "use_rrggbb_for_the_terminal_background": "终端背景色需要使用 #RRGGBB 格式，例如 #161A22",
-    "uses_d_bus_filemanager1_while_ktfm": "使用 D-Bus FileManager1，仅在 ktfm 运行时生效。",
+    "file_manager_disabled": "ktfm 当前不接收请求。",
     "version": "版本 %{value}",
     "view_mode": "显示方式",
     "view_source": "查看项目源码",

@@ -1,4 +1,4 @@
-use settings::config::general::StartupBehavior;
+use settings::config::general::{FileManagerMode, StartupBehavior};
 
 use super::{AppConfig, BlankDoubleClickAction, PreferenceValues, ThemePreference, ViewMode};
 
@@ -6,12 +6,28 @@ use super::{AppConfig, BlankDoubleClickAction, PreferenceValues, ThemePreference
 fn general_settings_are_opt_in_and_merge_independently() {
     let mut config = AppConfig::default();
     let baseline = PreferenceValues::from(&config);
-    assert!(!baseline.general.check_updates && !baseline.general.file_manager_service);
+    assert!(!baseline.general.check_updates);
+    assert_eq!(baseline.general.file_manager_mode, FileManagerMode::Off);
     let mut draft = baseline.clone();
-    draft.general.file_manager_service = true;
+    draft.general.file_manager_mode = FileManagerMode::Always;
     config.general.check_updates = true;
     draft.merge_into(baseline, &mut config);
-    assert!(config.general.check_updates && config.general.file_manager_service);
+    assert!(config.general.check_updates);
+    assert_eq!(config.general.file_manager_mode, FileManagerMode::Always);
+}
+
+#[test]
+fn unrelated_changes_keep_external_file_manager_mode() {
+    let baseline = PreferenceValues::from(&AppConfig::default());
+    let mut draft = baseline.clone();
+    draft.general.check_updates = true;
+    let mut latest = AppConfig::default();
+    latest.general.file_manager_mode = FileManagerMode::WhileRunning;
+    draft.merge_into(baseline, &mut latest);
+    assert_eq!(
+        latest.general.file_manager_mode,
+        FileManagerMode::WhileRunning
+    );
 }
 
 #[test]

@@ -62,6 +62,7 @@ impl Preferences {
             .child(self.startup_preferences(cx));
         #[cfg(target_os = "linux")]
         let page = {
+            use settings::config::general::FileManagerMode;
             let desktop = cx.global::<Desktop>();
             let muted = cx.theme().muted_foreground;
             let note = |text: String| div().text_sm().text_color(muted).child(text);
@@ -95,17 +96,46 @@ impl Preferences {
             .child(note(handler))
             .child(preference_row(
                 tr!("preferences.handle_show_in_folder_requests"),
-                Switch::new("file-manager-service")
-                    .accessibility_label(tr!("preferences.handle_file_manager_requests"))
-                    .checked(self.draft.general.file_manager_service)
-                    .disabled(self.busy())
-                    .on_change(cx.listener(|this, value: &bool, window, cx| {
-                        this.change(window, cx, |draft| {
-                            draft.general.file_manager_service = *value
-                        })
-                    })),
+                preference_segments(
+                    cx,
+                    [
+                        (
+                            "fm-off",
+                            tr!("preferences.file_manager_off"),
+                            FileManagerMode::Off,
+                        ),
+                        (
+                            "fm-running",
+                            tr!("preferences.file_manager_running"),
+                            FileManagerMode::WhileRunning,
+                        ),
+                        (
+                            "fm-always",
+                            tr!("preferences.file_manager_always"),
+                            FileManagerMode::Always,
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, mode)| {
+                        preference_choice(
+                            id,
+                            label,
+                            self.draft.general.file_manager_mode == mode,
+                            cx,
+                        )
+                        .disabled(self.busy())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.change(window, cx, |draft| {
+                                    draft.general.file_manager_mode = mode
+                                });
+                            },
+                        ))
+                    }),
+                ),
             ))
             .child(note(desktop.service_label()))
+            .child(note(tr!("preferences.file_manager_activation_hint").into()))
             .child(preference_row(
                 tr!("preferences.check_for_updates_at_startup"),
                 Switch::new("auto-update")

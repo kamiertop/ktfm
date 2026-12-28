@@ -96,7 +96,9 @@ args = ["{path}"]
 ### 桌面集成
 
 - 安装桌面入口后，可用 `xdg-mime default io.github.kamiertop.ktfm.desktop inode/directory` 设置目录关联。
-- 「在文件夹中显示」单独在通用设置启用。ktfm 运行期间注册 `org.freedesktop.FileManager1`，若无效请检查会话总线上的名称占用。
+- 在「偏好设置 → 通用 → 接收『在文件夹中显示』请求」中选择「关闭」「仅运行时」或「始终」。选择「始终」后，Chrome 等应用可以按需启动 ktfm 并选中目标文件，不会额外恢复上次会话。
+- 「始终」会为当前用户创建 `$XDG_DATA_HOME/dbus-1/services/org.freedesktop.FileManager1.service`。数据目录默认为 `~/.local/share`。ktfm 会保留已有的其他服务文件。移动或卸载 ktfm 前，请先切换到其他模式，以移除 ktfm 创建的激活文件。
+- 如果其他文件管理器占用 `org.freedesktop.FileManager1` 且不允许替换，ktfm 会在服务释放后自动接管。
 - 空格预览文件依赖 GNOME Sushi。缩略图优先使用 GNOME 缩略图工厂，失败时回退到 FFmpeg。
 
 ## Linux 打包

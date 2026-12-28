@@ -29,6 +29,9 @@ pub enum Error {
     #[error("脚本列表已在外部修改，已重新加载最新版本，请核对后再保存")]
     ScriptsChanged(Vec<crate::config::scripts::CustomAction>),
 
+    #[error("已存在其他文件管理器的服务文件：{0}")]
+    FileManagerConflict(String),
+
     #[error("无效的外部终端程序：{0}")]
     InvalidExternalTerminal(String),
 

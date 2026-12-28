@@ -133,7 +133,8 @@
     "yesterday": "Yesterday %{value}"
   },
   "desktop": {
-    "connected_while_ktfm_is_running": "Connected while ktfm is running",
+    "file_manager_connected": "Connected to the file manager service.",
+    "waiting_for_file_manager": "Another file manager is handling requests. ktfm will take over when it releases the service.",
     "connecting_to_session_bus": "Connecting to session bus…",
     "disconnected_another_file_manager_may_own": "Disconnected. Another file manager may own the service name: %{error}"
   },
@@ -157,6 +158,7 @@
     "used": "Used: %{value}"
   },
   "error": {
+    "file_manager_conflict": "An existing service file prevents automatic startup. ktfm left %{path} unchanged.",
     "config_dir": "Could not locate the configuration folder",
     "invalid_tag": "Invalid tag data: %{error}",
     "io": "I/O error: %{error}",
@@ -416,7 +418,10 @@
     "general": "General",
     "go_up": "Go Up",
     "grid": "Grid",
-    "handle_file_manager_requests": "Handle file manager requests",
+    "file_manager_off": "Off",
+    "file_manager_running": "While running",
+    "file_manager_always": "Always",
+    "file_manager_activation_hint": "Choose “Always” to let apps start ktfm for this user when no windows are open.",
     "handle_show_in_folder_requests": "Handle “Show in Folder” requests",
     "install_desktop_entry": "Install the ktfm desktop entry first",
     "interface_font": "Interface font",
@@ -460,7 +465,7 @@
     "unset": "Not set",
     "use_gnome_thumbnail_factory": "Use GNOME thumbnail factory",
     "use_rrggbb_for_the_terminal_background": "Use #RRGGBB for the terminal background, e.g. #161A22",
-    "uses_d_bus_filemanager1_while_ktfm": "Uses D-Bus FileManager1 while ktfm is running.",
+    "file_manager_disabled": "ktfm is not handling requests.",
     "version": "Version %{value}",
     "view_mode": "View mode",
     "view_source": "View Source",

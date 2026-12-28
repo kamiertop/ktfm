@@ -153,8 +153,8 @@ impl PreferenceValues {
         if self.general.check_updates != baseline.general.check_updates {
             config.general.check_updates = self.general.check_updates;
         }
-        if self.general.file_manager_service != baseline.general.file_manager_service {
-            config.general.file_manager_service = self.general.file_manager_service;
+        if self.general.file_manager_mode != baseline.general.file_manager_mode {
+            config.general.file_manager_mode = self.general.file_manager_mode;
         }
         if self.general.startup_behavior != baseline.general.startup_behavior {
             config.general.startup_behavior = self.general.startup_behavior;
@@ -500,14 +500,20 @@ fn install_preferences(config: AppConfig, cx: &mut gpui_kit::App) -> Result<(), 
         apply_fonts(&config.fonts, cx);
     }
     #[cfg(target_os = "linux")]
-    if config.general.file_manager_service
-        != cx
-            .global::<ActivePreferences>()
-            .0
-            .general
-            .file_manager_service
     {
-        desktop::listen(config.general.file_manager_service, cx);
+        let previous = cx.global::<ActivePreferences>().0.general.file_manager_mode;
+        let mode = config.general.file_manager_mode;
+        if previous.listens() != mode.listens() {
+            desktop::listen(mode.listens(), cx);
+        }
+        if previous.activates_on_demand() != mode.activates_on_demand() {
+            cx.background_spawn(async {
+                if let Err(error) = sys::file_manager::reload_services().await {
+                    tracing::warn!(%error, "无法刷新会话总线服务列表");
+                }
+            })
+            .detach();
+        }
     }
     cx.set_global(ActivePreferences(config));
     Ok(())
@@ -590,7 +596,11 @@ impl Preferences {
                         }
                     }
                 }
-                AppConfig::update_file(|config| {
+                #[cfg(target_os = "linux")]
+                let mut undo_activation = None;
+                let result = AppConfig::update_file(|config| {
+                    #[cfg(target_os = "linux")]
+                    let previous = config.general.file_manager_mode.activates_on_demand();
                     if scripts_changed {
                         draft.custom_actions = settings::config::scripts::merge(
                             &baseline.custom_actions,
@@ -602,8 +612,30 @@ impl Preferences {
                         })?;
                     }
                     draft.merge_into(baseline, config);
-                    validate(&config.shortcuts).map_err(settings::Error::InvalidShortcuts)
-                })
+                    validate(&config.shortcuts).map_err(settings::Error::InvalidShortcuts)?;
+                    #[cfg(target_os = "linux")]
+                    let activate = config.general.file_manager_mode.activates_on_demand();
+                    #[cfg(target_os = "linux")]
+                    if previous != activate
+                        && sys::file_manager::set_activation(activate).map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                                settings::Error::FileManagerConflict(error.to_string())
+                            } else {
+                                settings::Error::Io(error)
+                            }
+                        })?
+                    {
+                        undo_activation = Some(previous);
+                    }
+                    Ok(())
+                });
+                #[cfg(target_os = "linux")]
+                if result.is_err()
+                    && let Some(previous) = undo_activation
+                {
+                    sys::file_manager::set_activation(previous)?;
+                }
+                result
             },
             move |result, cx| {
                 let conflict = if let Err(settings::Error::ScriptsChanged(latest)) = &result {
