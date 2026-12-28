@@ -23,6 +23,7 @@ use crate::app::volumes::SharedStorage;
 #[derive(Default)]
 pub struct FileJobs {
     running: usize,
+    pending_quit: Option<Task<()>>,
     next_id: u64,
     undo: Vec<UndoStep>,
     pub(in crate::app) undo_running: bool,
@@ -43,9 +44,25 @@ impl FileJobs {
     }
 
     pub fn quit_if_idle(cx: &mut gpui_kit::App) {
-        if cx.windows().is_empty() && cx.global::<Self>().running == 0 {
-            cx.quit();
+        if !cx.windows().is_empty() || cx.global::<Self>().running != 0 {
+            return;
         }
+        if !cx.global::<FileClipboard>().published {
+            cx.quit();
+            return;
+        }
+        // 与 Nautilus 一样，空闲后再保留 12 秒，供其他应用请求文件列表。
+        // 再次关窗时替换旧任务，避免上次的定时器提前结束新的等待期。
+        let timeout = cx.background_executor().timer(Duration::from_secs(12));
+        let task = cx.spawn(async move |cx| {
+            timeout.await;
+            cx.update(|cx| {
+                if cx.windows().is_empty() && cx.global::<Self>().running == 0 {
+                    cx.quit();
+                }
+            });
+        });
+        cx.global_mut::<Self>().pending_quit = Some(task);
     }
 }
 

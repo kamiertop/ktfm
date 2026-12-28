@@ -22,6 +22,7 @@ pub(in crate::app) struct FileClipboard {
     paths: Arc<[PathBuf]>,
     trash_sources: Option<Arc<[TrashItem]>>,
     transfer_mode: TransferMode,
+    pub(super) published: bool,
     pub(super) revision: u64,
     pub(super) pasting: bool,
 }
@@ -80,6 +81,7 @@ impl FileClipboard {
     }
 
     fn clear_transfer(&mut self) {
+        self.published = false;
         // 已启动的粘贴任务持有独立的源路径，等待它自己结束。
         if !self.paths.is_empty() {
             self.paths = Arc::default();
@@ -106,6 +108,7 @@ impl FileClipboard {
         {
             return false;
         }
+        self.published = false;
         self.paths = paths.into();
         self.trash_sources = None;
         self.transfer_mode = mode;
@@ -200,6 +203,9 @@ impl FileClipboard {
             | JobKind::TransferFromTrash {
                 mode: TransferMode::Copy,
             } => return,
+        }
+        if self.paths.is_empty() {
+            self.published = false;
         }
         if let Some(sources) = &mut self.trash_sources {
             let retained: HashSet<_> = self.paths.iter().map(PathBuf::as_path).collect();
@@ -296,6 +302,7 @@ impl App {
         #[cfg(not(target_os = "linux"))]
         let action_error = None;
         let clipboard = cx.global_mut::<FileClipboard>();
+        clipboard.published = cfg!(target_os = "linux") && action_error.is_none();
         clipboard.revision += 1;
         clipboard.paths = paths.into();
         clipboard.trash_sources = trash_sources;
@@ -404,10 +411,12 @@ mod tests {
         let mut state = FileClipboard {
             paths: [PathBuf::from("/source")].into(),
             transfer_mode: TransferMode::Move,
+            published: true,
             pasting: true,
             ..Default::default()
         };
         state.clear_transfer();
+        assert!(!state.published);
         assert!(state.paths.is_empty());
         assert_eq!(state.revision, 1);
         assert!(state.pasting);
@@ -489,17 +498,20 @@ mod tests {
     fn system_clipboard_replaces_only_newer_external_files() {
         let mut clipboard = FileClipboard {
             paths: vec![PathBuf::from("/a"), PathBuf::from("/b-renamed")].into(),
+            published: true,
             trash_sources: Some(Vec::new().into()),
             ..FileClipboard::default()
         };
         // 系统剪贴板仍是本应用写入的（部分已重命名的）列表：保留应用内状态。
         assert!(!clipboard.adopt_system_files(vec![PathBuf::from("/a")], false));
+        assert!(clipboard.published);
         assert!(clipboard.trash_sources.is_some());
         assert!(!clipboard.adopt_system_files(Vec::new(), false));
 
         // 其他应用复制了新文件：以系统剪贴板为准。
         assert!(clipboard.adopt_system_files(vec![PathBuf::from("/wechat/x.png")], false));
         assert_eq!(clipboard.paths.as_ref(), [PathBuf::from("/wechat/x.png")]);
+        assert!(!clipboard.published);
         assert!(clipboard.trash_sources.is_none());
         assert_eq!(clipboard.revision, 1);
 

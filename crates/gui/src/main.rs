@@ -40,6 +40,8 @@ fn main() {
         gpui_kit::init(cx);
         style::install_themes(cx);
 
+        // 最后一个窗口关闭后仍可能有文件任务或剪贴板请求。
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
             app::FileJobs::quit_if_idle(cx);
         })
