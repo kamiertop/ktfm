@@ -1,6 +1,8 @@
 pub mod action;
 pub mod bookmark;
 pub mod context_menu;
+#[cfg(target_os = "linux")]
+pub mod file_chooser;
 pub mod file_columns;
 pub mod font;
 pub mod general;

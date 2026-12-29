@@ -42,6 +42,11 @@ fn main() {
 
         // 最后一个窗口关闭后仍可能有文件任务或剪贴板请求。
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        #[cfg(target_os = "linux")]
+        if std::env::args_os().skip(1).eq(["--file-chooser-service"]) {
+            app::chooser::start(cx);
+            return;
+        }
         cx.on_window_closed(|cx, _| {
             app::FileJobs::quit_if_idle(cx);
         })

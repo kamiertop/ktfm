@@ -10,7 +10,6 @@ use gpui_kit::{Context, Entity, RenderImage, WeakEntity};
 use uuid::Uuid;
 use vfs::Entry;
 
-use super::super::App;
 use super::super::file_area::{GridPreview, PreviewAvailability};
 
 /// 缩略图以文件元数据为键，跨面板、跨快照、跨会话复用；
@@ -75,7 +74,11 @@ pub(super) enum ThumbnailState {
 }
 
 impl ThumbnailState {
-    pub(super) fn update_preview(&self, preview: &Entity<GridPreview>, cx: &mut Context<App>) {
+    pub(super) fn update_preview(
+        &self,
+        preview: &Entity<GridPreview>,
+        cx: &mut Context<impl Sized + 'static>,
+    ) {
         match self {
             Self::Ready(image) => GridPreview::show_thumbnail(preview, image, cx),
             Self::Failed(_) => {

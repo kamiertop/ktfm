@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct GeneralConfig {
     pub check_updates: bool,
     pub ignored_update_version: Option<String>,
+    pub file_chooser: bool,
     pub file_manager_mode: FileManagerMode,
     pub activation_policy: ActivationPolicy,
     pub startup_behavior: StartupBehavior,

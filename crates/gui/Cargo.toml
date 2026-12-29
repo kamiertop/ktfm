@@ -36,5 +36,9 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "raw_handle", "wayland"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "raw_handle", "wayland", "backend", "file_chooser"] }
 raw-window-handle = "0.6"
+futures-task = "0.3"
+x11rb = "0.13"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

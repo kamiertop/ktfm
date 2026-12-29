@@ -525,6 +525,7 @@ version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
 dependencies = [
+ "async-trait",
  "bitflags 2.13.2",
  "futures-channel",
  "futures-util",
@@ -3582,6 +3583,7 @@ dependencies = [
  "daemon",
  "directories",
  "futures-lite",
+ "futures-task",
  "globset",
  "gpui-kit",
  "hex_color",
@@ -3598,6 +3600,9 @@ dependencies = [
  "url",
  "uuid",
  "vfs",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
  "zeroize",
 ]
 

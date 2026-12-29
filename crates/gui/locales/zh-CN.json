@@ -1,4 +1,23 @@
 {
+  "chooser": {
+    "folder_name": "文件夹名称",
+    "new_folder": "新建文件夹",
+    "create": "创建",
+    "places": "常用位置和书签",
+    "checking": "正在处理…",
+    "preference": "使用 ktfm 作为系统文件选择器",
+    "hint": "重新登录后对使用 XDG Desktop Portal 的应用生效。",
+    "install": "请先安装包含文件选择器组件的 ktfm 软件包。",
+    "select": "选择文件夹",
+    "save": "保存",
+    "filename": "文件名",
+    "invalid_folder": "请输入现有文件夹的绝对路径。",
+    "invalid": "请选择有效的文件或文件夹，或检查文件名。",
+    "replace_warning": "目标文件已存在，确认后将覆盖。",
+    "replace": "覆盖",
+    "hidden": "隐藏文件",
+    "loading": "加载中…"
+  },
   "archive": {
     "archive": "归档",
     "browse": "浏览…",

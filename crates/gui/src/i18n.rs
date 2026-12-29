@@ -117,6 +117,7 @@ pub fn settings_error(error: settings::Error) -> String {
         Error::InvalidShortcuts(e) => tr!("error.shortcuts", error = e),
         Error::InvalidScriptId => tr!("error.script_id").into(),
         Error::ScriptsChanged(_) => tr!("error.scripts_changed").into(),
+        Error::ChooserNotInstalled => tr!("chooser.install").into(),
         Error::FileManagerConflict(path) => tr!("error.file_manager_conflict", path = path),
         Error::InvalidExternalTerminal(e) => tr!("error.terminal", error = e),
         Error::ConfigParse(e) => tr!("error.parse", error = e),

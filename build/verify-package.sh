@@ -39,6 +39,8 @@ grep -Fx "arch = $native" "$tmp/arch/.PKGINFO"
 for package in rpm deb arch; do
     test -x "$tmp/$package/usr/bin/ktfm"
     test ! -e "$tmp/$package/etc"
+    cmp build/ktfm.portal "$tmp/$package/usr/share/xdg-desktop-portal/portals/ktfm.portal"
+    cmp build/org.freedesktop.impl.portal.desktop.ktfm.service "$tmp/$package/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ktfm.service"
     cmp build/ktfm.svg "$tmp/$package/usr/share/icons/hicolor/scalable/apps/io.github.kamiertop.ktfm.svg"
     cmp "$tmp/deb/usr/bin/ktfm" "$tmp/$package/usr/bin/ktfm"
     cmp build/ktfm.desktop "$tmp/$package/usr/share/applications/io.github.kamiertop.ktfm.desktop"

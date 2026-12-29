@@ -3,6 +3,8 @@ mod bookmark_menu;
 mod bookmarks;
 mod breadcrumb;
 mod browser;
+#[cfg(target_os = "linux")]
+pub(crate) mod chooser;
 mod context_menus;
 mod directory_properties;
 mod embed_terminal;

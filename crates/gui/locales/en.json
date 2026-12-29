@@ -1,4 +1,23 @@
 {
+  "chooser": {
+    "folder_name": "Folder name",
+    "new_folder": "New folder",
+    "create": "Create",
+    "places": "Places and bookmarks",
+    "checking": "Checking…",
+    "preference": "Use ktfm for system file dialogs",
+    "hint": "Applies to apps using XDG Desktop Portal after you sign out and back in.",
+    "install": "Install the ktfm package with its file chooser portal first.",
+    "select": "Select folder",
+    "save": "Save",
+    "filename": "File name",
+    "invalid_folder": "Enter an existing absolute folder path.",
+    "invalid": "Choose a valid file or folder name.",
+    "replace_warning": "Existing files will be replaced. Confirm to continue.",
+    "replace": "Replace",
+    "hidden": "Hidden files",
+    "loading": "Loading…"
+  },
   "archive": {
     "archive": "Archive",
     "browse": "Browse…",

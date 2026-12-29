@@ -31,6 +31,8 @@ pub enum Error {
 
     #[error("已存在其他文件管理器的服务文件：{0}")]
     FileManagerConflict(String),
+    #[error("尚未安装 ktfm 文件选择器组件")]
+    ChooserNotInstalled,
 
     #[error("无效的外部终端程序：{0}")]
     InvalidExternalTerminal(String),

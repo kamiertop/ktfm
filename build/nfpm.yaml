@@ -10,6 +10,14 @@ homepage: https://github.com/kamiertop/ktfm
 description: Graphical file manager with tabs, split panes and an integrated terminal
 license: MIT
 contents:
+  - src: org.freedesktop.impl.portal.desktop.ktfm.service
+    dst: /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ktfm.service
+    file_info:
+      mode: 0644
+  - src: ktfm.portal
+    dst: /usr/share/xdg-desktop-portal/portals/ktfm.portal
+    file_info:
+      mode: 0644
   - src: ktfm
     dst: /usr/bin/ktfm
     file_info:

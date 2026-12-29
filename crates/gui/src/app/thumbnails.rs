@@ -91,6 +91,22 @@ fn render_svg(path: &Path, device_size: u16, renderer: &SvgRenderer) -> Option<A
         .ok()
 }
 
+/// 文件管理窗口和独立选择器共享缓存、生成队列和取消逻辑。
+pub(super) trait ThumbnailHost: Sized + 'static {
+    fn thumbnail_cache(&mut self) -> &mut Thumbnails;
+    fn thumbnail_panes(&self) -> Vec<Uuid>;
+    fn thumbnail_ready(_cx: &mut Context<Self>) {}
+}
+
+impl ThumbnailHost for App {
+    fn thumbnail_cache(&mut self) -> &mut Thumbnails {
+        &mut self.thumbnails
+    }
+    fn thumbnail_panes(&self) -> Vec<Uuid> {
+        self.visible_thumbnail_panes()
+    }
+}
+
 pub(super) struct Thumbnails {
     ffmpeg: Option<PathBuf>,
     desktop: Option<&'static DesktopThumbnailFactory>,
@@ -140,7 +156,11 @@ impl Thumbnails {
         }
     }
 
-    pub(super) fn set_desktop_preference(&mut self, prefer: bool, cx: &mut Context<App>) {
+    pub(super) fn set_desktop_preference(
+        &mut self,
+        prefer: bool,
+        cx: &mut Context<impl ThumbnailHost>,
+    ) {
         if self.prefer_desktop == prefer {
             return;
         }
@@ -271,7 +291,7 @@ impl Thumbnails {
         desktop_size: DesktopThumbnailSize,
         pane_id: Uuid,
         preview: Option<&Entity<GridPreview>>,
-        cx: &mut Context<App>,
+        cx: &mut Context<impl ThumbnailHost>,
     ) {
         let subscriber = preview.map(Entity::downgrade);
         if self.memory.entries.get(key).is_some_and(|entry| {
@@ -311,7 +331,7 @@ impl Thumbnails {
         self.reads_waiting.push_back((key.clone(), key.resolution));
     }
 
-    fn read(&mut self, key: ThumbnailKey, device_size: u16, cx: &Context<App>) {
+    fn read(&mut self, key: ThumbnailKey, device_size: u16, cx: &Context<impl ThumbnailHost>) {
         let cancelled = self.pending[&key].cancelled.clone();
         self.reads += 1;
         let path = key.path.clone();
@@ -354,8 +374,8 @@ impl Thumbnails {
         cx.spawn(async move |app, cx| {
             let state = job.await;
             let _ = app.update(cx, |app, cx| {
-                let visible_panes = app.visible_thumbnail_panes();
-                let cache = &mut app.thumbnails;
+                let visible_panes = app.thumbnail_panes();
+                let cache = app.thumbnail_cache();
                 cache.reads -= 1;
                 if !cancelled.is_cancelled() {
                     match state {
@@ -373,7 +393,7 @@ impl Thumbnails {
         &mut self,
         key: ThumbnailKey,
         cancelled: Arc<ThumbnailCancellation>,
-        cx: &Context<App>,
+        cx: &Context<impl ThumbnailHost>,
     ) {
         let Some(delay) = key
             .modified
@@ -389,9 +409,9 @@ impl Thumbnails {
             timer.await;
             if !cancelled.is_cancelled() {
                 let _ = app.update(cx, |app, cx| {
-                    let visible_panes = app.visible_thumbnail_panes();
-                    app.thumbnails.enqueue_generation(key);
-                    app.thumbnails.pump(&visible_panes, cx);
+                    let visible_panes = app.thumbnail_panes();
+                    app.thumbnail_cache().enqueue_generation(key);
+                    app.thumbnail_cache().pump(&visible_panes, cx);
                 });
             }
         })
@@ -421,7 +441,7 @@ impl Thumbnails {
     }
 
     /// 优先服务选中窗格，忽略已经滚出网格绑定范围的预览。
-    pub(super) fn pump(&mut self, visible_panes: &[Uuid], cx: &mut Context<App>) {
+    pub(super) fn pump(&mut self, visible_panes: &[Uuid], cx: &mut Context<impl ThumbnailHost>) {
         self.visible_panes.clear();
         self.visible_panes.extend_from_slice(visible_panes);
         self.evict(cx);
@@ -440,7 +460,7 @@ impl Thumbnails {
         }
     }
 
-    fn start_generation(&mut self, key: ThumbnailKey, cx: &mut Context<App>) {
+    fn start_generation(&mut self, key: ThumbnailKey, cx: &mut Context<impl ThumbnailHost>) {
         let desktop_size = self.pending[&key].desktop_size;
         let desktop = self
             .desktop_factory()
@@ -532,8 +552,8 @@ impl Thumbnails {
         cx.spawn(async move |app, cx| {
             let state = job.await;
             let _ = app.update(cx, |app, cx| {
-                let visible_panes = app.visible_thumbnail_panes();
-                let cache = &mut app.thumbnails;
+                let visible_panes = app.thumbnail_panes();
+                let cache = app.thumbnail_cache();
                 cache.generating -= 1;
                 if let Some(state) = state
                     && !cancelled.is_cancelled()
@@ -578,7 +598,13 @@ impl Thumbnails {
             .map(|(_, index)| index)
     }
 
-    fn finish(&mut self, key: ThumbnailKey, state: ThumbnailState, cx: &mut Context<App>) {
+    fn finish<T: ThumbnailHost>(
+        &mut self,
+        key: ThumbnailKey,
+        state: ThumbnailState,
+        cx: &mut Context<T>,
+    ) {
+        T::thumbnail_ready(cx);
         let mut previews = self
             .pending
             .remove(&key)
@@ -625,7 +651,7 @@ impl Thumbnails {
         })
     }
 
-    fn evict(&mut self, cx: &mut Context<App>) {
+    fn evict(&mut self, cx: &mut Context<impl ThumbnailHost>) {
         let resident =
             self.memory
                 .evict_resident(RESIDENT_BYTE_LIMIT, RESIDENT_RECORD_LIMIT, |key| {
@@ -649,7 +675,7 @@ impl Thumbnails {
         }
     }
 
-    fn drop_entry(entry: CachedThumbnail, cx: &mut Context<App>) {
+    fn drop_entry(entry: CachedThumbnail, cx: &mut Context<impl ThumbnailHost>) {
         if let ThumbnailState::Ready(image) = entry.state {
             refresh_previews(&entry.previews, cx);
             cx.drop_image(image, None);
@@ -657,7 +683,7 @@ impl Thumbnails {
     }
 }
 
-fn refresh_previews(previews: &[WeakEntity<GridPreview>], cx: &mut Context<App>) {
+fn refresh_previews(previews: &[WeakEntity<GridPreview>], cx: &mut Context<impl ThumbnailHost>) {
     for preview in previews.iter().filter_map(WeakEntity::upgrade) {
         GridPreview::set_availability(&preview, PreviewAvailability::Loading, cx);
     }

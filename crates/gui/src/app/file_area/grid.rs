@@ -230,7 +230,7 @@ impl GridPreview {
     pub(in crate::app) fn show_thumbnail(
         entity: &Entity<Self>,
         image: &Arc<RenderImage>,
-        cx: &mut Context<App>,
+        cx: &mut Context<impl Sized + 'static>,
     ) {
         entity.update(cx, |preview, cx| {
             let image = Arc::downgrade(image);
@@ -244,7 +244,7 @@ impl GridPreview {
     pub(in crate::app) fn set_availability(
         entity: &Entity<Self>,
         availability: PreviewAvailability,
-        cx: &mut Context<App>,
+        cx: &mut Context<impl Sized + 'static>,
     ) {
         entity.update(cx, |preview, cx| {
             if preview.availability != availability || preview.image.upgrade().is_some() {

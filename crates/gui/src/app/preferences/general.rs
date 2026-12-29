@@ -137,6 +137,17 @@ impl Preferences {
             .child(note(desktop.service_label()))
             .child(note(tr!("preferences.file_manager_activation_hint").into()))
             .child(preference_row(
+                tr!("chooser.preference"),
+                Switch::new("file-chooser")
+                    .accessibility_label(tr!("chooser.preference"))
+                    .checked(self.draft.general.file_chooser)
+                    .disabled(self.busy())
+                    .on_change(cx.listener(|this, value: &bool, window, cx| {
+                        this.change(window, cx, |draft| draft.general.file_chooser = *value)
+                    })),
+            ))
+            .child(note(tr!("chooser.hint").into()))
+            .child(preference_row(
                 tr!("preferences.check_for_updates_at_startup"),
                 Switch::new("auto-update")
                     .accessibility_label(tr!("preferences.check_for_updates_at_startup"))

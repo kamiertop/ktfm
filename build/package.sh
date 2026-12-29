@@ -34,6 +34,8 @@ GLIBC_MIN=$(readelf -V "$STAGE/ktfm" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tai
 export GLIBC_MIN
 out="$PWD/target/packages/$VERSION/$ARCH"
 mkdir -p "$out" "$STAGE/packages"
+cp build/ktfm.portal "$STAGE/"
+cp build/org.freedesktop.impl.portal.desktop.ktfm.service "$STAGE/"
 cp build/ktfm.svg build/ktfm.desktop build/nfpm.yaml "$STAGE/"
 for format in "${formats[@]}"; do
     (cd "$STAGE" && nfpm package -f nfpm.yaml -p "$format" -t packages/)

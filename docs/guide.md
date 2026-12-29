@@ -99,6 +99,9 @@ Matching actions appear in the context menu and palette for a single selection. 
 - In **Preferences → General → Handle “Show in Folder” requests**, choose **Off**, **While running** or **Always**. The last option lets apps such as Chrome start ktfm on demand and select the requested files without restoring your previous session.
 - **Always** creates `$XDG_DATA_HOME/dbus-1/services/org.freedesktop.FileManager1.service` for the current user. The default data directory is `~/.local/share`. ktfm preserves existing service files. Switch away from **Always** before moving or uninstalling ktfm to remove its activation file.
 - If another file manager owns `org.freedesktop.FileManager1` and does not allow replacement, ktfm takes over when it releases the service.
+- Install a package that includes the portal backend, enable **Preferences → General → Use ktfm for system file dialogs**, then sign out and back in. Apps using XDG Desktop Portal will use ktfm to select local files, folders and save locations. Apps with their own dialogs are unaffected.
+- Double-click a folder to enter it. Use Ctrl+L to edit the path and Ctrl+H to toggle hidden files. When the app allows multiple selections, use Ctrl-click or Shift-click. Select a file type from the dropdown. The sidebar lists common folders and folder bookmarks. Use **New folder** to create and enter a directory. When saving multiple files, review the list of existing files before confirming replacement.
+- Turn off the switch to restore your previous file chooser. Do this before uninstalling ktfm, then sign out and back in.
 - Space previews files through GNOME Sushi. Thumbnails use the GNOME thumbnail factory with FFmpeg as a fallback.
 
 ## Packaging and checks

@@ -153,6 +153,9 @@ impl PreferenceValues {
         if self.general.check_updates != baseline.general.check_updates {
             config.general.check_updates = self.general.check_updates;
         }
+        if self.general.file_chooser != baseline.general.file_chooser {
+            config.general.file_chooser = self.general.file_chooser;
+        }
         if self.general.file_manager_mode != baseline.general.file_manager_mode {
             config.general.file_manager_mode = self.general.file_manager_mode;
         }
@@ -598,7 +601,11 @@ impl Preferences {
                 }
                 #[cfg(target_os = "linux")]
                 let mut undo_activation = None;
+                #[cfg(target_os = "linux")]
+                let mut undo_chooser = None;
                 let result = AppConfig::update_file(|config| {
+                    #[cfg(target_os = "linux")]
+                    let previous_chooser = config.general.file_chooser;
                     #[cfg(target_os = "linux")]
                     let previous = config.general.file_manager_mode.activates_on_demand();
                     if scripts_changed {
@@ -627,8 +634,19 @@ impl Preferences {
                     {
                         undo_activation = Some(previous);
                     }
+                    #[cfg(target_os = "linux")]
+                    if previous_chooser != config.general.file_chooser {
+                        undo_chooser =
+                            settings::config::file_chooser::configure(config.general.file_chooser)?;
+                    }
                     Ok(())
                 });
+                #[cfg(target_os = "linux")]
+                if result.is_err()
+                    && let Some(change) = undo_chooser
+                {
+                    change.rollback()?;
+                }
                 #[cfg(target_os = "linux")]
                 if result.is_err()
                     && let Some(previous) = undo_activation
