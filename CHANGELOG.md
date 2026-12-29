@@ -2,6 +2,24 @@
 
 [简体中文](docs/CHANGELOG_CN.md) · [Back to ktfm](README.md)
 
+## v0.4.1
+
+### Added
+
+- Use ktfm as the system file chooser for apps using XDG Desktop Portal. Enable **Preferences → General → Use ktfm for system file dialogs**, then sign out and back in. The chooser supports opening files and folders, saving, file type filters, hidden files, multiple selection, bookmarks and creating folders. Turning the switch off restores your previous file chooser.
+- In **Preferences → General → Handle “Show in Folder” requests**, choose **Off**, **While running** or **Always**. **Always** lets apps such as Chrome start ktfm on demand. ktfm also takes over the service automatically when another file manager releases it.
+
+### Changed
+
+- The folder context menu now lists Open, Cut, Copy, Paste, Rename and Trash first.
+
+### Fixed
+
+- Files passed through desktop launchers or the command line are now revealed and selected in their folder.
+- Custom scripts whose executable is missing from ktfm's `PATH` are now found through the `PATH` of your interactive shell.
+- The add and edit buttons for scripts stay active while preferences autosave.
+- Copied or cut files remain available to other apps for 12 seconds after the last window closes.
+
 ## v0.4.0
 
 ### Added
