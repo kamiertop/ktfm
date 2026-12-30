@@ -13,6 +13,7 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     prelude::*,
 };
+use settings::config::general::ThemePreference;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -134,6 +135,13 @@ impl Dialog {
                 });
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        cx.observe_window_appearance(w, |_, w, cx| {
+            let theme = cx.global::<super::ThemeSetting>().0;
+            if theme == ThemePreference::System {
+                crate::style::apply_theme(theme, w.appearance(), cx);
+            }
+        })
+        .detach();
         let folder = req
             .folder
             .clone()
@@ -166,6 +174,14 @@ impl Dialog {
         .detach();
         let name =
             cx.new(|cx| crate::i18n::input("chooser.filename", w, cx).default_value(initial));
+        // 保存时直接输入文件名，预先选中主文件名以便整体替换。
+        if matches!(req.mode, Mode::Save(_)) {
+            name.update(cx, |input, cx| {
+                let stem = model::stem_len(input.value().as_str());
+                input.focus(w, cx);
+                input.set_selected_range(0..stem, cx);
+            });
+        }
         cx.subscribe_in(&path, w, |this: &mut Self, _, event, w, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.enter_path(w, cx);
@@ -249,7 +265,12 @@ impl Dialog {
         self.path.update(cx, |input, cx| {
             input.set_value(self.folder.to_string_lossy().into_owned(), w, cx)
         });
-        w.focus(&self.focus, cx);
+        // 保存时切换目录后继续编辑文件名。
+        if matches!(self.req.mode, Mode::Save(_)) {
+            self.name.update(cx, |input, cx| input.focus(w, cx));
+        } else {
+            w.focus(&self.focus, cx);
+        }
         self.load(cx);
     }
 
@@ -297,13 +318,9 @@ impl Dialog {
     }
 
     fn enter_path(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let dir = PathBuf::from(self.path.read(cx).value().as_str());
-        if dir.is_absolute() {
-            self.navigate(dir, w, cx);
-        } else {
-            self.error = Some(tr!("chooser.invalid_folder").into());
-            cx.notify();
-        }
+        let input = self.path.read(cx).value();
+        let dir = model::resolve(input.as_str(), &self.folder, &home());
+        self.navigate(dir, w, cx);
     }
 
     fn parent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -427,16 +444,50 @@ impl Dialog {
             self.navigate(self.rows[i].entry.path.clone(), w, cx);
             return;
         }
+        let mut folder = self.folder.clone();
         let mode = if matches!(self.req.mode, Mode::Save(_)) {
-            Mode::Save(
-                self.raw_name
-                    .clone()
-                    .unwrap_or_else(|| self.name.read(cx).value().as_str().into()),
-            )
+            let name = match self.raw_name.clone() {
+                Some(name) => name,
+                None => {
+                    let typed = self.name.read(cx).value();
+                    let typed = typed.as_str();
+                    // 文件名框里可以写路径：以 `/` 结尾时进入该目录，否则拆成目录和文件名。
+                    if typed.contains('/') || typed == "~" {
+                        let full = model::resolve(typed, &self.folder, &home());
+                        if typed.ends_with('/') || typed == "~" {
+                            self.name.update(cx, |input, cx| input.set_value("", w, cx));
+                            self.navigate(full, w, cx);
+                            return;
+                        }
+                        match (full.parent(), full.file_name()) {
+                            (Some(dir), Some(name)) => {
+                                dir.clone_into(&mut folder);
+                                PathBuf::from(name)
+                            }
+                            _ => full,
+                        }
+                    } else {
+                        typed.into()
+                    }
+                }
+            };
+            Mode::Save(name)
         } else {
+            if self.selected.is_empty()
+                && matches!(
+                    self.req.mode,
+                    Mode::Open {
+                        directory: false,
+                        ..
+                    }
+                )
+            {
+                self.error = Some(tr!("chooser.nothing_selected").into());
+                cx.notify();
+                return;
+            }
             self.req.mode.clone()
         };
-        let folder = self.folder.clone();
         let rows = self.rows.clone();
         let indices = self.selected.clone();
         let cancelled = self.cancel.clone();

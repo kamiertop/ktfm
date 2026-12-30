@@ -11,7 +11,7 @@
     "select": "选择文件夹",
     "save": "保存",
     "filename": "文件名",
-    "invalid_folder": "请输入现有文件夹的绝对路径。",
+    "nothing_selected": "请先选择文件。",
     "invalid": "请选择有效的文件或文件夹，或检查文件名。",
     "replace_warning": "目标文件已存在，确认后将覆盖。",
     "replace": "覆盖",

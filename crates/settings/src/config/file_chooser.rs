@@ -154,7 +154,8 @@ fn change(dir: &Path, names: &[String], dirs: &[PathBuf], enabled: bool) -> Resu
         let inherited = source
             .map(fs::read_to_string)
             .transpose()?
-            .unwrap_or_else(|| "[preferred]\ndefault=*\n".to_owned());
+            // 没有任何配置时不写 default，其他 Portal 仍按 Portal 自身的旧规则选择后端。
+            .unwrap_or_else(|| "[preferred]\n".to_owned());
         let managed = edit(&inherited, true)?;
         Some(format!(
             "{CREATED}{}\n{managed}",
@@ -210,6 +211,14 @@ mod tests {
         fs::write(&user_file, system)?;
         assert!(update.rollback().is_err());
         assert_eq!(fs::read_to_string(&user_file)?, system);
+        fs::remove_file(&user_file)?;
+        // 没有系统配置时只接管文件选择器，不替其他 Portal 指定默认后端。
+        change(&dir, &names, &[], true)?;
+        let created = fs::read_to_string(&file)?;
+        assert!(created.contains(&format!("{KEY}=ktfm\n")));
+        assert!(!created.contains("default="));
+        apply(false)?;
+        assert!(!file.exists());
         fs::remove_dir_all(root)?;
         Ok(())
     }

@@ -18,9 +18,10 @@ use ashpd::{
 use async_channel::Sender;
 use futures_task::{FutureObj, Spawn, SpawnError};
 use gpui_kit::{
-    App, AppContext, BackgroundExecutor, Bounds, WindowBounds, WindowKind, WindowOptions, px, size,
+    App, AppContext, BackgroundExecutor, Bounds, Global, WindowBounds, WindowKind, WindowOptions,
+    px, size,
 };
-use settings::config::AppConfig;
+use settings::config::{AppConfig, general::ThemePreference};
 use std::path::PathBuf;
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.ktfm";
@@ -179,13 +180,26 @@ impl FileChooserImpl for Service {
     }
 }
 
-pub fn start(cx: &mut App) {
-    let config = AppConfig::load_from_file().unwrap_or_default();
+// 服务进程常驻，窗口外观变化时需要知道最近一次读到的主题偏好。
+pub(super) struct ThemeSetting(pub ThemePreference);
+impl Global for ThemeSetting {}
+
+// 每次打开窗口前重新读取配置，使主程序里的修改无需重新登录即可生效。
+fn apply_config(cx: &mut App) -> bool {
+    let config = AppConfig::load_from_file().unwrap_or_else(|error| {
+        tracing::warn!(%error, "无法读取配置，文件选择器使用默认设置");
+        AppConfig::default()
+    });
     crate::i18n::apply(config.general.language, cx);
     style::apply_theme(config.general.theme, cx.window_appearance(), cx);
     style::apply_fonts(&config.fonts, cx);
+    cx.set_global(ThemeSetting(config.general.theme));
+    config.view.use_gnome_thumbnail_factory
+}
+
+pub fn start(cx: &mut App) {
+    apply_config(cx);
     dialog::bind(cx);
-    let desktop = config.view.use_gnome_thumbnail_factory;
     let (send, recv) = async_channel::bounded(16);
     let exec = Executor(cx.background_executor().clone());
     let service = cx.background_spawn(async move {
@@ -209,6 +223,7 @@ pub fn start(cx: &mut App) {
             }
             let cancel = reply.clone();
             let open = cx.update(|cx| {
+                let desktop = apply_config(cx);
                 let bounds = Bounds::centered(None, size(px(820.), px(560.)), cx);
                 let options = WindowOptions {
                     // GPUI 会把焦点窗口当成 Dialog 的父级。并发请求必须独立关闭，

@@ -166,7 +166,11 @@ pub fn targets(dir: &Path, names: &[PathBuf], cancelled: &AtomicBool) -> Option<
         }
         let target = dir.join(name);
         match target.symlink_metadata() {
-            Ok(m) if m.is_file() => {
+            // 指向普通文件的链接写入时会落到链接目标，同样需要确认覆盖；悬空链接仍然拒绝。
+            Ok(m)
+                if m.is_file()
+                    || (m.is_symlink() && target.metadata().is_ok_and(|t| t.is_file())) =>
+            {
                 conflicts.push((target.clone(), FileIdentity::from_metadata(&m).ok()?))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -175,6 +179,20 @@ pub fn targets(dir: &Path, names: &[PathBuf], cancelled: &AtomicBool) -> Option<
         paths.push(target);
     }
     dir.is_dir().then_some(Targets { paths, conflicts })
+}
+
+// 路径栏和文件名框共用：展开 `~`，相对路径以当前目录为基准。
+pub fn resolve(input: &str, base: &Path, home: &Path) -> PathBuf {
+    match input.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => base.join(input),
+    }
+}
+
+// 保存时默认只选中主文件名，隐藏文件的前导点不算扩展名。
+pub fn stem_len(name: &str) -> usize {
+    name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len())
 }
 
 pub fn validate(
@@ -253,6 +271,32 @@ mod tests {
         assert_ne!(targets(dir, &names).unwrap(), before);
         fs::remove_dir_all(dir).unwrap();
         assert!(targets(dir, &names).is_none());
+    }
+    #[test]
+    fn symlinked_files_need_confirmation_and_dangling_links_are_rejected() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("ktfm-test-links-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("real"), [])?;
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link"))?;
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("dangling"))?;
+        std::os::unix::fs::symlink(&dir, dir.join("folder"))?;
+        let check = |name: &str| targets(&dir, &[name.into()], &AtomicBool::new(false));
+        assert_eq!(check("link").map(|t| t.conflicts.len()), Some(1));
+        assert!(check("dangling").is_none());
+        assert!(check("folder").is_none());
+        fs::remove_dir_all(dir)
+    }
+    #[test]
+    fn typed_paths_expand_home_and_stems_skip_extensions() {
+        let (base, home) = (Path::new("/data"), Path::new("/home/u"));
+        assert_eq!(resolve("~", base, home), home);
+        assert_eq!(resolve("~/a/b", base, home), home.join("a/b"));
+        assert_eq!(resolve("~x", base, home), base.join("~x"));
+        assert_eq!(resolve("sub/f.txt", base, home), base.join("sub/f.txt"));
+        assert_eq!(resolve("/tmp", base, home), Path::new("/tmp"));
+        assert_eq!(stem_len("a.tar.gz"), 5);
+        assert_eq!(stem_len(".bashrc"), 7);
+        assert_eq!(stem_len("文件"), "文件".len());
     }
     #[test]
     fn filters_keep_directories_and_hide_dot_files() -> io::Result<()> {

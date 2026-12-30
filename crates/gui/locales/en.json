@@ -11,7 +11,7 @@
     "select": "Select folder",
     "save": "Save",
     "filename": "File name",
-    "invalid_folder": "Enter an existing absolute folder path.",
+    "nothing_selected": "Select a file first.",
     "invalid": "Choose a valid file or folder name.",
     "replace_warning": "Existing files will be replaced. Confirm to continue.",
     "replace": "Replace",
