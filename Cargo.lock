@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "archive"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "libc 1.0.0-alpha.5",
  "rustix 1.1.6",
@@ -1538,7 +1538,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "daemon"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "archive",
  "async-io",
@@ -3572,7 +3572,7 @@ dependencies = [
 
 [[package]]
 name = "gui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7187,7 +7187,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "directories",
@@ -7639,7 +7639,7 @@ dependencies = [
 
 [[package]]
 name = "sys"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-io",
  "async-process",
@@ -8655,7 +8655,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vfs"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-channel",
  "nix",

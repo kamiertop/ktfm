@@ -2,6 +2,18 @@
 
 [简体中文](docs/CHANGELOG_CN.md) · [Back to ktfm](README.md)
 
+## v0.4.2
+
+### Added
+
+- Right-click a file in search results, **Recent** or a tag view and choose **Show in Folder** to open its parent folder and select the file.
+- In the system file chooser, paths in the path bar and Save file name field now accept `~` and relative paths, and Save dialogs preselect the file name stem.
+
+### Fixed
+
+- The selected item size in the status bar no longer flickers back to "Calculating size…" while files in the current folder are being written.
+- The system file chooser now picks up theme, language and font changes without signing out, asks for confirmation when saving over a symlink to an existing file, and avoids setting a catch-all Portal default when creating a new Portal config.
+
 ## v0.4.1
 
 ### Added
