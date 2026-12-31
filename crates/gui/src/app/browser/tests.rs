@@ -414,3 +414,47 @@ fn resuming_rechecks_a_changed_or_failed_watch() {
     status.failed.set(true);
     assert!(browser.resume(4, true));
 }
+
+#[test]
+fn selected_size_keeps_last_value_while_folder_keeps_changing() {
+    use super::{AtomicBool, ReadTask, SelectedSize, SizeRead};
+    use gpui_kit::Task;
+
+    let read = |path: &str, size, busy: bool| SizeRead {
+        path: path.into(),
+        revision: 1,
+        size,
+        task: busy.then(|| ReadTask {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            _task: Task::ready(()),
+        }),
+    };
+    let next = |previous: &SizeRead, path: &str, revision| {
+        SizeRead::pending_size(Some(previous), Path::new(path), revision)
+    };
+    let ready = read("/d/a", SelectedSize::Ready(7), false);
+
+    // 快照未变：沿用现有结果。
+    assert!(next(&ready, "/d/a", 1).is_none());
+    // 快照刷新：重算期间仍显示旧大小，而不是回到“正在计算”。
+    assert!(matches!(
+        next(&ready, "/d/a", 2),
+        Some(SelectedSize::Ready(7))
+    ));
+    // 换了条目：旧大小不能套用到新条目上。
+    assert!(matches!(
+        next(&ready, "/d/b", 2),
+        Some(SelectedSize::Loading)
+    ));
+    assert!(matches!(
+        SizeRead::pending_size(None, Path::new("/d/a"), 2),
+        Some(SelectedSize::Loading)
+    ));
+    // 计算尚未结束时快照又刷新：不打断进行中的计算。
+    assert!(next(&read("/d/a", SelectedSize::Loading, true), "/d/a", 2).is_none());
+    // 上次读取失败：重算期间显示“正在计算”。
+    assert!(matches!(
+        next(&read("/d/a", SelectedSize::Unavailable, false), "/d/a", 2),
+        Some(SelectedSize::Loading)
+    ));
+}

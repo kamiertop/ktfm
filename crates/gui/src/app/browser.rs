@@ -49,6 +49,26 @@ struct SizeRead {
     task: Option<ReadTask>,
 }
 
+impl SizeRead {
+    /// 判断选中条目是否需要重新计算大小：`None` 表示沿用现有结果，
+    /// 否则返回重算期间状态栏显示的值。
+    fn pending_size(previous: Option<&Self>, path: &Path, revision: u64) -> Option<SelectedSize> {
+        let Some(previous) = previous.filter(|read| read.path == path) else {
+            return Some(SelectedSize::Loading);
+        };
+        // 目录持续写入（如下载）会不断刷新快照：同一条目的计算还在进行时不打断它，
+        // 否则大目录可能永远算不完；结果返回后再按新快照重算。
+        if previous.revision == revision || previous.task.is_some() {
+            return None;
+        }
+        // 重算期间沿用上次结果，避免状态栏在“正在计算”和大小之间来回跳动。
+        Some(match previous.size {
+            SelectedSize::Ready(bytes) => SelectedSize::Ready(bytes),
+            SelectedSize::Loading | SelectedSize::Unavailable => SelectedSize::Loading,
+        })
+    }
+}
+
 impl Drop for ReadTask {
     fn drop(&mut self) {
         self.cancelled.store(true, Relaxed);
@@ -718,13 +738,10 @@ impl App {
             return;
         };
         let revision = browser.snapshot_revision;
-        if browser
-            .size_read
-            .as_ref()
-            .is_some_and(|read| read.revision == revision && read.path == entry.path)
-        {
+        let Some(size) = SizeRead::pending_size(browser.size_read.as_ref(), &entry.path, revision)
+        else {
             return;
-        }
+        };
 
         let path = entry.path.clone();
         let pane_id = pane.id;
@@ -760,7 +777,7 @@ impl App {
         browser.size_read = Some(SizeRead {
             path,
             revision,
-            size: SelectedSize::Loading,
+            size,
             task: Some(ReadTask {
                 cancelled,
                 _task: task,
