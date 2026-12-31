@@ -6,6 +6,7 @@ mod strip;
 use gpui_kit::Window;
 use gpui_kit::prelude::*;
 use settings::config::tab::Location;
+use std::path::Path;
 use uuid::Uuid;
 
 use super::App;
@@ -15,6 +16,12 @@ use super::preferences::ActivePreferences;
 pub(super) use drag::PageDrag;
 pub(super) use navigation::PaneNavigation;
 pub(super) use session::{TabSeed, restore_named_tabs, restore_tabs};
+
+/// 文件名以点开头的条目在 Unix 约定中是隐藏文件，定位前需要打开隐藏文件显示。
+fn is_hidden_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+}
 
 fn remaining_tab_index(active: usize, closed: usize, remaining: usize) -> usize {
     (active - usize::from(closed < active)).min(remaining - 1)
@@ -227,5 +234,14 @@ mod tests {
         assert_eq!(super::remaining_tab_index(1, 3, 3), 1);
         assert_eq!(super::remaining_tab_index(1, 1, 3), 1);
         assert_eq!(super::remaining_tab_index(3, 3, 3), 2);
+    }
+
+    #[test]
+    fn hidden_name_only_checks_the_final_component() {
+        use std::path::Path;
+
+        assert!(super::is_hidden_name(Path::new("/home/user/.bashrc")));
+        assert!(!super::is_hidden_name(Path::new("/home/.config/app.toml")));
+        assert!(!super::is_hidden_name(Path::new("/")));
     }
 }

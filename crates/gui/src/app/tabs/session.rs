@@ -35,10 +35,7 @@ impl TabSeed {
     pub(in crate::app) fn revealing(path: PathBuf, files: Vec<PathBuf>) -> Self {
         let mut seed = Self::single(Some(Location::directory(path)));
         let navigation = &mut seed.panes[0].navigation;
-        navigation.show_hidden = files.iter().any(|file| {
-            file.file_name()
-                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
-        });
+        navigation.show_hidden = files.iter().any(|file| super::is_hidden_name(file));
         navigation.initial_selection = files;
         seed
     }

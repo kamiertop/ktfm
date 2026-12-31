@@ -183,6 +183,21 @@ impl App {
                 choose_application_menu_item(owner, &target, kind == EntryKind::Directory),
             );
         }
+        // 搜索、最近和标签结果来自不同目录，提供跳转到文件所在目录并选中它的入口。
+        if !multiple
+            && matches!(kind, EntryKind::File | EntryKind::Symlink)
+            && entity.read(cx).show_entry_location()
+        {
+            entries = entries.item(
+                MenuItem::ShowInFolder,
+                open_menu_item(
+                    owner,
+                    &target,
+                    tr!("file.show_in_folder"),
+                    Self::show_in_folder,
+                ),
+            );
+        }
 
         let app = entity.read(cx);
         let relative = app.location().is_some();

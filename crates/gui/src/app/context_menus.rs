@@ -25,6 +25,7 @@ macro_rules! menu_items {
 
 menu_items! {
     Open => ("open", tr!("file.open"), FolderOpen),
+    ShowInFolder => ("show_in_folder", tr!("file.show_in_folder"), FolderSearch),
     NewTab => ("new_tab", tr!("file.open_in_new_tab"), PanelsTopLeft),
     NewSplit => ("new_split", tr!("file.open_in_split_pane"), Columns2),
     NewWindow => ("new_window", tr!("file.open_in_new_window"), AppWindow),
@@ -125,11 +126,12 @@ impl MenuScope {
             Bookmark, Compress, Copy, CopyPath, CopyTo, Cut, Delete, DeleteTag, Duplicate, EditTag,
             EmptyTrash, Extract, InvertSelection, MoveTo, NewDocument, NewFolder, NewSplit, NewTab,
             NewWindow, Open, OpenWith, Paste, PreviewArchive, Properties, RemoveBookmark, Rename,
-            Restore, Scripts, SelectAll, SelectPattern, Tags, Terminal, Trash, Undo, Unmount,
+            Restore, Scripts, SelectAll, SelectPattern, ShowInFolder, Tags, Terminal, Trash, Undo,
+            Unmount,
         };
         match self {
             Self::File => &[
-                &[Open, OpenWith],
+                &[Open, OpenWith, ShowInFolder],
                 &[Cut, Copy, CopyPath, Duplicate, Paste],
                 &[
                     Rename,
@@ -291,5 +293,31 @@ mod tests {
             ..ContextMenuLayout::default()
         };
         assert!(order(Some(&custom)).starts_with(&[NewTab, Open, Cut, Copy]));
+    }
+
+    #[test]
+    fn show_in_folder_follows_open_actions_only_in_file_menu() {
+        use MenuItem::{Open, OpenWith, ShowInFolder};
+
+        let file: Vec<_> = MenuScope::File
+            .ordered(None)
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect();
+        let expected: &[MenuItem] = if cfg!(target_os = "linux") {
+            &[Open, OpenWith, ShowInFolder]
+        } else {
+            &[Open, ShowInFolder]
+        };
+        assert!(file.starts_with(expected));
+        for scope in MenuScope::ALL.iter().filter(|s| **s != MenuScope::File) {
+            assert!(
+                scope
+                    .ordered(None)
+                    .iter()
+                    .all(|(item, _)| *item != ShowInFolder),
+                "{scope:?} 不应包含在文件夹中显示"
+            );
+        }
     }
 }

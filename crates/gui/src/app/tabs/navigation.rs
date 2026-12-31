@@ -217,6 +217,38 @@ impl App {
         self.visit(Location::directory(path), window, cx);
     }
 
+    /// 打开条目所在目录并选中它；结果就在当前目录时也会退出搜索后再定位。
+    pub(in crate::app) fn show_in_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(parent) = path.parent().map(Path::to_owned) else {
+            return;
+        };
+        if self.pane().locked {
+            self.add_tab(super::TabSeed::revealing(parent, vec![path]), window, cx);
+            return;
+        }
+        let hidden = super::is_hidden_name(&path);
+        let location = Location::directory(parent);
+        let same = self.current_location() == Some(&location);
+        let pane = self.pane_mut();
+        if hidden && !pane.browser.show_hidden {
+            pane.navigation.show_hidden = true;
+            pane.browser.set_hidden_visibility(true);
+        }
+        pane.navigation.initial_selection = vec![path];
+        if same {
+            self.location_changed(None, window, cx);
+        } else {
+            self.visit(location, window, cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     pub(in crate::app) fn visit(
         &mut self,
         location: Location,

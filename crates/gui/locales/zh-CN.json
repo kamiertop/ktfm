@@ -253,6 +253,7 @@
     "select_by_pattern": "按通配符选择",
     "select_by_pattern_dialog": "按通配符选择…",
     "selection_is_outside_the_current_folder": "所选项目不在当前目录中",
+    "show_in_folder": "在文件夹中显示",
     "tags": "标签",
     "toggle_sidebar_bookmark": "切换侧栏书签",
     "undo_file_operation": "撤销文件操作",
